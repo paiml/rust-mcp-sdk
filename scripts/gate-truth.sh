@@ -23,7 +23,7 @@ fi
 
 if [ "$lane" = "failure" ] && [ -f "$log" ] && [ -f "$diff" ]; then
   while IFS= read -r line; do
-    loc="$(printf '%s\n' "$line" | sed -n 's/^\([^ :]*\):\([0-9][0-9]*\):.*/\1:\2/p')"
+    loc="$(printf '%s\n' "$line" | sed -n -e 's/.*--> \([^ :]*\):\([0-9][0-9]*\):.*/\1:\2/p' -e 's/.*panicked at \([^ :]*\):\([0-9][0-9]*\):.*/\1:\2/p' -e 's/^\([^ :]*\):\([0-9][0-9]*\):.*/\1:\2/p')"
     [ -n "$loc" ] || continue
     path="${loc%:*}"
     if grep -qxF "$path" "$diff"; then
