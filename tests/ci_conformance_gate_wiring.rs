@@ -484,6 +484,10 @@ fn gate_needs() -> Vec<String> {
 
 /// The `gate`'s single evaluation step: its `env:` bindings and its `run:` script.
 fn gate_eval_step() -> (Mapping, String) {
+    // The `gate` job carries more than one `env:` + `run:` step (the gate-truth
+    // verdict comes first), so select the step that evaluates the required checks:
+    // the one whose `run:` echoes the `Required checks failed:` line.
+    let mut first: Option<(Mapping, String)> = None;
     for step in steps_of(GATE_JOB) {
         let (Some(env), Some(run)) = (
             step.get("env").and_then(Value::as_mapping),
@@ -491,7 +495,15 @@ fn gate_eval_step() -> (Mapping, String) {
         ) else {
             continue;
         };
-        return (env.clone(), run.to_owned());
+        if run.contains("Required checks failed:") {
+            return (env.clone(), run.to_owned());
+        }
+        if first.is_none() {
+            first = Some((env.clone(), run.to_owned()));
+        }
+    }
+    if let Some(found) = first {
+        return found;
     }
     panic!(
         "FAILURE MODE: no step in `{GATE_JOB}` carries BOTH an `env:` block and a `run:` script, \
