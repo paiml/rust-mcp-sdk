@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [2.24.0] - Unreleased (awaiting the forecast-coach ChatGPT plugin test)
+## [2.24.0] - Unreleased
 
 ### Changed — ChatGPT widget domain and CSP reach `resources/read` contents
 
@@ -41,9 +41,23 @@ there too. `WidgetMeta::domain(..)` and `.csp(..)` now reach that place:
   sandbox origin (`ChatGPT` derives that from the MCP server URL), and the
   example now uses the app's own origin instead of `https://chatgpt.com`.
 
-This follows the documentation; acceptance by today's ChatGPT is not yet
-confirmed. See "Widget domain for a published ChatGPT plugin" in
-`src/server/mcp_apps/GUIDE.md`.
+Confirmed in production on 2026-12-08 by forecast-coach. Its published ChatGPT
+plugin had never read the widget. Once the two keys were on the widget's
+`resources/read` contents, the plugin read the widget and drew the panel, and
+the custom connector and Claude were unaffected. forecast-coach sets the keys
+in its own handler, so the SDK's merge path is covered by the SDK's tests.
+
+### Docs — MCP Apps guide
+
+`src/server/mcp_apps/GUIDE.md`, from running a published plugin:
+
+- The two keys set in your own `ResourceHandler::read`.
+- Keeping previous widget URIs answering after a release, with the full key set
+  on each.
+- A new section 8 on publishing: a custom-connector smoke does not prove the
+  published plugin; refresh the connector after a release; the plugin uses the
+  old input schema until OpenAI rescans.
+- Widget examples check `result.isError` on `callServerTool` results.
 
 ## [pmcp-tasks 0.2.0] - 2026-10-30
 

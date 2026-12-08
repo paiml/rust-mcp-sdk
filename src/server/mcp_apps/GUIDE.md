@@ -201,9 +201,69 @@ What this does not do:
 - Only the `openai/*` aliases are propagated. `_meta.ui.domain` is left alone because its format is host-specific and the same resource body is served to every host.
 - `openai/widgetPrefersBorder` and `openai/widgetDescription` are still not propagated to resources.
 
-> **A custom-connector smoke does not prove the published plugin renders.** The same endpoint can draw its widget as a developer-mode custom connector and draw nothing as a published plugin (reported 2026-12-07). Verify the published listing itself, by whether the panel appears. A published plugin appears to serve the widget it imported at review or rescan time, so the absence of a live `resources/read` on that path is not by itself the fault. Treat the resource URI as a cache key, as OpenAI's docs say: change it whenever the widget changes.
+#### In your own `ResourceHandler::read`
 
-> **Status (2026-12-07):** this propagation follows OpenAI's documentation. Whether today's ChatGPT accepts the two keys on resource contents has not been confirmed by the SDK; pmcp 1.16 (March 2026) removed them after "display keys" were seen to break ChatGPT's Templates section. The keys live in one list, `pmcp::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS`.
+A server can also set the keys itself, on the `Content` it returns. It must do so for any URI that no tool names (see "Keep old widget URIs answering" below), because the SDK's index only knows the URI in each tool's `ui.resourceUri`. This is the form forecast-coach uses (`descriptor_meta` in its `src/lib.rs`):
+
+```rust
+use pmcp::types::{Content, ReadResourceResult};
+
+/// The app's own https origin, not ChatGPT's sandbox origin.
+const WIDGET_DOMAIN: &str = "https://app.example.com";
+
+fn descriptor_meta(uri: &str) -> serde_json::Map<String, serde_json::Value> {
+    let mut meta = serde_json::Map::new();
+    meta.insert("openai/outputTemplate".into(), serde_json::json!(uri));
+    meta.insert("openai/widgetAccessible".into(), serde_json::json!(true));
+    meta.insert("openai/widgetDomain".into(), serde_json::json!(WIDGET_DOMAIN));
+    meta.insert(
+        "openai/widgetCSP".into(),
+        // Empty lists: a single-file bundle that makes no external request.
+        serde_json::json!({ "connect_domains": [], "resource_domains": [] }),
+    );
+    meta
+}
+
+// In ResourceHandler::read, for every URI you serve:
+let result = ReadResourceResult::new(vec![
+    Content::resource_with_text(uri, html, "text/html;profile=mcp-app")
+        .with_meta(descriptor_meta(uri)),
+]);
+```
+
+- Values your handler sets win; the SDK only fills in keys you left out.
+- An empty CSP is valid. It is what a self-contained single-file bundle should send.
+- One domain for every environment is fine. forecast-coach serves its prod origin from dev too, and the dev custom connector still draws the panel.
+
+#### Keep old widget URIs answering after a release
+
+A published plugin keeps using the previous release's tool descriptor until OpenAI rescans the server, so it asks for the **previous** widget URI. If that URI no longer answers, the plugin shows a template error.
+
+- Put the version in the widget URI (`ui://app/chart-0.3.2.html`). OpenAI's docs treat the URI as a cache key.
+- Keep a short list of retained URIs that still answer, serving the current bundle.
+- Serve the full key set on **every** URI you answer: the descriptor keys plus `openai/widgetDomain` and `openai/widgetCSP`. The SDK's index covers only the URI a tool names today, so a retained URI gets no merged keys unless your handler sets them.
+- Test it: read every served URI and assert the full key set on each. forecast-coach's version of this test is `the_wire_serves_the_descriptor_meta_on_every_served_uri` in `tests/wire.rs`.
+
+> **Status (2026-12-08): confirmed in production by forecast-coach.**
+>
+> Before the two keys were on the widget's `resources/read` contents, its published ChatGPT plugin called the tool and never read the widget, so no panel appeared. With them, the published plugin read the widget one second after the tool call and drew the panel. That happened on the first call after the deploy, with no resubmission. The ChatGPT custom connector and Claude kept drawing it on dev and prod.
+>
+> Limits of the result:
+>
+> - It doesn't show whether the domain or the CSP was the fix.
+> - Nothing rules out a same-day change on OpenAI's side.
+> - forecast-coach sets the keys in its own handler, so the SDK's merge path is covered by the SDK's tests only.
+>
+> pmcp 1.16 (March 2026) had removed these keys after "display keys" were seen to break ChatGPT's Templates section. Nothing of the kind was reported this time. The keys live in one list, `pmcp::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS`; emptying it restores the old behaviour.
+
+### 8. Publishing a ChatGPT plugin, and releasing after it
+
+These were found by running a published plugin (forecast-coach, 2026-12):
+
+- **A custom-connector smoke does not prove the published plugin.** The same endpoint can draw its widget as a developer-mode custom connector and draw nothing as a published plugin. Check the published listing itself after every publication: the panel should appear, and a `resources/read` of the widget should follow the tool call in your server logs.
+- **The published plugin reads the widget live.** At call time it fetches the URI named by its tool descriptor, which may be an old one; it does not serve a copy taken at review time. That is why section 7 keeps old URIs answering.
+- **Refresh the custom connector after a server release.** Until you do, ChatGPT may say the tool is not available and make no call.
+- **The published plugin uses the old input schema until OpenAI rescans.** It drops arguments the old schema does not list. So a release that adds a required argument to an existing flow breaks that flow in the published plugin until the rescan. Running the rescan from the plugin's page fixes it. Compare the released and the new `tools/list` input schemas before a release to predict this.
 
 ## Widget Side (JavaScript/TypeScript)
 
@@ -215,7 +275,7 @@ Widgets use the `@modelcontextprotocol/ext-apps` SDK and **must be bundled into 
 2. **Register ALL protocol handlers before `connect()`** — missing handlers cause connection teardown
 3. **Call `app.connect()`** — performs the `ui/initialize` handshake with the host
 4. **Read `app.getHostContext()`** — some hosts deliver data only at init time
-5. **Use `app.callServerTool()`** — for interactive widgets that call back to the server
+5. **Use `app.callServerTool()`** — for interactive widgets that call back to the server. Check `result.isError` before reading `structuredContent`: a call the server refuses comes back as a result with `isError: true` and the refusal in `content`, not as a thrown error
 
 <a id="handlers-before-connect"></a>
 ### Required protocol handlers
@@ -290,6 +350,11 @@ Create your source HTML with a bare import (Vite resolves it from `node_modules`
         name: "search_images",
         arguments: { class_name: "Dog" },
       });
+      if (result.isError) {
+        // A refused call returns a result with isError: true; it does not throw.
+        showError(result.content?.[0]?.text ?? "The request was refused.");
+        return;
+      }
       if (result.structuredContent) {
         renderData(result.structuredContent);
       }
@@ -297,6 +362,10 @@ Create your source HTML with a bare import (Vite resolves it from `node_modules`
 
     function renderData(data) {
       document.getElementById("output").textContent = JSON.stringify(data);
+    }
+
+    function showError(message) {
+      document.getElementById("output").textContent = message;
     }
   </script>
 </body>
@@ -329,6 +398,10 @@ export default function MyWidget() {
       name: "search_images",
       arguments: { class_name: "Dog" },
     });
+    if (result.isError) {
+      // Show the server's refusal (result.content[0].text) rather than reading missing fields.
+      return;
+    }
     // use result.structuredContent
   };
 
@@ -484,6 +557,13 @@ Run `cargo pmcp preview` and check the Protocol tab. All checks should show PASS
 **Widget renders as a custom connector but not as a published ChatGPT plugin:**
 - A published plugin with UI requires a widget domain on the `resources/read` contents — see [section 7](#chatgpt-widget-domain)
 - A developer-mode custom connector rendering the widget is not evidence that the published plugin will
+- After a release: the plugin may still name the previous widget URI. Keep it answering, with the full key set (section 7)
+
+**Published plugin drops a new tool argument after a release:**
+- It uses the old input schema until OpenAI rescans the server. Run the rescan from the plugin's page (section 8)
+
+**Widget reports "incomplete result" instead of the server's message:**
+- A widget-initiated call the server refuses comes back with `isError: true`; it does not throw. Check `result.isError` before reading `structuredContent`
 
 **resources/read missing openai/* keys (ChatGPT mode):**
 - Server needs `.with_host_layer(HostType::ChatGpt)` in the builder
