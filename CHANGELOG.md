@@ -6,7 +6,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [Unreleased]
+## [2.24.0] - Unreleased
+
+### Changed — ChatGPT widget domain and CSP reach `resources/read` contents
+
+`OpenAI`'s plugin reference (read 2026-12-07) requires a widget domain on the
+**resource contents** of a published plugin with UI, and places the widget CSP
+there too. `WidgetMeta::domain(..)` and `.csp(..)` now reach that place:
+
+- A tool's `openai/widgetDomain` and `openai/widgetCSP` are merged into the
+  `resources/read` contents of the `ui://` resource it names with
+  `ui.resourceUri`, with or without `.with_host_layer(HostType::ChatGpt)`. A
+  value the resource handler set itself is kept.
+- The same two keys are taken off the `tools/list` entry of a tool that names
+  its widget with `ui.resourceUri`, where they appeared before whenever a tool
+  set them. `OpenAI` places them on the resource only. A tool without
+  `ui.resourceUri` keeps them, since there is no resource to move them to.
+- New `with_widget_meta(WidgetMeta)` on `TypedTool`, `TypedSyncTool` and
+  `TypedToolWithOutput`, so typed tools can set a widget domain and CSP.
+- New `pmcp::types::ui::widget_domain_problem`; `WidgetMeta::domain` logs a
+  warning for a widget domain that is not a bare `https://` origin or is
+  `ChatGPT`'s generated sandbox origin.
+- The widget URI index that carries descriptor keys to `resources/list` and
+  `resources/read` now resolves a URI shared by two tools in tool-name order,
+  the same on every build (it used `HashMap` order, despite documenting
+  "first registered wins").
+- `ChatGptAdapter::transform` keeps the same two keys in its metadata.
+- Not added to `resources/list`, and no change for a server that sets neither.
+  `openai/widgetPrefersBorder` and `openai/widgetDescription` stay excluded.
+- New `pmcp::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS` and
+  `filter_to_resource_contents_keys`. The list is the single switch: emptying it
+  restores the pmcp 1.16 exclusion.
+- `WidgetMeta::domain` docs corrected: the domain no longer selects the widget's
+  sandbox origin (`ChatGPT` derives that from the MCP server URL), and the
+  example now uses the app's own origin instead of `https://chatgpt.com`.
+
+Confirmed in production on 2026-12-08 by forecast-coach. Its published ChatGPT
+plugin had never read the widget. Once the two keys were on the widget's
+`resources/read` contents, the plugin read the widget and drew the panel, and
+the custom connector and Claude were unaffected. forecast-coach sets the keys
+in its own handler, so the SDK's merge path is covered by the SDK's tests.
+
+Ships `cargo-pmcp` **0.29.1**: the scaffolds pin `pmcp` 2.24 (see
+`cargo-pmcp/CHANGELOG.md`).
+
+### Docs — MCP Apps guide
+
+`src/server/mcp_apps/GUIDE.md`, from running a published plugin:
+
+- The two keys set in your own `ResourceHandler::read`.
+- Keeping previous widget URIs answering after a release, with the full key set
+  on each.
+- A new section 8 on publishing: a custom-connector smoke does not prove the
+  published plugin; refresh the connector after a release; the plugin uses the
+  old input schema until OpenAI rescans.
+- Widget examples check `result.isError` on `callServerTool` results.
 
 ## [pmcp-tasks 0.2.0] - 2026-10-30
 

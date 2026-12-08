@@ -70,7 +70,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-pmcp = {{ version = "2.23", features = ["streamable-http"] }}
+pmcp = {{ version = "2.24", features = ["streamable-http"] }}
 pmcp-server-toolkit = {{ version = "0.4", features = ["openapi-code-mode"] }}
 # The OpenAPI assemble orchestrators (`dispatch` builds the (HttpConnector,
 # HttpCodeExecutor) pair; `build_server` assembles the pmcp::Server). Unlike the

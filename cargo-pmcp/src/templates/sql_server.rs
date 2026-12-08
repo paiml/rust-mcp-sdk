@@ -54,7 +54,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-pmcp = {{ version = "2.23", features = ["streamable-http"] }}
+pmcp = {{ version = "2.24", features = ["streamable-http"] }}
 pmcp-server-toolkit = {{ version = "0.4", features = ["code-mode", "sqlite", "http"] }}
 clap = {{ version = "4", features = ["derive", "env"] }}
 tokio = {{ version = "1", features = ["macros", "rt-multi-thread"] }}

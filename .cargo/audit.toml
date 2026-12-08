@@ -80,4 +80,25 @@ ignore = [
     "RUSTSEC-2026-0367",
     "RUSTSEC-2026-0368",
     "RUSTSEC-2026-0369",
+
+    # zip < 9.0.0 / < 9.0.5: five more advisories published 2026-10-17/22, on the
+    # same two copies and with the same disposition as the block above.
+    #   0429  `ZipArchive::extract` aborts on a symlink entry with a large declared size
+    #   0546  `ZipArchive::extract` can write outside the destination via symlinks
+    #   0545  AES entries returned without checking the authentication code
+    #   0547  legacy Shrink/Reduce/Implode decoders preallocate the declared size
+    #   0548  `ZipStreamReader` uses local-header names that can differ from the
+    #         central directory (zip 9.0.5 fixes it; we are on 9.x for every
+    #         movable pin, and `cargo update` picks up 9.0.5+)
+    # Exposure: 0429/0546 need `extract`, which only the test-only
+    # chromiumoxide_fetcher calls. 0548 needs `ZipStreamReader`, which nothing
+    # in-tree uses (the compiler's raw reader uses `ZipArchive`). 0545/0547 are
+    # reachable only from the workbook COMPILER reading a developer-supplied
+    # .xlsx at build time, the same bound as RUSTSEC-2026-0194/0195 above, and
+    # the compiler does not decrypt AES entries. Remove with the block above.
+    "RUSTSEC-2026-0429",
+    "RUSTSEC-2026-0545",
+    "RUSTSEC-2026-0546",
+    "RUSTSEC-2026-0547",
+    "RUSTSEC-2026-0548",
 ]

@@ -502,6 +502,9 @@ pub struct Server {
     tool_infos: HashMap<String, ToolInfo>,
     /// Cached URI-to-tool-meta index for widget resource `_meta` propagation.
     uri_to_tool_meta: HashMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// Cached URI index of the `ChatGPT` keys that go on `resources/read`
+    /// CONTENTS only (widget domain / CSP).
+    uri_to_contents_meta: HashMap<String, serde_json::Map<String, serde_json::Value>>,
     prompts: HashMap<String, Arc<dyn PromptHandler>>,
     resources: Option<Arc<dyn ResourceHandler>>,
     /// The SEP-2640 `skills/list` entry set, keyed by SKILL.md URI in
@@ -2990,17 +2993,11 @@ impl Server {
                 Err(e)
             },
         }?;
-        // Merge tool descriptor keys into content _meta for widget resources
-        if !self.uri_to_tool_meta.is_empty() {
-            for content in &mut result.contents {
-                if let crate::types::Content::Resource { uri, meta, .. } = content {
-                    if let Some(tool_meta) = self.uri_to_tool_meta.get(uri.as_str()) {
-                        let content_meta = meta.get_or_insert_with(serde_json::Map::new);
-                        crate::types::ui::deep_merge(content_meta, tool_meta.clone());
-                    }
-                }
-            }
-        }
+        core::merge_tool_meta_into_contents(
+            &mut result.contents,
+            &self.uri_to_tool_meta,
+            &self.uri_to_contents_meta,
+        );
         Ok(serde_json::to_value(result)?)
     }
 
@@ -5722,8 +5719,8 @@ impl ServerBuilder {
             infos
         };
 
-        // Build URI-to-tool-meta index for widget resource _meta propagation
-        let uri_to_tool_meta = core::build_uri_to_tool_meta(&tool_infos);
+        let mut tool_infos = tool_infos;
+        let (uri_to_tool_meta, uri_to_contents_meta) = core::build_widget_indexes(&mut tool_infos);
 
         // Apply the SHARED endpoint-backed `tasks`-capability rule (the SAME
         // free fn `ServerCoreBuilder::build` uses) now that `tool_infos` is
@@ -5832,6 +5829,7 @@ impl ServerBuilder {
             tools: self.tools,
             tool_infos,
             uri_to_tool_meta,
+            uri_to_contents_meta,
             prompts: self.prompts,
             resources: final_resources,
             // Projected to JSON HERE, once, because the catalog is immutable
@@ -6972,6 +6970,67 @@ mod tests {
             },
             ResponsePayload::Error(_) => panic!("Expected success response"),
         }
+    }
+
+    /// `Server` (not just `ServerCore`) serves a typed tool's widget domain
+    /// on the widget's `resources/read` contents and leaves it off tools/list.
+    #[cfg(all(feature = "mcp-apps", feature = "schema-generation"))]
+    #[tokio::test]
+    async fn test_widget_domain_served_on_read_not_on_tools_list() {
+        use crate::server::typed_tool::TypedTool;
+        use crate::types::mcp_apps::{WidgetCSP, WidgetMeta};
+
+        #[derive(serde::Deserialize, schemars::JsonSchema)]
+        struct NoArgs {}
+
+        const URI: &str = "ui://board/v1.html";
+        const DOMAIN: &str = "https://board.example.com";
+        let tool = TypedTool::new("board", |_args: NoArgs, _extra| {
+            Box::pin(async { Ok(json!(null)) })
+        })
+        .with_ui(URI)
+        .with_widget_meta(WidgetMeta::new().domain(DOMAIN).csp(WidgetCSP::new()));
+        let widget =
+            crate::types::ReadResourceResult::new(vec![crate::types::Content::resource_with_text(
+                URI,
+                "<html></html>",
+                "text/html;profile=mcp-app",
+            )]);
+        let server = Server::builder()
+            .name("test-server")
+            .version("1.0.0")
+            .tool("board", tool)
+            .resources(MockResource::new().with_resource(URI.to_string(), widget))
+            .build()
+            .unwrap();
+
+        let ok =
+            |payload: ResponsePayload<Value, crate::types::jsonrpc::JSONRPCError>| match payload {
+                ResponsePayload::Result(result) => result,
+                ResponsePayload::Error(e) => panic!("request failed: {}", e.message),
+            };
+        let read = Request::Client(Box::new(ClientRequest::ReadResource(ReadResourceRequest {
+            uri: URI.to_string(),
+            _meta: None,
+        })));
+        let read = ok(server
+            .handle_request(RequestId::from(1i64), read, None)
+            .await
+            .payload);
+        assert_eq!(read["contents"][0]["_meta"]["openai/widgetDomain"], DOMAIN);
+        assert_eq!(read["contents"][0]["_meta"]["openai/widgetCSP"], json!({}));
+
+        let list = Request::Client(Box::new(ClientRequest::ListTools(ListToolsRequest {
+            cursor: None,
+        })));
+        let list = ok(server
+            .handle_request(RequestId::from(2i64), list, None)
+            .await
+            .payload);
+        let meta = &list["tools"][0]["_meta"];
+        assert_eq!(meta["ui"]["resourceUri"], URI);
+        assert!(meta.get("openai/widgetDomain").is_none(), "{meta}");
+        assert!(meta.get("openai/widgetCSP").is_none(), "{meta}");
     }
 
     #[tokio::test]
