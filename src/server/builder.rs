@@ -2095,6 +2095,218 @@ mod tests {
         assert!(server.capabilities().tools.is_some());
     }
 
+    /// End-to-end fixtures for the `ChatGPT` resource-contents keys (widget
+    /// domain / CSP): what each of tools/list, resources/list and
+    /// resources/read puts on the wire.
+    #[cfg(feature = "mcp-apps")]
+    mod widget_contents_meta {
+        use super::*;
+        use crate::types::jsonrpc::ResponsePayload;
+        use crate::types::mcp_apps::{HostType, WidgetCSP, WidgetMeta};
+        use crate::types::{
+            ClientCapabilities, ClientRequest, Content, Implementation, InitializeRequest,
+            ListResourcesRequest, ListResourcesResult, ListToolsRequest, ReadResourceRequest,
+            ReadResourceResult, Request, RequestId, ResourceInfo,
+        };
+
+        const URI: &str = "ui://chess/board.html";
+        const DOMAIN: &str = "https://widgets.example.com";
+
+        struct WidgetTool {
+            widget: Option<WidgetMeta>,
+        }
+
+        #[async_trait]
+        impl ToolHandler for WidgetTool {
+            async fn handle(&self, _args: Value, _extra: RequestHandlerExtra) -> Result<Value> {
+                Ok(Value::Null)
+            }
+            fn metadata(&self) -> Option<ToolInfo> {
+                let info =
+                    ToolInfo::with_ui("board", None, serde_json::json!({"type": "object"}), URI);
+                Some(match &self.widget {
+                    Some(widget) => info.with_widget_meta(widget.clone()),
+                    None => info,
+                })
+            }
+        }
+
+        /// A resource handler that attaches NO `_meta` of its own.
+        struct BareResources;
+
+        #[async_trait]
+        impl ResourceHandler for BareResources {
+            async fn read(
+                &self,
+                uri: &str,
+                _extra: RequestHandlerExtra,
+            ) -> Result<ReadResourceResult> {
+                Ok(ReadResourceResult::new(vec![Content::resource_with_text(
+                    uri,
+                    "<html></html>",
+                    "text/html;profile=mcp-app",
+                )]))
+            }
+
+            async fn list(
+                &self,
+                _cursor: Option<String>,
+                _extra: RequestHandlerExtra,
+            ) -> Result<ListResourcesResult> {
+                Ok(ListResourcesResult::new(vec![ResourceInfo::new(
+                    URI, "board",
+                )]))
+            }
+        }
+
+        fn domain_and_csp() -> WidgetMeta {
+            WidgetMeta::new()
+                .prefers_border(true)
+                .description("A board")
+                .domain(DOMAIN)
+                .csp(
+                    WidgetCSP::new()
+                        .connect("https://api.example.com")
+                        .resources("https://cdn.example.com"),
+                )
+        }
+
+        async fn server(widget: Option<WidgetMeta>, chatgpt_layer: bool) -> ServerCore {
+            let mut builder = ServerCoreBuilder::new()
+                .name("test")
+                .version("1.0.0")
+                .tool("board", WidgetTool { widget })
+                .resources(BareResources);
+            if chatgpt_layer {
+                builder = builder.with_host_layer(HostType::ChatGpt);
+            }
+            let server = builder.build().unwrap();
+
+            let init = Request::Client(Box::new(ClientRequest::Initialize(InitializeRequest {
+                protocol_version: crate::DEFAULT_PROTOCOL_VERSION.to_string(),
+                capabilities: ClientCapabilities::default(),
+                client_info: Implementation::new("test-client", "1.0.0"),
+            })));
+            server
+                .handle_request(RequestId::from(1i64), init, None)
+                .await;
+            server
+        }
+
+        async fn call(server: &ServerCore, request: ClientRequest) -> Value {
+            let response = server
+                .handle_request(
+                    RequestId::from(2i64),
+                    Request::Client(Box::new(request)),
+                    None,
+                )
+                .await;
+            match response.payload {
+                ResponsePayload::Result(value) => value,
+                ResponsePayload::Error(e) => panic!("request failed: {}", e.message),
+            }
+        }
+
+        async fn read_meta(server: &ServerCore) -> Value {
+            let result = call(
+                server,
+                ClientRequest::ReadResource(ReadResourceRequest {
+                    uri: URI.to_string(),
+                    _meta: None,
+                }),
+            )
+            .await;
+            result["contents"][0]["_meta"].clone()
+        }
+
+        async fn list_meta(server: &ServerCore) -> Value {
+            let result = call(
+                server,
+                ClientRequest::ListResources(ListResourcesRequest { cursor: None }),
+            )
+            .await;
+            result["resources"][0]["_meta"].clone()
+        }
+
+        /// The four descriptor keys the `ChatGPT` layer has always propagated.
+        fn descriptor_meta() -> Value {
+            serde_json::json!({
+                "openai/outputTemplate": URI,
+                "openai/widgetAccessible": true,
+                "openai/toolInvocation/invoking": "Running...",
+                "openai/toolInvocation/invoked": "Done"
+            })
+        }
+
+        #[tokio::test]
+        async fn read_contents_carry_domain_and_csp_when_set() {
+            let server = server(Some(domain_and_csp()), true).await;
+
+            let mut expected = descriptor_meta();
+            expected["openai/widgetDomain"] = serde_json::json!(DOMAIN);
+            expected["openai/widgetCSP"] =
+                domain_and_csp().to_meta_map()["openai/widgetCSP"].clone();
+
+            assert_eq!(read_meta(&server).await, expected);
+        }
+
+        #[tokio::test]
+        async fn read_contents_unchanged_when_no_domain_or_csp_is_set() {
+            // Border and description are set, domain and CSP are not.
+            let widget = WidgetMeta::new()
+                .prefers_border(true)
+                .description("A board");
+            let server = server(Some(widget), true).await;
+            assert_eq!(read_meta(&server).await, descriptor_meta());
+
+            // No widget metadata at all.
+            let server = super::widget_contents_meta::server(None, true).await;
+            assert_eq!(read_meta(&server).await, descriptor_meta());
+        }
+
+        #[tokio::test]
+        async fn resources_list_entry_never_carries_domain_or_csp() {
+            let server = server(Some(domain_and_csp()), true).await;
+            assert_eq!(list_meta(&server).await, descriptor_meta());
+        }
+
+        #[tokio::test]
+        async fn nothing_is_propagated_without_the_chatgpt_layer() {
+            let server = server(Some(domain_and_csp()), false).await;
+            assert_eq!(read_meta(&server).await, Value::Null);
+            assert_eq!(list_meta(&server).await, Value::Null);
+        }
+
+        /// tools/list is NOT touched by the contents-only propagation: the
+        /// descriptor `_meta` is the tool's own `_meta` plus the host layer's
+        /// four descriptor keys, with or without this feature.
+        ///
+        /// (That own `_meta` already contains what `WidgetMeta::to_meta_map`
+        /// emits, the flat `openai/widget*` keys included: `with_widget_meta`
+        /// has always put them on the tool. Pinned here so a change to it is
+        /// deliberate.)
+        #[tokio::test]
+        async fn tools_list_descriptor_is_the_tools_own_meta_plus_the_layer_keys() {
+            let server = server(Some(domain_and_csp()), true).await;
+            let result = call(
+                &server,
+                ClientRequest::ListTools(ListToolsRequest { cursor: None }),
+            )
+            .await;
+
+            let mut expected = Value::Object(
+                ToolInfo::with_ui("board", None, serde_json::json!({"type": "object"}), URI)
+                    .with_widget_meta(domain_and_csp())
+                    ._meta
+                    .unwrap(),
+            );
+            for (key, value) in descriptor_meta().as_object().unwrap() {
+                expected[key] = value.clone();
+            }
+            assert_eq!(result["tools"][0]["_meta"], expected);
+        }
+    }
+
     #[test]
     fn test_builder_task_store_sets_capabilities() {
         // Capability injection is centralized in build() (endpoint-backed rule),

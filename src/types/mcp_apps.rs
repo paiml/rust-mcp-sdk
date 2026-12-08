@@ -309,6 +309,12 @@ impl WidgetMeta {
     }
 
     /// Set widget domain for dedicated origin.
+    ///
+    /// `OpenAI`'s plugin reference requires this (an `https` origin) on the
+    /// resource contents of a published plugin with UI. The SDK carries it to
+    /// `resources/read` contents as `openai/widgetDomain` when the `ChatGPT`
+    /// host layer or `ChatGptAdapter` is in use; see
+    /// [`CHATGPT_RESOURCE_CONTENTS_KEYS`](crate::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS).
     pub fn domain(mut self, domain: impl Into<String>) -> Self {
         self.domain = Some(domain.into());
         self

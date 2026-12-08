@@ -856,6 +856,29 @@ policy. In ChatGPT, this restricts widgets to same-origin requests only.
 Configure CSP when your widget needs to call external APIs or load external
 resources.
 
+## Publishing as a ChatGPT Plugin
+
+A published ChatGPT plugin with UI requires a **widget domain** on the widget's
+resource contents (the `resources/read` response). Set it, and any CSP, on the
+`WidgetMeta` in `AppResources::new()` in `src/main.rs`:
+
+```rust
+use pmcp::types::mcp_apps::{{WidgetCSP, WidgetMeta}};
+
+let widget_meta = WidgetMeta::new()
+    .prefers_border(true)
+    .domain("https://widgets.example.com") // an https origin
+    .csp(WidgetCSP::new().connect("https://api.example.com"));
+```
+
+`ChatGptAdapter` then returns `openai/widgetDomain` and `openai/widgetCSP` in
+the metadata that `read()` attaches to the resource contents.
+
+**A custom-connector smoke does not prove the published plugin renders.** The
+same server can draw its widget as a developer-mode custom connector and draw
+nothing once published. Check the published listing itself before you rely on
+it.
+
 ## Adding Tools
 
 Define new tools in `src/main.rs`:
@@ -933,6 +956,18 @@ mod tests {
         assert!(readme.contains("Stateless Widget Pattern"));
         assert!(readme.contains("CSP Configuration"));
         assert!(readme.contains("WidgetCSP"));
+    }
+
+    #[test]
+    fn test_generate_readme_documents_chatgpt_widget_domain() {
+        let readme = generate_readme("my-app");
+        assert!(readme.contains("Publishing as a ChatGPT Plugin"));
+        assert!(readme.contains(".domain(\"https://"));
+        assert!(readme.contains("openai/widgetDomain"));
+        assert!(readme
+            .contains("A custom-connector smoke does not prove the published plugin renders."));
+        // format! escapes must not leak into the generated README.
+        assert!(!readme.contains("{{"));
     }
 
     #[test]

@@ -502,6 +502,9 @@ pub struct Server {
     tool_infos: HashMap<String, ToolInfo>,
     /// Cached URI-to-tool-meta index for widget resource `_meta` propagation.
     uri_to_tool_meta: HashMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// Cached URI index of the `ChatGPT` keys that go on `resources/read`
+    /// CONTENTS only (widget domain / CSP).
+    uri_to_contents_meta: HashMap<String, serde_json::Map<String, serde_json::Value>>,
     prompts: HashMap<String, Arc<dyn PromptHandler>>,
     resources: Option<Arc<dyn ResourceHandler>>,
     /// The SEP-2640 `skills/list` entry set, keyed by SKILL.md URI in
@@ -2990,17 +2993,13 @@ impl Server {
                 Err(e)
             },
         }?;
-        // Merge tool descriptor keys into content _meta for widget resources
-        if !self.uri_to_tool_meta.is_empty() {
-            for content in &mut result.contents {
-                if let crate::types::Content::Resource { uri, meta, .. } = content {
-                    if let Some(tool_meta) = self.uri_to_tool_meta.get(uri.as_str()) {
-                        let content_meta = meta.get_or_insert_with(serde_json::Map::new);
-                        crate::types::ui::deep_merge(content_meta, tool_meta.clone());
-                    }
-                }
-            }
-        }
+        // Merge the linked tool's _meta into content _meta for widget resources
+        // (descriptor keys, plus the contents-only ChatGPT widget domain / CSP).
+        core::merge_tool_meta_into_contents(
+            &mut result.contents,
+            &self.uri_to_tool_meta,
+            &self.uri_to_contents_meta,
+        );
         Ok(serde_json::to_value(result)?)
     }
 
@@ -5724,6 +5723,9 @@ impl ServerBuilder {
 
         // Build URI-to-tool-meta index for widget resource _meta propagation
         let uri_to_tool_meta = core::build_uri_to_tool_meta(&tool_infos);
+        // ... and the separate index of keys that go on resources/read CONTENTS
+        // only (ChatGPT widget domain / CSP); never applied to resources/list.
+        let uri_to_contents_meta = core::build_uri_to_contents_meta(&tool_infos);
 
         // Apply the SHARED endpoint-backed `tasks`-capability rule (the SAME
         // free fn `ServerCoreBuilder::build` uses) now that `tool_infos` is
@@ -5832,6 +5834,7 @@ impl ServerBuilder {
             tools: self.tools,
             tool_infos,
             uri_to_tool_meta,
+            uri_to_contents_meta,
             prompts: self.prompts,
             resources: final_resources,
             // Projected to JSON HERE, once, because the catalog is immutable

@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — ChatGPT widget domain and CSP reach `resources/read` contents
+
+`OpenAI`'s plugin reference (read 2026-12-07) requires a widget domain on the
+**resource contents** of a published plugin with UI, and places the widget CSP
+there too. `WidgetMeta::domain(..)` and `.csp(..)` now reach that place:
+
+- With `.with_host_layer(HostType::ChatGpt)`, a tool's `openai/widgetDomain` and
+  `openai/widgetCSP` are merged into the `resources/read` contents of its `ui://`
+  resource. A value the resource handler set itself is kept.
+- `ChatGptAdapter::transform` keeps the same two keys in its metadata.
+- Not added to `resources/list`, not added without the ChatGPT layer/adapter, and
+  no change for a server that sets neither. `openai/widgetPrefersBorder` and
+  `openai/widgetDescription` stay excluded.
+- New `pmcp::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS` and
+  `filter_to_resource_contents_keys`. The list is the single switch: emptying it
+  restores the pmcp 1.16 exclusion.
+
+This follows the documentation; acceptance by today's ChatGPT is not yet
+confirmed. See "Widget domain for a published ChatGPT plugin" in
+`src/server/mcp_apps/GUIDE.md`.
+
 ## [pmcp-tasks 0.2.0] - 2026-10-30
 
 A `pmcp-tasks`-only release; no other crate changes. Minor bump for the new public API and the

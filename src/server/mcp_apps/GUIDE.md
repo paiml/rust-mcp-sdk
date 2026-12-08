@@ -169,6 +169,42 @@ let tool = ToolInfo::with_ui("search_images", None, input_schema, "ui://my-app/e
     }));
 ```
 
+<a id="chatgpt-widget-domain"></a>
+### 7. Widget domain for a published ChatGPT plugin
+
+OpenAI's plugin reference ("Component resource `_meta` fields", read 2026-12-07) lists the widget domain as **required when submitting a plugin with UI**, and places it, together with the widget CSP, on the **resource contents** returned by `resources/read`:
+
+| What | Key | Legacy alias |
+|------|-----|--------------|
+| Widget domain (an `https` origin) | `_meta.ui.domain` | `_meta["openai/widgetDomain"]` |
+| Widget CSP | `_meta.ui.csp` | `_meta["openai/widgetCSP"]` |
+
+Set them with `WidgetMeta::domain(..)` and `WidgetMeta::csp(..)`:
+
+```rust
+use pmcp::types::mcp_apps::{WidgetCSP, WidgetMeta};
+
+let widget = WidgetMeta::new()
+    .domain("https://widgets.example.com")              // an https origin
+    .csp(WidgetCSP::new().connect("https://api.example.com"));
+```
+
+The SDK then puts `openai/widgetDomain` and `openai/widgetCSP` on the `resources/read` contents of the widget, on either of these paths:
+
+- **Host layer:** the tool carries the metadata (`ToolInfo::with_ui(..).with_widget_meta(widget)`) and the server is built `.with_host_layer(HostType::ChatGpt)`. The keys are merged into the contents of that tool's `ui://` resource. A value your own `ResourceHandler::read` already set is kept.
+- **Adapter:** `ChatGptAdapter::new().with_widget_meta(widget)`; `transform(..)` returns the keys in its metadata, which you attach to the `Content::Resource` you return.
+
+What this does not do:
+
+- Nothing is added to `resources/list` entries, and nothing is added without the ChatGPT host layer or adapter. A server that sets no domain and no CSP serves exactly what it served before.
+- Only the `openai/*` aliases are propagated. `_meta.ui.domain` is left alone because its format is host-specific and the same resource body is served to every host.
+- `openai/widgetPrefersBorder` and `openai/widgetDescription` are still not propagated to resources.
+- The typed tool builders (`TypedTool::with_ui` and friends) take a resource URI only. To use the host-layer path with them, return the `ToolInfo` yourself from `ToolHandler::metadata`, or use the adapter path.
+
+> **A custom-connector smoke does not prove the published plugin renders.** The same endpoint can draw its widget as a developer-mode custom connector and draw nothing as a published plugin (reported 2026-12-07: the published plugin called the tool and never issued `resources/read` for the `ui://` resource). Verify the published listing itself.
+
+> **Status (2026-12-07):** this propagation follows OpenAI's documentation. Whether today's ChatGPT accepts the two keys on resource contents has not been confirmed by the SDK; pmcp 1.16 (March 2026) removed them after "display keys" were seen to break ChatGPT's Templates section. The keys live in one list, `pmcp::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS`.
+
 ## Widget Side (JavaScript/TypeScript)
 
 Widgets use the `@modelcontextprotocol/ext-apps` SDK and **must be bundled into self-contained HTML** using Vite + vite-plugin-singlefile. This is required because Claude Desktop's iframe CSP blocks external script loading — CDN imports will fail silently.
@@ -424,6 +460,7 @@ Run `cargo pmcp preview` and check the Protocol tab. All checks should show PASS
 | `resources/read` mimeType | `"text/html;profile=mcp-app"` | `UIResourceContents::html()` |
 | `resources/read` has `_meta` | `ui/resourceUri` + openai keys | `ResourceCollection` + `uri_to_tool_meta` |
 | `resources/read` has CSP (if external resources) | `_meta.ui.csp.resourceDomains` / `connectDomains` | `WidgetMeta::csp()` |
+| `resources/read` has widget domain (published ChatGPT plugin) | `_meta["openai/widgetDomain"]`, an `https` origin | `WidgetMeta::domain()`, see [section 7](#chatgpt-widget-domain) |
 
 <a id="common-failures-claude"></a>
 ### Common failures
@@ -443,6 +480,10 @@ Run `cargo pmcp preview` and check the Protocol tab. All checks should show PASS
   - mcp-preview's wrapper injects its own App, AND the widget bundles its own App (mcp-preview auto-detects this and skips, but `McpAppsAdapter` does not)
   - If your Vite-bundled widget still triggers this, check that the build output is being used (not the source HTML)
 - **Fix:** For Vite-bundled widgets, use `UIResource::html_mcp_app()` + `UIResourceContents::html()` directly, or set `mime_type: "text/html;profile=mcp-app"` and serve the HTML as-is.
+
+**Widget renders as a custom connector but not as a published ChatGPT plugin:**
+- A published plugin with UI requires a widget domain on the `resources/read` contents — see [section 7](#chatgpt-widget-domain)
+- A developer-mode custom connector rendering the widget is not evidence that the published plugin will
 
 **resources/read missing openai/* keys (ChatGPT mode):**
 - Server needs `.with_host_layer(HostType::ChatGpt)` in the builder

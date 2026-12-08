@@ -342,9 +342,28 @@ pub fn deep_merge(
 
 /// The 4 descriptor keys `ChatGPT` expects on `_meta`.
 ///
-/// For tools/list, resources/list, and resources/read. Display keys
-/// (`widgetCSP`, `widgetPrefersBorder`, `widgetDescription`) cause
-/// `ChatGPT`'s Templates section to fail and must not be included.
+/// For tools/list, resources/list, and resources/read. Everything else a
+/// [`WidgetMeta`](crate::types::mcp_apps::WidgetMeta) can carry is filtered out
+/// of the SDK-propagated resource `_meta`.
+///
+/// History of that filter, so the next reader does not have to dig for it:
+///
+/// - **2026-03-08, pmcp 1.16.0** (commit `d7743149d`): `_meta` was narrowed to
+///   these four keys because "display keys" (`openai/widgetCSP`,
+///   `openai/widgetPrefersBorder`, `openai/widgetDescription`, and with them
+///   `openai/widgetDomain`) were observed to make `ChatGPT`'s Templates section
+///   fail. The commit does not record which single key was at fault, nor on
+///   which method (tools/list, resources/list or resources/read).
+/// - **2026-12-07, pmcp 2.23.0**: `OpenAI`'s plugin reference ("Component
+///   resource `_meta` fields") places the widget domain and CSP on the
+///   **resource contents** returned by `resources/read`, and marks the domain
+///   "Required when submitting a plugin with UI". Those two keys are therefore
+///   carried by the separate [`CHATGPT_RESOURCE_CONTENTS_KEYS`] list, on
+///   `resources/read` contents only. The 1.16 finding has NOT been re-tested
+///   against today's `ChatGPT`.
+///
+/// `openai/widgetPrefersBorder` and `openai/widgetDescription` stay excluded
+/// everywhere, as before.
 pub const CHATGPT_DESCRIPTOR_KEYS: &[&str] = &[
     "openai/outputTemplate",
     "openai/toolInvocation/invoking",
@@ -355,12 +374,47 @@ pub const CHATGPT_DESCRIPTOR_KEYS: &[&str] = &[
 /// Filter a meta map to only the `ChatGPT` descriptor keys.
 ///
 /// Returns a new map containing only the 4 keys `ChatGPT` expects.
-/// Used by both `build_uri_to_tool_meta` and `ChatGptAdapter::transform`.
+/// Used by `ChatGptAdapter::transform`.
 pub fn filter_to_descriptor_keys(
     meta: &serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Map<String, serde_json::Value> {
     meta.iter()
         .filter(|(k, _)| CHATGPT_DESCRIPTOR_KEYS.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// `ChatGPT` widget keys that belong on `resources/read` **contents** only.
+///
+/// `OpenAI`'s plugin reference (read 2026-12-07) gives "Resource contents" as
+/// the placement of the widget domain (`_meta.ui.domain`, alias
+/// `_meta["openai/widgetDomain"]`, "Required when submitting a plugin with UI")
+/// and of the widget CSP (`_meta.ui.csp`, legacy alias
+/// `_meta["openai/widgetCSP"]`). Neither belongs on the tool descriptor or on a
+/// `resources/list` entry, so this list is kept apart from
+/// [`CHATGPT_DESCRIPTOR_KEYS`] and is consulted only where resource contents
+/// are produced: the `resources/read` merge in the server and
+/// `ChatGptAdapter::transform`.
+///
+/// Only the `openai/*` aliases are listed. The nested `ui.domain` is not
+/// propagated because its format is host-specific (Claude's differs) and a
+/// resource body is served to every host alike.
+///
+/// **To restore the pre-2026-12 exclusion, make this list empty** (`&[]`).
+/// Every propagation path reads it, so that one edit is a full revert. See
+/// [`CHATGPT_DESCRIPTOR_KEYS`] for the pmcp 1.16 finding this reverses.
+pub const CHATGPT_RESOURCE_CONTENTS_KEYS: &[&str] = &["openai/widgetDomain", "openai/widgetCSP"];
+
+/// Filter a meta map to the `ChatGPT` keys that go on resource contents only.
+///
+/// Returns the entries of `meta` named in [`CHATGPT_RESOURCE_CONTENTS_KEYS`],
+/// skipping JSON `null` values. The result is empty when `meta` sets neither a
+/// widget domain nor a widget CSP.
+pub fn filter_to_resource_contents_keys(
+    meta: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    meta.iter()
+        .filter(|(k, v)| CHATGPT_RESOURCE_CONTENTS_KEYS.contains(&k.as_str()) && !v.is_null())
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
@@ -803,6 +857,62 @@ mod tests {
         assert_eq!(
             meta.additional.get("custom"),
             Some(&serde_json::Value::String("value".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_resource_contents_keys_are_disjoint_from_descriptor_keys() {
+        // The two lists drive different methods; a key in both would reach
+        // resources/list through the descriptor index.
+        for key in super::CHATGPT_RESOURCE_CONTENTS_KEYS {
+            assert!(
+                !super::CHATGPT_DESCRIPTOR_KEYS.contains(key),
+                "{key} must not be both a descriptor key and a contents-only key"
+            );
+        }
+    }
+
+    #[test]
+    fn test_filter_to_resource_contents_keys_keeps_domain_and_csp_only() {
+        let meta = serde_json::json!({
+            "ui": { "resourceUri": "ui://a", "domain": "https://a.example" },
+            "openai/outputTemplate": "ui://a",
+            "openai/widgetDomain": "https://a.example",
+            "openai/widgetCSP": { "connect_domains": ["https://api.example"] },
+            "openai/widgetPrefersBorder": true,
+            "openai/widgetDescription": "A widget"
+        });
+        let filtered = super::filter_to_resource_contents_keys(meta.as_object().unwrap());
+
+        let expected: Vec<&str> = super::CHATGPT_RESOURCE_CONTENTS_KEYS
+            .iter()
+            .copied()
+            .filter(|k| meta.get(*k).is_some())
+            .collect();
+        let mut got: Vec<&str> = filtered.keys().map(String::as_str).collect();
+        got.sort_unstable();
+        let mut want = expected;
+        want.sort_unstable();
+        assert_eq!(got, want, "exactly the contents-only keys survive");
+        assert!(
+            !filtered.contains_key("ui"),
+            "nested ui.domain is not propagated"
+        );
+        assert!(!filtered.contains_key("openai/widgetPrefersBorder"));
+        assert!(!filtered.contains_key("openai/widgetDescription"));
+    }
+
+    #[test]
+    fn test_filter_to_resource_contents_keys_empty_when_unset_or_null() {
+        let meta = serde_json::json!({
+            "ui": { "resourceUri": "ui://a" },
+            "openai/outputTemplate": "ui://a",
+            "openai/widgetDomain": null
+        });
+        let filtered = super::filter_to_resource_contents_keys(meta.as_object().unwrap());
+        assert!(
+            filtered.is_empty(),
+            "no domain / CSP set: nothing to propagate"
         );
     }
 }
