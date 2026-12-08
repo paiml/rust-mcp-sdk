@@ -20,6 +20,12 @@ ignore = [
     # Added to advisory-db mid-October 2026 (informational, no patched version);
     # `.cargo/audit.toml` already allows it as a warning.
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml: via serde_yaml 0.9 (pmcp `skills` feature, mcp-tester); remove when serde_yaml moves to a safe-Rust parser such as serde-saphyr" },
+    # Published 2026-09-14 (informational, no patched version; `.cargo/audit.toml`
+    # already allows it as a warning). Unlike the entries above this one is a
+    # DIRECT dependency: pmcp, pmcp-code-mode, pmcp-tasks, mcp-tester,
+    # pmcp-workbook-compiler and cargo-pmcp all use chrono, and cedar-policy-core
+    # pulls it in too. Moving to jiff or time is its own change.
+    { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, no fix; direct dep of pmcp and 5 workspace crates; remove when migrated to jiff/time" },
 ]
 
 [licenses]
