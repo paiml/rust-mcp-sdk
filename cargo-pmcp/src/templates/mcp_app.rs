@@ -867,17 +867,21 @@ use pmcp::types::mcp_apps::{{WidgetCSP, WidgetMeta}};
 
 let widget_meta = WidgetMeta::new()
     .prefers_border(true)
-    .domain("https://widgets.example.com") // an https origin
+    .domain("https://widgets.example.com") // your app's own https origin, no path
     .csp(WidgetCSP::new().connect("https://api.example.com"));
 ```
 
 `ChatGptAdapter` then returns `openai/widgetDomain` and `openai/widgetCSP` in
 the metadata that `read()` attaches to the resource contents.
 
+The domain is your app's own origin, not the `web-sandbox.oaiusercontent.com`
+origin ChatGPT generates for the widget.
+
 **A custom-connector smoke does not prove the published plugin renders.** The
 same server can draw its widget as a developer-mode custom connector and draw
-nothing once published. Check the published listing itself before you rely on
-it.
+nothing once published. Check the published listing itself, by whether the
+panel appears. A published plugin serves the widget it imported, so treat the
+widget's `ui://` URI as a cache key and change it whenever the widget changes.
 
 ## Adding Tools
 

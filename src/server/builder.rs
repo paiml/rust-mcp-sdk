@@ -2180,8 +2180,10 @@ mod tests {
             if chatgpt_layer {
                 builder = builder.with_host_layer(HostType::ChatGpt);
             }
-            let server = builder.build().unwrap();
+            initialized(builder.build().unwrap()).await
+        }
 
+        async fn initialized(server: ServerCore) -> ServerCore {
             let init = Request::Client(Box::new(ClientRequest::Initialize(InitializeRequest {
                 protocol_version: crate::DEFAULT_PROTOCOL_VERSION.to_string(),
                 capabilities: ClientCapabilities::default(),
@@ -2270,21 +2272,25 @@ mod tests {
             assert_eq!(list_meta(&server).await, descriptor_meta());
         }
 
+        /// Without the `ChatGPT` layer, the standard `ui.resourceUri` link is
+        /// enough to serve the domain and CSP on the read; none of the layer's
+        /// descriptor keys appear, and `resources/list` is untouched.
         #[tokio::test]
-        async fn nothing_is_propagated_without_the_chatgpt_layer() {
+        async fn without_the_chatgpt_layer_only_domain_and_csp_reach_the_read() {
             let server = server(Some(domain_and_csp()), false).await;
-            assert_eq!(read_meta(&server).await, Value::Null);
+            let expected = serde_json::json!({
+                "openai/widgetDomain": DOMAIN,
+                "openai/widgetCSP": domain_and_csp().to_meta_map()["openai/widgetCSP"].clone(),
+            });
+            assert_eq!(read_meta(&server).await, expected);
             assert_eq!(list_meta(&server).await, Value::Null);
         }
 
-        /// tools/list is NOT touched by the contents-only propagation: the
-        /// descriptor `_meta` is the tool's own `_meta` plus the host layer's
-        /// four descriptor keys, with or without this feature.
-        ///
-        /// (That own `_meta` already contains what `WidgetMeta::to_meta_map`
-        /// emits, the flat `openai/widget*` keys included: `with_widget_meta`
-        /// has always put them on the tool. Pinned here so a change to it is
-        /// deliberate.)
+        /// The tools/list descriptor is the tool's own `_meta` plus the host
+        /// layer's four descriptor keys, MINUS `openai/widgetDomain` and
+        /// `openai/widgetCSP`, which `OpenAI` places on the resource contents
+        /// only. Everything else `WidgetMeta::to_meta_map` emits (the nested
+        /// `ui` object, the other flat `openai/widget*` keys) is unchanged.
         #[tokio::test]
         async fn tools_list_descriptor_is_the_tools_own_meta_plus_the_layer_keys() {
             let server = server(Some(domain_and_csp()), true).await;
@@ -2303,7 +2309,51 @@ mod tests {
             for (key, value) in descriptor_meta().as_object().unwrap() {
                 expected[key] = value.clone();
             }
+            let expected_map = expected.as_object_mut().unwrap();
+            expected_map.remove("openai/widgetDomain");
+            expected_map.remove("openai/widgetCSP");
             assert_eq!(result["tools"][0]["_meta"], expected);
+        }
+
+        /// A typed tool sets the domain through `with_widget_meta`, and it is
+        /// served where `OpenAI` wants it: on the read, not on tools/list.
+        #[cfg(feature = "schema-generation")]
+        #[tokio::test]
+        async fn typed_tool_with_widget_meta_serves_domain_on_the_read() {
+            use crate::server::typed_tool::TypedTool;
+
+            #[derive(serde::Deserialize, schemars::JsonSchema)]
+            struct NoArgs {}
+
+            let tool = TypedTool::new("board", |_args: NoArgs, _extra| {
+                Box::pin(async { Ok(Value::Null) })
+            })
+            .with_ui(URI)
+            .with_widget_meta(WidgetMeta::new().domain(DOMAIN).csp(WidgetCSP::new()));
+            let server = ServerCoreBuilder::new()
+                .name("test")
+                .version("1.0.0")
+                .tool("board", tool)
+                .resources(BareResources)
+                .with_host_layer(HostType::ChatGpt)
+                .build()
+                .unwrap();
+            let server = initialized(server).await;
+
+            let read = read_meta(&server).await;
+            assert_eq!(read["openai/widgetDomain"], DOMAIN);
+            assert_eq!(read["openai/widgetCSP"], serde_json::json!({}));
+            assert_eq!(read["openai/outputTemplate"], URI);
+
+            let tools = call(
+                &server,
+                ClientRequest::ListTools(ListToolsRequest { cursor: None }),
+            )
+            .await;
+            let meta = &tools["tools"][0]["_meta"];
+            assert_eq!(meta["ui"]["resourceUri"], URI);
+            assert!(meta.get("openai/widgetDomain").is_none(), "{meta}");
+            assert!(meta.get("openai/widgetCSP").is_none(), "{meta}");
         }
     }
 

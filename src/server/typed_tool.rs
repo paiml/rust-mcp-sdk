@@ -49,6 +49,8 @@ where
     input_schema: Value,
     annotations: Option<ToolAnnotations>,
     ui_resource_uri: Option<String>,
+    /// Widget `_meta` set by `with_widget_meta`, merged over the URI keys.
+    widget_meta: Option<serde_json::Map<String, Value>>,
     execution: Option<ToolExecution>,
     handler: F,
     /// The `garde` validator, populated ONLY by [`TypedTool::new_validated`] and
@@ -98,6 +100,7 @@ where
             input_schema: schema,
             annotations: None,
             ui_resource_uri: None,
+            widget_meta: None,
             execution: None,
             handler,
             #[cfg(feature = "validation")]
@@ -114,6 +117,7 @@ where
             input_schema: schema,
             annotations: None,
             ui_resource_uri: None,
+            widget_meta: None,
             execution: None,
             handler,
             #[cfg(feature = "validation")]
@@ -362,6 +366,33 @@ where
         self
     }
 
+    /// Attach widget metadata (MCP Apps) to this tool's `_meta`.
+    ///
+    /// Use it with [`with_ui`](Self::with_ui) to set what the widget needs
+    /// beyond its URI, such as a border preference, or the widget domain and
+    /// CSP that `ChatGPT` requires of a published plugin. The domain and CSP
+    /// are served on the widget's `resources/read` contents, not on
+    /// `tools/list`.
+    ///
+    /// ```rust,ignore
+    /// use pmcp::types::mcp_apps::{WidgetCSP, WidgetMeta};
+    ///
+    /// let tool = tool
+    ///     .with_ui("ui://forecast/chart-v2.html")
+    ///     .with_widget_meta(
+    ///         WidgetMeta::new()
+    ///             .domain("https://forecast.example.com")
+    ///             .csp(WidgetCSP::new()),
+    ///     );
+    /// ```
+    #[cfg(feature = "mcp-apps")]
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn with_widget_meta(mut self, widget: crate::types::mcp_apps::WidgetMeta) -> Self {
+        let meta = self.widget_meta.get_or_insert_with(serde_json::Map::new);
+        crate::types::ui::deep_merge(meta, widget.to_meta_map());
+        self
+    }
+
     /// Declare execution metadata for this tool (MCP 2025-11-25).
     ///
     /// Use this to advertise task support so clients know whether to send
@@ -425,7 +456,10 @@ where
             output_schema: None,
             annotations: self.annotations.clone(),
             icons: None,
-            _meta: crate::types::ui::build_ui_meta(self.ui_resource_uri.as_deref()),
+            _meta: crate::types::ui::build_tool_ui_meta(
+                self.ui_resource_uri.as_deref(),
+                self.widget_meta.as_ref(),
+            ),
             execution: self.execution.clone(),
         })
     }
@@ -589,6 +623,8 @@ where
     input_schema: Value,
     annotations: Option<ToolAnnotations>,
     ui_resource_uri: Option<String>,
+    /// Widget `_meta` set by `with_widget_meta`, merged over the URI keys.
+    widget_meta: Option<serde_json::Map<String, Value>>,
     execution: Option<ToolExecution>,
     handler: F,
     /// The `garde` validator, populated ONLY by [`TypedSyncTool::new_validated`]
@@ -632,6 +668,7 @@ where
             input_schema: schema,
             annotations: None,
             ui_resource_uri: None,
+            widget_meta: None,
             execution: None,
             handler,
             #[cfg(feature = "validation")]
@@ -648,6 +685,7 @@ where
             input_schema: schema,
             annotations: None,
             ui_resource_uri: None,
+            widget_meta: None,
             execution: None,
             handler,
             #[cfg(feature = "validation")]
@@ -794,6 +832,33 @@ where
         self
     }
 
+    /// Attach widget metadata (MCP Apps) to this tool's `_meta`.
+    ///
+    /// Use it with [`with_ui`](Self::with_ui) to set what the widget needs
+    /// beyond its URI, such as a border preference, or the widget domain and
+    /// CSP that `ChatGPT` requires of a published plugin. The domain and CSP
+    /// are served on the widget's `resources/read` contents, not on
+    /// `tools/list`.
+    ///
+    /// ```rust,ignore
+    /// use pmcp::types::mcp_apps::{WidgetCSP, WidgetMeta};
+    ///
+    /// let tool = tool
+    ///     .with_ui("ui://forecast/chart-v2.html")
+    ///     .with_widget_meta(
+    ///         WidgetMeta::new()
+    ///             .domain("https://forecast.example.com")
+    ///             .csp(WidgetCSP::new()),
+    ///     );
+    /// ```
+    #[cfg(feature = "mcp-apps")]
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn with_widget_meta(mut self, widget: crate::types::mcp_apps::WidgetMeta) -> Self {
+        let meta = self.widget_meta.get_or_insert_with(serde_json::Map::new);
+        crate::types::ui::deep_merge(meta, widget.to_meta_map());
+        self
+    }
+
     /// Declare execution metadata for this tool (MCP 2025-11-25).
     ///
     /// See [`TypedTool::with_execution`] for detailed documentation.
@@ -831,7 +896,10 @@ where
             output_schema: None,
             annotations: self.annotations.clone(),
             icons: None,
-            _meta: crate::types::ui::build_ui_meta(self.ui_resource_uri.as_deref()),
+            _meta: crate::types::ui::build_tool_ui_meta(
+                self.ui_resource_uri.as_deref(),
+                self.widget_meta.as_ref(),
+            ),
             execution: self.execution.clone(),
         })
     }
@@ -919,6 +987,8 @@ where
     output_schema: Option<Value>,
     annotations: Option<ToolAnnotations>,
     ui_resource_uri: Option<String>,
+    /// Widget `_meta` set by `with_widget_meta`, merged over the URI keys.
+    widget_meta: Option<serde_json::Map<String, Value>>,
     execution: Option<ToolExecution>,
     handler: F,
     _phantom: PhantomData<(TIn, TOut)>,
@@ -940,6 +1010,7 @@ where
             .field("output_schema", &self.output_schema)
             .field("annotations", &self.annotations)
             .field("ui_resource_uri", &self.ui_resource_uri)
+            .field("widget_meta", &self.widget_meta)
             .finish()
     }
 }
@@ -969,6 +1040,7 @@ where
             output_schema,
             annotations: None,
             ui_resource_uri: None,
+            widget_meta: None,
             execution: None,
             handler,
             _phantom: PhantomData,
@@ -990,6 +1062,7 @@ where
             output_schema: None,
             annotations: None,
             ui_resource_uri: None,
+            widget_meta: None,
             execution: None,
             handler,
             _phantom: PhantomData,
@@ -1010,6 +1083,7 @@ where
             output_schema,
             annotations: None,
             ui_resource_uri: None,
+            widget_meta: None,
             execution: None,
             handler,
             _phantom: PhantomData,
@@ -1106,6 +1180,33 @@ where
         self
     }
 
+    /// Attach widget metadata (MCP Apps) to this tool's `_meta`.
+    ///
+    /// Use it with [`with_ui`](Self::with_ui) to set what the widget needs
+    /// beyond its URI, such as a border preference, or the widget domain and
+    /// CSP that `ChatGPT` requires of a published plugin. The domain and CSP
+    /// are served on the widget's `resources/read` contents, not on
+    /// `tools/list`.
+    ///
+    /// ```rust,ignore
+    /// use pmcp::types::mcp_apps::{WidgetCSP, WidgetMeta};
+    ///
+    /// let tool = tool
+    ///     .with_ui("ui://forecast/chart-v2.html")
+    ///     .with_widget_meta(
+    ///         WidgetMeta::new()
+    ///             .domain("https://forecast.example.com")
+    ///             .csp(WidgetCSP::new()),
+    ///     );
+    /// ```
+    #[cfg(feature = "mcp-apps")]
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn with_widget_meta(mut self, widget: crate::types::mcp_apps::WidgetMeta) -> Self {
+        let meta = self.widget_meta.get_or_insert_with(serde_json::Map::new);
+        crate::types::ui::deep_merge(meta, widget.to_meta_map());
+        self
+    }
+
     /// Declare execution metadata for this tool (MCP 2025-11-25).
     ///
     /// See [`TypedTool::with_execution`] for detailed documentation.
@@ -1168,7 +1269,10 @@ where
                 None
             },
             icons: None,
-            _meta: crate::types::ui::build_ui_meta(self.ui_resource_uri.as_deref()),
+            _meta: crate::types::ui::build_tool_ui_meta(
+                self.ui_resource_uri.as_deref(),
+                self.widget_meta.as_ref(),
+            ),
             execution: self.execution.clone(),
         })
     }

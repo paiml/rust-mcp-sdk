@@ -191,17 +191,17 @@ let widget = WidgetMeta::new()
 
 The SDK then puts `openai/widgetDomain` and `openai/widgetCSP` on the `resources/read` contents of the widget, on either of these paths:
 
-- **Host layer:** the tool carries the metadata (`ToolInfo::with_ui(..).with_widget_meta(widget)`) and the server is built `.with_host_layer(HostType::ChatGpt)`. The keys are merged into the contents of that tool's `ui://` resource. A value your own `ResourceHandler::read` already set is kept.
+- **Server:** the tool carries the metadata, through `TypedTool::with_ui(..).with_widget_meta(widget)` (also on `TypedSyncTool` and `TypedToolWithOutput`) or `ToolInfo::with_ui(..).with_widget_meta(widget)`. The keys are merged into the contents of that tool's `ui://` resource, with or without `.with_host_layer(HostType::ChatGpt)`, and taken off the tool's `tools/list` entry. A value your own `ResourceHandler::read` already set is kept.
 - **Adapter:** `ChatGptAdapter::new().with_widget_meta(widget)`; `transform(..)` returns the keys in its metadata, which you attach to the `Content::Resource` you return.
 
 What this does not do:
 
-- Nothing is added to `resources/list` entries, and nothing is added without the ChatGPT host layer or adapter. A server that sets no domain and no CSP serves exactly what it served before.
+- Nothing is added to `resources/list` entries. A server that sets no domain and no CSP serves exactly what it served before.
+- The domain must be the app's own `https://` origin with no path, not the `web-sandbox.oaiusercontent.com` origin ChatGPT generates. The server logs a warning at build time otherwise (`pmcp::types::ui::widget_domain_problem`).
 - Only the `openai/*` aliases are propagated. `_meta.ui.domain` is left alone because its format is host-specific and the same resource body is served to every host.
 - `openai/widgetPrefersBorder` and `openai/widgetDescription` are still not propagated to resources.
-- The typed tool builders (`TypedTool::with_ui` and friends) take a resource URI only. To use the host-layer path with them, return the `ToolInfo` yourself from `ToolHandler::metadata`, or use the adapter path.
 
-> **A custom-connector smoke does not prove the published plugin renders.** The same endpoint can draw its widget as a developer-mode custom connector and draw nothing as a published plugin (reported 2026-12-07: the published plugin called the tool and never issued `resources/read` for the `ui://` resource). Verify the published listing itself.
+> **A custom-connector smoke does not prove the published plugin renders.** The same endpoint can draw its widget as a developer-mode custom connector and draw nothing as a published plugin (reported 2026-12-07). Verify the published listing itself, by whether the panel appears. A published plugin appears to serve the widget it imported at review or rescan time, so the absence of a live `resources/read` on that path is not by itself the fault. Treat the resource URI as a cache key, as OpenAI's docs say: change it whenever the widget changes.
 
 > **Status (2026-12-07):** this propagation follows OpenAI's documentation. Whether today's ChatGPT accepts the two keys on resource contents has not been confirmed by the SDK; pmcp 1.16 (March 2026) removed them after "display keys" were seen to break ChatGPT's Templates section. The keys live in one list, `pmcp::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS`.
 

@@ -222,13 +222,16 @@ pub(crate) fn build_uri_to_tool_meta(
 /// Unlike [`build_uri_to_tool_meta`], this index is consulted by
 /// `resources/read` alone, never by `resources/list`.
 ///
-/// A tool contributes only when BOTH hold:
+/// A tool contributes when its `_meta` names a widget (`ui.resourceUri`) and
+/// sets a widget domain and/or CSP. A server that sets neither gets an empty
+/// index and no change at all. The `ChatGPT` host layer is NOT required:
+/// `OpenAI` requires the domain of every published plugin with UI, and its
+/// docs make the standard `ui.resourceUri` (not `openai/outputTemplate`) the
+/// primary link from tool to widget. Both keys are `openai/*`, which other
+/// hosts ignore.
 ///
-/// - its `_meta` carries `openai/outputTemplate`, which is what the `ChatGPT`
-///   host layer writes (`enrich_meta_for_host`), so a server without that
-///   layer serves the same resource contents as before;
-/// - its `_meta` sets a widget domain and/or CSP, so a server that sets neither
-///   gets an empty index and no change at all.
+/// A domain that is not a bare `https://` origin is still carried, with a
+/// warning (see [`widget_domain_problem`](crate::types::ui::widget_domain_problem)).
 ///
 /// Tools are visited in name order and the first one declaring a key for a URI
 /// wins, so two tools sharing a widget give the same answer on every build.
@@ -243,9 +246,6 @@ pub(crate) fn build_uri_to_contents_meta(
         let Some(meta) = tool_infos[name].widget_meta() else {
             continue;
         };
-        if !meta.contains_key("openai/outputTemplate") {
-            continue;
-        }
         let Some(uri) = meta
             .get("ui")
             .and_then(|v| v.get("resourceUri"))
@@ -254,11 +254,41 @@ pub(crate) fn build_uri_to_contents_meta(
             continue;
         };
         let contents_only = crate::types::ui::filter_to_resource_contents_keys(meta);
+        if let Some(domain) = contents_only
+            .get("openai/widgetDomain")
+            .and_then(|v| v.as_str())
+        {
+            if let Some(problem) = crate::types::ui::widget_domain_problem(domain) {
+                tracing::warn!(
+                    tool = %name,
+                    domain = %domain,
+                    "widget domain {problem}; OpenAI requires an https origin such as \
+                     https://app.example.com"
+                );
+            }
+        }
         if !contents_only.is_empty() {
             map.entry(uri.to_string()).or_insert(contents_only);
         }
     }
     map
+}
+
+/// Remove the resource-contents-only keys from every tool's `_meta`.
+///
+/// `OpenAI` places the widget domain and CSP on the widget resource's
+/// contents, not on the tool descriptor, so they are taken off `tools/list`.
+/// Call this AFTER [`build_uri_to_contents_meta`], which reads them from the
+/// same map to serve them on `resources/read`.
+pub(crate) fn strip_resource_contents_keys(tool_infos: &mut HashMap<String, ToolInfo>) {
+    for info in tool_infos.values_mut() {
+        #[allow(clippy::used_underscore_binding)]
+        if let Some(meta) = info._meta.as_mut() {
+            for key in crate::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS {
+                meta.remove(*key);
+            }
+        }
+    }
 }
 
 /// Merge the linked tool's `_meta` into the contents of a `resources/read`.
@@ -738,8 +768,10 @@ impl ServerCore {
         stateless_mode: bool,
         payload_limits: PayloadLimits,
     ) -> Self {
+        let mut tool_infos = tool_infos;
         let uri_to_tool_meta = build_uri_to_tool_meta(&tool_infos);
         let uri_to_contents_meta = build_uri_to_contents_meta(&tool_infos);
+        strip_resource_contents_keys(&mut tool_infos);
         Self {
             info,
             capabilities,
@@ -7670,12 +7702,29 @@ mod tests {
     }
 
     #[test]
-    fn test_build_uri_to_contents_meta_empty_without_chatgpt_layer() {
-        // Domain and CSP are set, but no `openai/outputTemplate` (the ChatGPT
-        // host layer was not applied): nothing is propagated.
+    fn test_build_uri_to_contents_meta_without_chatgpt_layer() {
+        // Domain and CSP are set and no `openai/outputTemplate` (the ChatGPT
+        // host layer was not applied): the standard `ui.resourceUri` link is
+        // enough, because OpenAI requires the domain of every published plugin.
         let csp = serde_json::json!({"connect_domains": ["https://api.example.com"]});
         let tool_infos = widget_tool_infos(Some("https://w.example.com"), Some(csp), false);
-        assert!(build_uri_to_contents_meta(&tool_infos).is_empty());
+        let index = build_uri_to_contents_meta(&tool_infos);
+        assert_eq!(
+            index["ui://chess/board"]["openai/widgetDomain"],
+            "https://w.example.com"
+        );
+    }
+
+    #[test]
+    fn test_strip_resource_contents_keys_leaves_the_rest() {
+        let csp = serde_json::json!({"connect_domains": ["https://api.example.com"]});
+        let mut tool_infos = widget_tool_infos(Some("https://w.example.com"), Some(csp), true);
+        strip_resource_contents_keys(&mut tool_infos);
+        let meta = tool_infos["chess"]._meta.as_ref().expect("meta kept");
+        assert!(!meta.contains_key("openai/widgetDomain"));
+        assert!(!meta.contains_key("openai/widgetCSP"));
+        assert_eq!(meta["ui"]["resourceUri"], "ui://chess/board");
+        assert_eq!(meta["openai/outputTemplate"], "ui://chess/board");
     }
 
     #[test]

@@ -405,6 +405,36 @@ pub fn filter_to_descriptor_keys(
 /// [`CHATGPT_DESCRIPTOR_KEYS`] for the pmcp 1.16 finding this reverses.
 pub const CHATGPT_RESOURCE_CONTENTS_KEYS: &[&str] = &["openai/widgetDomain", "openai/widgetCSP"];
 
+/// Why a widget domain is not the bare `https` origin `OpenAI` requires.
+///
+/// `OpenAI`'s plugin reference asks for the app's own domain as an `https://`
+/// origin, such as `https://app.example.com`: no path, query or fragment, and
+/// not the sandbox origin `ChatGPT` generates for the widget. Returns `None`
+/// for a value of that shape, or a short description of the problem.
+///
+/// ```rust
+/// use pmcp::types::ui::widget_domain_problem;
+///
+/// assert_eq!(widget_domain_problem("https://app.example.com"), None);
+/// assert!(widget_domain_problem("app.example.com").is_some());
+/// assert!(widget_domain_problem("https://app.example.com/mcp").is_some());
+/// ```
+pub fn widget_domain_problem(domain: &str) -> Option<&'static str> {
+    let Some(host) = domain.strip_prefix("https://") else {
+        return Some("is not an https:// origin");
+    };
+    if host.is_empty() {
+        return Some("has no host");
+    }
+    if host.contains(['/', '?', '#']) {
+        return Some("has a path, query or fragment; use the bare origin");
+    }
+    if host.ends_with("web-sandbox.oaiusercontent.com") {
+        return Some("is ChatGPT's generated sandbox origin, not the app's own domain");
+    }
+    None
+}
+
 /// Filter a meta map to the `ChatGPT` keys that go on resource contents only.
 ///
 /// Returns the entries of `meta` named in [`CHATGPT_RESOURCE_CONTENTS_KEYS`],
@@ -477,6 +507,24 @@ pub(crate) fn build_ui_meta(
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
     let uri = ui_resource_uri?;
     Some(ToolUIMetadata::build_meta_map(uri))
+}
+
+/// Build a typed tool's `_meta` from its UI resource URI and any widget
+/// metadata set with `with_widget_meta`.
+///
+/// The widget map is deep-merged over the URI keys, so `ui.resourceUri` and
+/// widget fields such as `ui.prefersBorder` coexist. Returns `None` when
+/// neither is set.
+pub(crate) fn build_tool_ui_meta(
+    ui_resource_uri: Option<&str>,
+    widget_meta: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let Some(widget) = widget_meta else {
+        return build_ui_meta(ui_resource_uri);
+    };
+    let mut meta = build_ui_meta(ui_resource_uri).unwrap_or_default();
+    deep_merge(&mut meta, widget.clone());
+    Some(meta)
 }
 
 impl ToolUIMetadata {
@@ -857,6 +905,46 @@ mod tests {
         assert_eq!(
             meta.additional.get("custom"),
             Some(&serde_json::Value::String("value".to_string()))
+        );
+    }
+
+    #[test]
+    fn widget_domain_problem_accepts_only_a_bare_https_origin() {
+        use super::widget_domain_problem;
+        assert_eq!(widget_domain_problem("https://app.example.com"), None);
+        assert_eq!(widget_domain_problem("https://app.example.com:8443"), None);
+        for bad in [
+            "app.example.com",
+            "http://app.example.com",
+            "https://",
+            "https://app.example.com/",
+            "https://app.example.com/mcp",
+            "https://app.example.com?x=1",
+            "https://mcp-endpoint-0123.web-sandbox.oaiusercontent.com",
+        ] {
+            assert!(
+                widget_domain_problem(bad).is_some(),
+                "{bad} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn build_tool_ui_meta_merges_widget_over_uri() {
+        let mut widget = serde_json::Map::new();
+        widget.insert("ui".into(), serde_json::json!({"prefersBorder": true}));
+        widget.insert(
+            "openai/widgetDomain".into(),
+            serde_json::json!("https://a.example.com"),
+        );
+        let meta = super::build_tool_ui_meta(Some("ui://x"), Some(&widget)).unwrap();
+        assert_eq!(meta["ui"]["resourceUri"], "ui://x");
+        assert_eq!(meta["ui"]["prefersBorder"], true);
+        assert_eq!(meta["openai/widgetDomain"], "https://a.example.com");
+        assert_eq!(super::build_tool_ui_meta(None, None), None);
+        assert_eq!(
+            super::build_tool_ui_meta(Some("ui://x"), None),
+            super::build_ui_meta(Some("ui://x"))
         );
     }
 

@@ -14,16 +14,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **resource contents** of a published plugin with UI, and places the widget CSP
 there too. `WidgetMeta::domain(..)` and `.csp(..)` now reach that place:
 
-- With `.with_host_layer(HostType::ChatGpt)`, a tool's `openai/widgetDomain` and
-  `openai/widgetCSP` are merged into the `resources/read` contents of its `ui://`
-  resource. A value the resource handler set itself is kept.
+- A tool's `openai/widgetDomain` and `openai/widgetCSP` are merged into the
+  `resources/read` contents of the `ui://` resource it names with
+  `ui.resourceUri`, with or without `.with_host_layer(HostType::ChatGpt)`. A
+  value the resource handler set itself is kept.
+- The same two keys are taken off the tool's `tools/list` entry, where they
+  appeared before whenever a tool set them. `OpenAI` places them on the
+  resource only.
+- New `with_widget_meta(WidgetMeta)` on `TypedTool`, `TypedSyncTool` and
+  `TypedToolWithOutput`, so typed tools can set a widget domain and CSP.
+- New `pmcp::types::ui::widget_domain_problem`; the server logs a warning at
+  build time for a widget domain that is not a bare `https://` origin or is
+  `ChatGPT`'s generated sandbox origin.
 - `ChatGptAdapter::transform` keeps the same two keys in its metadata.
-- Not added to `resources/list`, not added without the ChatGPT layer/adapter, and
-  no change for a server that sets neither. `openai/widgetPrefersBorder` and
-  `openai/widgetDescription` stay excluded.
+- Not added to `resources/list`, and no change for a server that sets neither.
+  `openai/widgetPrefersBorder` and `openai/widgetDescription` stay excluded.
 - New `pmcp::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS` and
   `filter_to_resource_contents_keys`. The list is the single switch: emptying it
   restores the pmcp 1.16 exclusion.
+- `WidgetMeta::domain` docs corrected: the domain no longer selects the widget's
+  sandbox origin (`ChatGPT` derives that from the MCP server URL), and the
+  example now uses the app's own origin instead of `https://chatgpt.com`.
 
 This follows the documentation; acceptance by today's ChatGPT is not yet
 confirmed. See "Widget domain for a published ChatGPT plugin" in
