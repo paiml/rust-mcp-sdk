@@ -344,26 +344,10 @@ pub fn deep_merge(
 ///
 /// For tools/list, resources/list, and resources/read. Everything else a
 /// [`WidgetMeta`](crate::types::mcp_apps::WidgetMeta) can carry is filtered out
-/// of the SDK-propagated resource `_meta`.
-///
-/// History of that filter, so the next reader does not have to dig for it:
-///
-/// - **2026-03-08, pmcp 1.16.0** (commit `d7743149d`): `_meta` was narrowed to
-///   these four keys because "display keys" (`openai/widgetCSP`,
-///   `openai/widgetPrefersBorder`, `openai/widgetDescription`, and with them
-///   `openai/widgetDomain`) were observed to make `ChatGPT`'s Templates section
-///   fail. The commit does not record which single key was at fault, nor on
-///   which method (tools/list, resources/list or resources/read).
-/// - **2026-12-07, pmcp 2.23.0**: `OpenAI`'s plugin reference ("Component
-///   resource `_meta` fields") places the widget domain and CSP on the
-///   **resource contents** returned by `resources/read`, and marks the domain
-///   "Required when submitting a plugin with UI". Those two keys are therefore
-///   carried by the separate [`CHATGPT_RESOURCE_CONTENTS_KEYS`] list, on
-///   `resources/read` contents only. The 1.16 finding has NOT been re-tested
-///   against today's `ChatGPT`.
-///
-/// `openai/widgetPrefersBorder` and `openai/widgetDescription` stay excluded
-/// everywhere, as before.
+/// of the SDK-propagated resource `_meta`, except the widget domain and CSP,
+/// which go on `resources/read` contents (see
+/// [`CHATGPT_RESOURCE_CONTENTS_KEYS`], which also records why the others are
+/// excluded).
 pub const CHATGPT_DESCRIPTOR_KEYS: &[&str] = &[
     "openai/outputTemplate",
     "openai/toolInvocation/invoking",
@@ -378,8 +362,16 @@ pub const CHATGPT_DESCRIPTOR_KEYS: &[&str] = &[
 pub fn filter_to_descriptor_keys(
     meta: &serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Map<String, serde_json::Value> {
+    filter_meta_by_keys(meta, CHATGPT_DESCRIPTOR_KEYS)
+}
+
+/// The entries of `meta` whose key is in `keys`.
+fn filter_meta_by_keys(
+    meta: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> serde_json::Map<String, serde_json::Value> {
     meta.iter()
-        .filter(|(k, _)| CHATGPT_DESCRIPTOR_KEYS.contains(&k.as_str()))
+        .filter(|(k, _)| keys.contains(&k.as_str()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
@@ -400,9 +392,16 @@ pub fn filter_to_descriptor_keys(
 /// propagated because its format is host-specific (Claude's differs) and a
 /// resource body is served to every host alike.
 ///
+/// History: pmcp 1.16.0 (2026-03-08, commit `d7743149d`) narrowed resource
+/// `_meta` to [`CHATGPT_DESCRIPTOR_KEYS`] after "display keys"
+/// (`openai/widgetCSP`, `openai/widgetPrefersBorder`,
+/// `openai/widgetDescription`, and with them `openai/widgetDomain`) were seen
+/// to break `ChatGPT`'s Templates section. The commit does not record which key
+/// or which method was at fault, and the finding has not been re-tested.
+/// `openai/widgetPrefersBorder` and `openai/widgetDescription` stay excluded.
+///
 /// **To restore the pre-2026-12 exclusion, make this list empty** (`&[]`).
-/// Every propagation path reads it, so that one edit is a full revert. See
-/// [`CHATGPT_DESCRIPTOR_KEYS`] for the pmcp 1.16 finding this reverses.
+/// Every propagation path reads it, so that one edit is a full revert.
 pub const CHATGPT_RESOURCE_CONTENTS_KEYS: &[&str] = &["openai/widgetDomain", "openai/widgetCSP"];
 
 /// Why a widget domain is not the bare `https` origin `OpenAI` requires.
@@ -420,16 +419,26 @@ pub const CHATGPT_RESOURCE_CONTENTS_KEYS: &[&str] = &["openai/widgetDomain", "op
 /// assert!(widget_domain_problem("https://app.example.com/mcp").is_some());
 /// ```
 pub fn widget_domain_problem(domain: &str) -> Option<&'static str> {
-    let Some(host) = domain.strip_prefix("https://") else {
-        return Some("is not an https:// origin");
+    let Ok(url) = url::Url::parse(domain) else {
+        return Some("is not a URL");
     };
-    if host.is_empty() {
+    if url.scheme() != "https" {
+        return Some("is not an https:// origin");
+    }
+    let Some(host) = url.host_str() else {
         return Some("has no host");
+    };
+    let has_extra = !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || domain.ends_with('/')
+        || url.query().is_some()
+        || url.fragment().is_some();
+    if has_extra {
+        return Some("has a path, query, fragment or credentials; use the bare origin");
     }
-    if host.contains(['/', '?', '#']) {
-        return Some("has a path, query or fragment; use the bare origin");
-    }
-    if host.ends_with("web-sandbox.oaiusercontent.com") {
+    if host == "web-sandbox.oaiusercontent.com" || host.ends_with(".web-sandbox.oaiusercontent.com")
+    {
         return Some("is ChatGPT's generated sandbox origin, not the app's own domain");
     }
     None
@@ -443,10 +452,9 @@ pub fn widget_domain_problem(domain: &str) -> Option<&'static str> {
 pub fn filter_to_resource_contents_keys(
     meta: &serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Map<String, serde_json::Value> {
-    meta.iter()
-        .filter(|(k, v)| CHATGPT_RESOURCE_CONTENTS_KEYS.contains(&k.as_str()) && !v.is_null())
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
+    let mut filtered = filter_meta_by_keys(meta, CHATGPT_RESOURCE_CONTENTS_KEYS);
+    filtered.retain(|_, v| !v.is_null());
+    filtered
 }
 
 /// Filter a meta map to keys matching a given prefix.
@@ -519,12 +527,19 @@ pub(crate) fn build_tool_ui_meta(
     ui_resource_uri: Option<&str>,
     widget_meta: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let Some(widget) = widget_meta else {
-        return build_ui_meta(ui_resource_uri);
-    };
-    let mut meta = build_ui_meta(ui_resource_uri).unwrap_or_default();
-    deep_merge(&mut meta, widget.clone());
-    Some(meta)
+    let mut meta = build_ui_meta(ui_resource_uri);
+    if let Some(widget) = widget_meta {
+        deep_merge(
+            meta.get_or_insert_with(serde_json::Map::new),
+            widget.clone(),
+        );
+    }
+    meta
+}
+
+/// The widget URI a tool's `_meta` names in the standard `ui.resourceUri`.
+pub(crate) fn ui_resource_uri(meta: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    meta.get("ui")?.get("resourceUri")?.as_str()
 }
 
 impl ToolUIMetadata {
@@ -913,6 +928,7 @@ mod tests {
         use super::widget_domain_problem;
         assert_eq!(widget_domain_problem("https://app.example.com"), None);
         assert_eq!(widget_domain_problem("https://app.example.com:8443"), None);
+        assert_eq!(widget_domain_problem("HTTPS://App.example.com"), None);
         for bad in [
             "app.example.com",
             "http://app.example.com",
@@ -920,6 +936,7 @@ mod tests {
             "https://app.example.com/",
             "https://app.example.com/mcp",
             "https://app.example.com?x=1",
+            "https://user:pw@app.example.com",
             "https://mcp-endpoint-0123.web-sandbox.oaiusercontent.com",
         ] {
             assert!(
@@ -972,16 +989,13 @@ mod tests {
         });
         let filtered = super::filter_to_resource_contents_keys(meta.as_object().unwrap());
 
-        let expected: Vec<&str> = super::CHATGPT_RESOURCE_CONTENTS_KEYS
-            .iter()
-            .copied()
-            .filter(|k| meta.get(*k).is_some())
-            .collect();
         let mut got: Vec<&str> = filtered.keys().map(String::as_str).collect();
         got.sort_unstable();
-        let mut want = expected;
-        want.sort_unstable();
-        assert_eq!(got, want, "exactly the contents-only keys survive");
+        assert_eq!(
+            got,
+            ["openai/widgetCSP", "openai/widgetDomain"],
+            "exactly the contents-only keys survive"
+        );
         assert!(
             !filtered.contains_key("ui"),
             "nested ui.domain is not propagated"

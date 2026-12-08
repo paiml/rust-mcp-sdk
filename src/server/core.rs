@@ -131,13 +131,7 @@ pub(crate) fn enrich_meta_for_host(
     use crate::types::mcp_apps::HostType;
 
     if host == HostType::ChatGpt {
-        // Extract URI from standard nested key
-        if let Some(uri) = meta
-            .get("ui")
-            .and_then(|v| v.get("resourceUri"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-        {
+        if let Some(uri) = crate::types::ui::ui_resource_uri(meta).map(str::to_string) {
             meta.entry("openai/outputTemplate".to_string())
                 .or_insert_with(|| serde_json::Value::String(uri));
             meta.entry("openai/widgetAccessible".to_string())
@@ -155,132 +149,105 @@ pub(crate) fn enrich_meta_for_host(
 ///
 /// These are the `openai/*` descriptor keys (which are only present if a host
 /// layer was applied). They reach both `resources/list` entries and
-/// `resources/read` contents.
-///
-/// What is deliberately NOT here:
-///
-/// - `openai/widgetPrefersBorder` and `openai/widgetDescription`: excluded since
-///   pmcp 1.16.0 (2026-03-08, commit `d7743149d`), when "display keys" were
-///   observed to break `ChatGPT`'s Templates section.
-/// - `openai/widgetDomain` and `openai/widgetCSP`: excluded by that same change,
-///   but `OpenAI`'s plugin reference (read 2026-12-07) requires them on the
-///   **resource contents**. They are propagated to `resources/read` contents
-///   only, through the separate
-///   [`CHATGPT_RESOURCE_CONTENTS_KEYS`](crate::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS)
-///   list and [`build_uri_to_contents_meta`], and never to `resources/list`.
-///   The 1.16 finding has not been re-tested; emptying that list restores it.
+/// `resources/read` contents. The widget domain and CSP are deliberately not
+/// here: they go on `resources/read` contents only, see
+/// [`CHATGPT_RESOURCE_CONTENTS_KEYS`](crate::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS).
 const RESOURCE_PROPAGATION_PREFIXES: &[&str] = &[
     "openai/outputTemplate",
     "openai/toolInvocation/",
     "openai/widgetAccessible",
 ];
 
-/// Build a URI-to-tool-meta index from registered tool metadata.
+/// Visit every tool that names a widget, in tool-name order, as
+/// `(widget URI, tool _meta)`.
 ///
-/// Maps resource URIs (from `ui.resourceUri` nested key) to the linked tool's
-/// propagation-eligible `_meta` keys. Used to auto-propagate widget descriptor
-/// keys onto `ResourceInfo` during `resources/list` and `resources/read`.
-/// When multiple tools share the same URI, first tool registered wins.
-pub(crate) fn build_uri_to_tool_meta(
+/// Name order makes "the first tool wins" for a URI shared by two tools the
+/// same on every build, for both indexes below.
+fn widget_tools_in_name_order(
     tool_infos: &HashMap<String, ToolInfo>,
+) -> impl Iterator<Item = (&str, &serde_json::Map<String, serde_json::Value>)> {
+    let mut names: Vec<&String> = tool_infos.keys().collect();
+    names.sort();
+    names.into_iter().filter_map(|name| {
+        let meta = tool_infos[name].widget_meta()?;
+        Some((crate::types::ui::ui_resource_uri(meta)?, meta))
+    })
+}
+
+/// Index the non-empty `select(meta)` of each widget tool by its widget URI,
+/// the first tool in name order winning.
+fn build_uri_index(
+    tool_infos: &HashMap<String, ToolInfo>,
+    select: impl Fn(
+        &serde_json::Map<String, serde_json::Value>,
+    ) -> serde_json::Map<String, serde_json::Value>,
 ) -> HashMap<String, serde_json::Map<String, serde_json::Value>> {
     let mut map = HashMap::new();
-    for info in tool_infos.values() {
-        if let Some(meta) = info.widget_meta() {
-            // Index by standard nested ui.resourceUri key
-            let uri = meta
-                .get("ui")
-                .and_then(|v| v.get("resourceUri"))
-                .and_then(|v| v.as_str());
-            if let Some(uri) = uri {
-                // Collect propagation-eligible keys
-                let propagated: serde_json::Map<String, serde_json::Value> = meta
-                    .iter()
-                    .filter(|(k, _)| {
-                        RESOURCE_PROPAGATION_PREFIXES
-                            .iter()
-                            .any(|prefix| k.starts_with(prefix))
-                    })
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                // First tool registered wins (per user decision).
-                // Skip empty propagation maps to avoid `_meta: {}` on resources/list.
-                if !propagated.is_empty() {
-                    map.entry(uri.to_string()).or_insert(propagated);
-                }
-            }
+    for (uri, meta) in widget_tools_in_name_order(tool_infos) {
+        let selected = select(meta);
+        // Skip empty maps to avoid `_meta: {}` on resources.
+        if !selected.is_empty() {
+            map.entry(uri.to_string()).or_insert(selected);
         }
     }
     map
+}
+
+/// Build a URI-to-tool-meta index from registered tool metadata.
+///
+/// Maps widget resource URIs (`ui.resourceUri`) to the linked tool's
+/// descriptor keys ([`RESOURCE_PROPAGATION_PREFIXES`]), propagated onto
+/// `resources/list` entries and `resources/read` contents.
+pub(crate) fn build_uri_to_tool_meta(
+    tool_infos: &HashMap<String, ToolInfo>,
+) -> HashMap<String, serde_json::Map<String, serde_json::Value>> {
+    build_uri_index(tool_infos, |meta| {
+        meta.iter()
+            .filter(|(k, _)| {
+                RESOURCE_PROPAGATION_PREFIXES
+                    .iter()
+                    .any(|prefix| k.starts_with(prefix))
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    })
 }
 
 /// Build the URI index of `ChatGPT` keys that go on resource CONTENTS only.
 ///
-/// Maps a widget resource URI (the tool's `ui.resourceUri`) to the linked
-/// tool's `openai/widgetDomain` / `openai/widgetCSP` entries, the keys named in
-/// [`CHATGPT_RESOURCE_CONTENTS_KEYS`](crate::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS).
-/// Unlike [`build_uri_to_tool_meta`], this index is consulted by
-/// `resources/read` alone, never by `resources/list`.
+/// Maps a widget resource URI to the linked tool's `openai/widgetDomain` /
+/// `openai/widgetCSP`
+/// ([`CHATGPT_RESOURCE_CONTENTS_KEYS`](crate::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS)).
+/// Consulted by `resources/read` alone, never by `resources/list`.
 ///
-/// A tool contributes when its `_meta` names a widget (`ui.resourceUri`) and
-/// sets a widget domain and/or CSP. A server that sets neither gets an empty
-/// index and no change at all. The `ChatGPT` host layer is NOT required:
-/// `OpenAI` requires the domain of every published plugin with UI, and its
-/// docs make the standard `ui.resourceUri` (not `openai/outputTemplate`) the
-/// primary link from tool to widget. Both keys are `openai/*`, which other
-/// hosts ignore.
-///
-/// A domain that is not a bare `https://` origin is still carried, with a
-/// warning (see [`widget_domain_problem`](crate::types::ui::widget_domain_problem)).
-///
-/// Tools are visited in name order and the first one declaring a key for a URI
-/// wins, so two tools sharing a widget give the same answer on every build.
+/// The `ChatGPT` host layer is NOT required: `OpenAI` requires the domain of
+/// every published plugin with UI, and its docs make the standard
+/// `ui.resourceUri` the primary link from tool to widget. Both keys are
+/// `openai/*`, which other hosts ignore.
 pub(crate) fn build_uri_to_contents_meta(
     tool_infos: &HashMap<String, ToolInfo>,
 ) -> HashMap<String, serde_json::Map<String, serde_json::Value>> {
-    let mut names: Vec<&String> = tool_infos.keys().collect();
-    names.sort();
-
-    let mut map = HashMap::new();
-    for name in names {
-        let Some(meta) = tool_infos[name].widget_meta() else {
-            continue;
-        };
-        let Some(uri) = meta
-            .get("ui")
-            .and_then(|v| v.get("resourceUri"))
-            .and_then(|v| v.as_str())
-        else {
-            continue;
-        };
-        let contents_only = crate::types::ui::filter_to_resource_contents_keys(meta);
-        if let Some(domain) = contents_only
-            .get("openai/widgetDomain")
-            .and_then(|v| v.as_str())
-        {
-            if let Some(problem) = crate::types::ui::widget_domain_problem(domain) {
-                tracing::warn!(
-                    tool = %name,
-                    domain = %domain,
-                    "widget domain {problem}; OpenAI requires an https origin such as \
-                     https://app.example.com"
-                );
-            }
-        }
-        if !contents_only.is_empty() {
-            map.entry(uri.to_string()).or_insert(contents_only);
-        }
-    }
-    map
+    build_uri_index(
+        tool_infos,
+        crate::types::ui::filter_to_resource_contents_keys,
+    )
 }
 
-/// Remove the resource-contents-only keys from every tool's `_meta`.
+/// Both widget indexes, built at server construction, after which the
+/// resource-contents-only keys are taken off every tool's `_meta`, so they
+/// are served on `resources/read` and not on `tools/list`.
 ///
-/// `OpenAI` places the widget domain and CSP on the widget resource's
-/// contents, not on the tool descriptor, so they are taken off `tools/list`.
-/// Call this AFTER [`build_uri_to_contents_meta`], which reads them from the
-/// same map to serve them on `resources/read`.
-pub(crate) fn strip_resource_contents_keys(tool_infos: &mut HashMap<String, ToolInfo>) {
+/// Returns `(uri_to_tool_meta, uri_to_contents_meta)`. The ONE build step
+/// behind both `ServerCore` and `Server`.
+#[allow(clippy::type_complexity)]
+pub(crate) fn build_widget_indexes(
+    tool_infos: &mut HashMap<String, ToolInfo>,
+) -> (
+    HashMap<String, serde_json::Map<String, serde_json::Value>>,
+    HashMap<String, serde_json::Map<String, serde_json::Value>>,
+) {
+    let tool_meta = build_uri_to_tool_meta(tool_infos);
+    let contents_meta = build_uri_to_contents_meta(tool_infos);
     for info in tool_infos.values_mut() {
         #[allow(clippy::used_underscore_binding)]
         if let Some(meta) = info._meta.as_mut() {
@@ -289,6 +256,7 @@ pub(crate) fn strip_resource_contents_keys(tool_infos: &mut HashMap<String, Tool
             }
         }
     }
+    (tool_meta, contents_meta)
 }
 
 /// Merge the linked tool's `_meta` into the contents of a `resources/read`.
@@ -297,8 +265,7 @@ pub(crate) fn strip_resource_contents_keys(tool_infos: &mut HashMap<String, Tool
 ///
 /// - `uri_to_tool_meta` (descriptor keys) is deep-merged, tool value winning,
 ///   exactly as before this function existed;
-/// - `uri_to_contents_meta` (widget domain / CSP, see
-///   [`build_uri_to_contents_meta`]) only FILLS IN keys the resource handler
+/// - `uri_to_contents_meta` (widget domain / CSP) only FILLS IN keys the resource handler
 ///   did not set itself. A handler that attaches its own
 ///   `openai/widgetDomain` keeps it.
 pub(crate) fn merge_tool_meta_into_contents(
@@ -306,9 +273,6 @@ pub(crate) fn merge_tool_meta_into_contents(
     uri_to_tool_meta: &HashMap<String, serde_json::Map<String, serde_json::Value>>,
     uri_to_contents_meta: &HashMap<String, serde_json::Map<String, serde_json::Value>>,
 ) {
-    if uri_to_tool_meta.is_empty() && uri_to_contents_meta.is_empty() {
-        return;
-    }
     for content in contents {
         let Content::Resource { uri, meta, .. } = content else {
             continue;
@@ -769,9 +733,7 @@ impl ServerCore {
         payload_limits: PayloadLimits,
     ) -> Self {
         let mut tool_infos = tool_infos;
-        let uri_to_tool_meta = build_uri_to_tool_meta(&tool_infos);
-        let uri_to_contents_meta = build_uri_to_contents_meta(&tool_infos);
-        strip_resource_contents_keys(&mut tool_infos);
+        let (uri_to_tool_meta, uri_to_contents_meta) = build_widget_indexes(&mut tool_infos);
         Self {
             info,
             capabilities,
@@ -1509,10 +1471,6 @@ impl ServerCore {
 
         let mut result = handler.read(&req.uri, extra).await?;
 
-        // Merge the linked tool's _meta into content _meta for widget resources:
-        // descriptor keys (openai/outputTemplate, openai/widgetAccessible, ...)
-        // from the uri_to_tool_meta index, and the contents-only ChatGPT keys
-        // (openai/widgetDomain, openai/widgetCSP) from uri_to_contents_meta.
         merge_tool_meta_into_contents(
             &mut result.contents,
             &self.uri_to_tool_meta,
@@ -7716,10 +7674,14 @@ mod tests {
     }
 
     #[test]
-    fn test_strip_resource_contents_keys_leaves_the_rest() {
+    fn test_build_widget_indexes_strips_contents_keys_and_leaves_the_rest() {
         let csp = serde_json::json!({"connect_domains": ["https://api.example.com"]});
         let mut tool_infos = widget_tool_infos(Some("https://w.example.com"), Some(csp), true);
-        strip_resource_contents_keys(&mut tool_infos);
+        let (_, contents_meta) = build_widget_indexes(&mut tool_infos);
+        assert_eq!(
+            contents_meta["ui://chess/board"]["openai/widgetDomain"],
+            "https://w.example.com"
+        );
         let meta = tool_infos["chess"]._meta.as_ref().expect("meta kept");
         assert!(!meta.contains_key("openai/widgetDomain"));
         assert!(!meta.contains_key("openai/widgetCSP"));

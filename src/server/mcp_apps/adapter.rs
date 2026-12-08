@@ -821,18 +821,11 @@ mod tests {
         let transformed =
             adapter.transform("ui://test/widget.html", "Test Widget", "<html></html>");
 
-        for key in crate::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS {
-            assert!(
-                transformed.metadata.contains_key(*key),
-                "{key} must reach the resource contents metadata"
-            );
-        }
-        if crate::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS.contains(&"openai/widgetDomain") {
-            assert_eq!(
-                transformed.metadata["openai/widgetDomain"],
-                "https://widgets.example.com"
-            );
-        }
+        assert_eq!(
+            transformed.metadata["openai/widgetDomain"],
+            "https://widgets.example.com"
+        );
+        assert!(transformed.metadata.contains_key("openai/widgetCSP"));
         // The other display keys stay stripped, as before.
         assert!(!transformed
             .metadata

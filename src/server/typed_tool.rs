@@ -834,23 +834,7 @@ where
 
     /// Attach widget metadata (MCP Apps) to this tool's `_meta`.
     ///
-    /// Use it with [`with_ui`](Self::with_ui) to set what the widget needs
-    /// beyond its URI, such as a border preference, or the widget domain and
-    /// CSP that `ChatGPT` requires of a published plugin. The domain and CSP
-    /// are served on the widget's `resources/read` contents, not on
-    /// `tools/list`.
-    ///
-    /// ```rust,ignore
-    /// use pmcp::types::mcp_apps::{WidgetCSP, WidgetMeta};
-    ///
-    /// let tool = tool
-    ///     .with_ui("ui://forecast/chart-v2.html")
-    ///     .with_widget_meta(
-    ///         WidgetMeta::new()
-    ///             .domain("https://forecast.example.com")
-    ///             .csp(WidgetCSP::new()),
-    ///     );
-    /// ```
+    /// See [`TypedTool::with_widget_meta`].
     #[cfg(feature = "mcp-apps")]
     #[allow(clippy::needless_pass_by_value)]
     pub fn with_widget_meta(mut self, widget: crate::types::mcp_apps::WidgetMeta) -> Self {
@@ -1182,23 +1166,7 @@ where
 
     /// Attach widget metadata (MCP Apps) to this tool's `_meta`.
     ///
-    /// Use it with [`with_ui`](Self::with_ui) to set what the widget needs
-    /// beyond its URI, such as a border preference, or the widget domain and
-    /// CSP that `ChatGPT` requires of a published plugin. The domain and CSP
-    /// are served on the widget's `resources/read` contents, not on
-    /// `tools/list`.
-    ///
-    /// ```rust,ignore
-    /// use pmcp::types::mcp_apps::{WidgetCSP, WidgetMeta};
-    ///
-    /// let tool = tool
-    ///     .with_ui("ui://forecast/chart-v2.html")
-    ///     .with_widget_meta(
-    ///         WidgetMeta::new()
-    ///             .domain("https://forecast.example.com")
-    ///             .csp(WidgetCSP::new()),
-    ///     );
-    /// ```
+    /// See [`TypedTool::with_widget_meta`].
     #[cfg(feature = "mcp-apps")]
     #[allow(clippy::needless_pass_by_value)]
     pub fn with_widget_meta(mut self, widget: crate::types::mcp_apps::WidgetMeta) -> Self {

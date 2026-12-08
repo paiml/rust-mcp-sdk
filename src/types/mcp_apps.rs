@@ -321,8 +321,18 @@ impl WidgetMeta {
     /// and leaves it off `tools/list`. `ChatGptAdapter` carries it too. See
     /// [`CHATGPT_RESOURCE_CONTENTS_KEYS`](crate::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS)
     /// and [`widget_domain_problem`](crate::types::ui::widget_domain_problem).
+    ///
+    /// A value that is not such an origin is kept, with a warning logged.
     pub fn domain(mut self, domain: impl Into<String>) -> Self {
-        self.domain = Some(domain.into());
+        let domain = domain.into();
+        if let Some(problem) = crate::types::ui::widget_domain_problem(&domain) {
+            tracing::warn!(
+                domain = %domain,
+                "widget domain {problem}; OpenAI requires the app's own https origin, \
+                 such as https://app.example.com"
+            );
+        }
+        self.domain = Some(domain);
         self
     }
 

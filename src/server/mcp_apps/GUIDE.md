@@ -191,13 +191,13 @@ let widget = WidgetMeta::new()
 
 The SDK then puts `openai/widgetDomain` and `openai/widgetCSP` on the `resources/read` contents of the widget, on either of these paths:
 
-- **Server:** the tool carries the metadata, through `TypedTool::with_ui(..).with_widget_meta(widget)` (also on `TypedSyncTool` and `TypedToolWithOutput`) or `ToolInfo::with_ui(..).with_widget_meta(widget)`. The keys are merged into the contents of that tool's `ui://` resource, with or without `.with_host_layer(HostType::ChatGpt)`, and taken off the tool's `tools/list` entry. A value your own `ResourceHandler::read` already set is kept.
+- **Server:** the tool carries the metadata, through `TypedTool::with_ui(..).with_widget_meta(widget)` (also on `TypedSyncTool` and `TypedToolWithOutput`) or `ToolInfo::with_ui(..).with_widget_meta(widget)`. The keys are merged into the contents of that tool's `ui://` resource, with or without `.with_host_layer(HostType::ChatGpt)`, and taken off the tool's `tools/list` entry (the nested `ui.domain` / `ui.csp` written by `WidgetMeta` stay there, as before). A value your own `ResourceHandler::read` already set is kept.
 - **Adapter:** `ChatGptAdapter::new().with_widget_meta(widget)`; `transform(..)` returns the keys in its metadata, which you attach to the `Content::Resource` you return.
 
 What this does not do:
 
 - Nothing is added to `resources/list` entries. A server that sets no domain and no CSP serves exactly what it served before.
-- The domain must be the app's own `https://` origin with no path, not the `web-sandbox.oaiusercontent.com` origin ChatGPT generates. The server logs a warning at build time otherwise (`pmcp::types::ui::widget_domain_problem`).
+- The domain must be the app's own `https://` origin with no path, not the `web-sandbox.oaiusercontent.com` origin ChatGPT generates. `WidgetMeta::domain` logs a warning otherwise (`pmcp::types::ui::widget_domain_problem`).
 - Only the `openai/*` aliases are propagated. `_meta.ui.domain` is left alone because its format is host-specific and the same resource body is served to every host.
 - `openai/widgetPrefersBorder` and `openai/widgetDescription` are still not propagated to resources.
 

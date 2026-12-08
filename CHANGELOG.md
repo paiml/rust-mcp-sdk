@@ -23,9 +23,13 @@ there too. `WidgetMeta::domain(..)` and `.csp(..)` now reach that place:
   resource only.
 - New `with_widget_meta(WidgetMeta)` on `TypedTool`, `TypedSyncTool` and
   `TypedToolWithOutput`, so typed tools can set a widget domain and CSP.
-- New `pmcp::types::ui::widget_domain_problem`; the server logs a warning at
-  build time for a widget domain that is not a bare `https://` origin or is
+- New `pmcp::types::ui::widget_domain_problem`; `WidgetMeta::domain` logs a
+  warning for a widget domain that is not a bare `https://` origin or is
   `ChatGPT`'s generated sandbox origin.
+- The widget URI index that carries descriptor keys to `resources/list` and
+  `resources/read` now resolves a URI shared by two tools in tool-name order,
+  the same on every build (it used `HashMap` order, despite documenting
+  "first registered wins").
 - `ChatGptAdapter::transform` keeps the same two keys in its metadata.
 - Not added to `resources/list`, and no change for a server that sets neither.
   `openai/widgetPrefersBorder` and `openai/widgetDescription` stay excluded.

@@ -2993,8 +2993,6 @@ impl Server {
                 Err(e)
             },
         }?;
-        // Merge the linked tool's _meta into content _meta for widget resources
-        // (descriptor keys, plus the contents-only ChatGPT widget domain / CSP).
         core::merge_tool_meta_into_contents(
             &mut result.contents,
             &self.uri_to_tool_meta,
@@ -5721,14 +5719,8 @@ impl ServerBuilder {
             infos
         };
 
-        // Build URI-to-tool-meta index for widget resource _meta propagation
-        let uri_to_tool_meta = core::build_uri_to_tool_meta(&tool_infos);
-        // ... and the separate index of keys that go on resources/read CONTENTS
-        // only (ChatGPT widget domain / CSP); never applied to resources/list.
-        let uri_to_contents_meta = core::build_uri_to_contents_meta(&tool_infos);
-        // ... then take those keys off the tool descriptors served on tools/list.
         let mut tool_infos = tool_infos;
-        core::strip_resource_contents_keys(&mut tool_infos);
+        let (uri_to_tool_meta, uri_to_contents_meta) = core::build_widget_indexes(&mut tool_infos);
 
         // Apply the SHARED endpoint-backed `tasks`-capability rule (the SAME
         // free fn `ServerCoreBuilder::build` uses) now that `tool_infos` is
