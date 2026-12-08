@@ -234,8 +234,13 @@ pub(crate) fn build_uri_to_contents_meta(
 }
 
 /// Both widget indexes, built at server construction, after which the
-/// resource-contents-only keys are taken off every tool's `_meta`, so they
-/// are served on `resources/read` and not on `tools/list`.
+/// resource-contents-only keys are taken off the `_meta` of every tool that
+/// names its widget with `ui.resourceUri`, so they are served on
+/// `resources/read` and not on `tools/list`.
+///
+/// A tool with no `ui.resourceUri` (no widget, or only the legacy flat
+/// `ui/resourceUri` / `openai/outputTemplate` link) cannot be indexed, so it
+/// keeps the keys on `tools/list` as before rather than losing them.
 ///
 /// Returns `(uri_to_tool_meta, uri_to_contents_meta)`. The ONE build step
 /// behind both `ServerCore` and `Server`.
@@ -250,10 +255,14 @@ pub(crate) fn build_widget_indexes(
     let contents_meta = build_uri_to_contents_meta(tool_infos);
     for info in tool_infos.values_mut() {
         #[allow(clippy::used_underscore_binding)]
-        if let Some(meta) = info._meta.as_mut() {
-            for key in crate::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS {
-                meta.remove(*key);
-            }
+        let Some(meta) = info._meta.as_mut() else {
+            continue;
+        };
+        if crate::types::ui::ui_resource_uri(meta).is_none() {
+            continue;
+        }
+        for key in crate::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS {
+            meta.remove(*key);
         }
     }
     (tool_meta, contents_meta)
@@ -7687,6 +7696,29 @@ mod tests {
         assert!(!meta.contains_key("openai/widgetCSP"));
         assert_eq!(meta["ui"]["resourceUri"], "ui://chess/board");
         assert_eq!(meta["openai/outputTemplate"], "ui://chess/board");
+    }
+
+    #[test]
+    fn test_build_widget_indexes_keeps_keys_on_a_tool_it_cannot_index() {
+        // A tool linked only by `openai/outputTemplate` (no `ui.resourceUri`)
+        // has no contents-index entry, so stripping its domain would drop it.
+        let mut meta = serde_json::Map::new();
+        meta.insert(
+            "openai/outputTemplate".to_string(),
+            serde_json::json!("ui://chess/board"),
+        );
+        meta.insert(
+            "openai/widgetDomain".to_string(),
+            serde_json::json!("https://w.example.com"),
+        );
+        let mut info = ToolInfo::new("chess", None, serde_json::json!({"type": "object"}));
+        info._meta = Some(meta);
+        let mut tool_infos = HashMap::from([("chess".to_string(), info)]);
+
+        let (_, contents_meta) = build_widget_indexes(&mut tool_infos);
+        assert!(contents_meta.is_empty());
+        let meta = tool_infos["chess"]._meta.as_ref().expect("meta kept");
+        assert_eq!(meta["openai/widgetDomain"], "https://w.example.com");
     }
 
     #[test]

@@ -18,9 +18,10 @@ there too. `WidgetMeta::domain(..)` and `.csp(..)` now reach that place:
   `resources/read` contents of the `ui://` resource it names with
   `ui.resourceUri`, with or without `.with_host_layer(HostType::ChatGpt)`. A
   value the resource handler set itself is kept.
-- The same two keys are taken off the tool's `tools/list` entry, where they
-  appeared before whenever a tool set them. `OpenAI` places them on the
-  resource only.
+- The same two keys are taken off the `tools/list` entry of a tool that names
+  its widget with `ui.resourceUri`, where they appeared before whenever a tool
+  set them. `OpenAI` places them on the resource only. A tool without
+  `ui.resourceUri` keeps them, since there is no resource to move them to.
 - New `with_widget_meta(WidgetMeta)` on `TypedTool`, `TypedSyncTool` and
   `TypedToolWithOutput`, so typed tools can set a widget domain and CSP.
 - New `pmcp::types::ui::widget_domain_problem`; `WidgetMeta::domain` logs a

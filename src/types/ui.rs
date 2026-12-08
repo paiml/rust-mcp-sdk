@@ -419,6 +419,11 @@ pub const CHATGPT_RESOURCE_CONTENTS_KEYS: &[&str] = &["openai/widgetDomain", "op
 /// assert!(widget_domain_problem("https://app.example.com/mcp").is_some());
 /// ```
 pub fn widget_domain_problem(domain: &str) -> Option<&'static str> {
+    // The URL parser strips surrounding whitespace and inner tabs/newlines,
+    // but the value is served verbatim, so refuse them before parsing.
+    if domain.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Some("contains whitespace or control characters");
+    }
     let Ok(url) = url::Url::parse(domain) else {
         return Some("is not a URL");
     };
@@ -938,6 +943,9 @@ mod tests {
             "https://app.example.com?x=1",
             "https://user:pw@app.example.com",
             "https://mcp-endpoint-0123.web-sandbox.oaiusercontent.com",
+            " https://app.example.com",
+            "https://app.example.com ",
+            "https://app.exa\tmple.com",
         ] {
             assert!(
                 widget_domain_problem(bad).is_some(),
