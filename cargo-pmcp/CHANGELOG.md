@@ -5,6 +5,19 @@ All notable changes to the `cargo-pmcp` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.1] - Unreleased
+
+Ships with `pmcp` 2.24.0.
+
+### Changed
+
+- **Scaffolds pin `pmcp` 2.24.** `templates/workspace.rs` (`PMCP_VERSION_REQ`),
+  `templates/workbook_server.rs` (`PMCP_VERSION`), and the `pmcp` line in
+  `templates/sql_server.rs` and `templates/openapi_server.rs` move from 2.23 to
+  2.24, so new projects can use `with_widget_meta` on typed tools.
+- **The `mcp_app` README** explains the widget domain and CSP a published
+  ChatGPT plugin needs on its widget's `resources/read` contents.
+
 ## [0.29.0] - 2026-10-27
 
 Scaffolded servers no longer handle one request at a time. Requires `pmcp` 2.23.

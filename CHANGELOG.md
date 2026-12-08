@@ -47,6 +47,9 @@ plugin had never read the widget. Once the two keys were on the widget's
 the custom connector and Claude were unaffected. forecast-coach sets the keys
 in its own handler, so the SDK's merge path is covered by the SDK's tests.
 
+Ships `cargo-pmcp` **0.29.1**: the scaffolds pin `pmcp` 2.24 (see
+`cargo-pmcp/CHANGELOG.md`).
+
 ### Docs — MCP Apps guide
 
 `src/server/mcp_apps/GUIDE.md`, from running a published plugin:
