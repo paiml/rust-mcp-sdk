@@ -528,6 +528,8 @@ pub(crate) fn build_ui_meta(
 /// The widget map is deep-merged over the URI keys, so `ui.resourceUri` and
 /// widget fields such as `ui.prefersBorder` coexist. Returns `None` when
 /// neither is set.
+// Only server-side callers (typed tools, the widget indexes), none on wasm32.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn build_tool_ui_meta(
     ui_resource_uri: Option<&str>,
     widget_meta: Option<&serde_json::Map<String, serde_json::Value>>,
@@ -543,6 +545,8 @@ pub(crate) fn build_tool_ui_meta(
 }
 
 /// The widget URI a tool's `_meta` names in the standard `ui.resourceUri`.
+// Only server-side callers (typed tools, the widget indexes), none on wasm32.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn ui_resource_uri(meta: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
     meta.get("ui")?.get("resourceUri")?.as_str()
 }
