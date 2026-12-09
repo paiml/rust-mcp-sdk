@@ -5,7 +5,37 @@ All notable changes to the `cargo-pmcp` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
-## [0.29.1] - Unreleased
+## [0.30.0] - Unreleased
+
+Checks what a published ChatGPT plugin needs from each widget. Requires
+`mcp-tester` 0.8.1 and `mcp-preview` 0.3.2.
+
+### Added
+
+- **`cargo pmcp test apps --mode chatgpt` checks the widget contents.** For
+  every widget a tool links, it reads the widget and fails when the
+  `resources/read` contents lack a widget domain (`openai/widgetDomain` or
+  `ui.domain`, an `https` origin) or a widget CSP (`openai/widgetCSP` or
+  `ui.csp`). It also prints the widget origin ChatGPT derives from the tested
+  URL. Run it in CI against the URL registered with ChatGPT.
+- **`cargo pmcp preview --mode chatgpt` runs the same checks** in the Protocol
+  tab, and **enforces the declared CSP on the widget iframe**: every script,
+  style, image, font, fetch or frame from an undeclared origin is blocked, as
+  in ChatGPT, and listed as `ChatGPT CSP blocked <directive>` with the list to
+  add it to. The policy approximates ChatGPT's sandbox, which OpenAI does not
+  publish.
+- The preview sets `<html lang>` in the widget document from its locale
+  control, as hosts do.
+
+### Changed
+
+- **`test apps --mode chatgpt` can now exit 1 where it exited 0**, for a server
+  whose widgets carry neither key on their contents. Hence the minor bump.
+- The preview no longer expects the tool-descriptor keys
+  (`openai/outputTemplate`, ...) on `resources/read` contents. They belong on
+  `tools/list`; the contents get the domain and CSP checks instead.
+
+## [0.29.1] - 2026-12-08
 
 Ships with `pmcp` 2.24.0.
 

@@ -1884,6 +1884,12 @@
         this.invocationKeys = [];
         this.protocolResults = [];
 
+        // ChatGPT mode: CSP to enforce on the widget iframe (from the
+        // server's resources/read report), and violations already reported.
+        this.widgetCsp = null;
+        this.cspViolations = new Set();
+        this.originReported = false;
+
         // Bridge diagnostics
         this.bridgeDiagnostics = new BridgeDiagnostics(this);
 
@@ -2128,20 +2134,26 @@
           //   - text/html+skybridge        (ChatGPT-only legacy)
           // Invalid: text/html+mcp (not recognized by Claude Desktop)
           const VALID_WIDGET_MIMES = ['text/html;profile=mcp-app', 'text/html+skybridge'];
-          if (this.descriptorKeys.length > 0) {
-            for (const item of contents) {
-              const extras = {};
-              extras['mimeType'] = {
-                pass: VALID_WIDGET_MIMES.includes(item.mimeType),
-                detail: item.mimeType ? `"${item.mimeType}"` : 'MISSING'
-              };
-              this.validateProtocol(
-                `resources/read [${uri}]`,
-                item._meta || item.meta,
-                this.descriptorKeys,
-                extras
-              );
-            }
+          // The tool descriptor keys (outputTemplate, ...) belong on tools/list,
+          // not on the contents, so no keys are expected here. In ChatGPT mode
+          // the server-side report below checks the widget domain and CSP,
+          // which DO belong on the contents.
+          for (const item of contents) {
+            this.validateProtocol(
+              `resources/read [${uri}]`,
+              item._meta || item.meta,
+              [],
+              {
+                mimeType: {
+                  pass: VALID_WIDGET_MIMES.includes(item.mimeType),
+                  detail: item.mimeType ? `"${item.mimeType}"` : 'MISSING'
+                }
+              }
+            );
+          }
+          this.widgetCsp = null;
+          if (this.mode === 'chatgpt' && data.chatgpt) {
+            this.applyChatGptReport(uri, data.chatgpt);
           }
 
           if (htmlContent && htmlContent.text) {
@@ -2541,6 +2553,11 @@
 
         document.getElementById('locale').addEventListener('change', (e) => {
           this.locale = e.target.value;
+          // Mirror to the widget document, as hosts do (same-origin srcdoc).
+          try {
+            const doc = document.getElementById('widget-frame').contentDocument;
+            if (doc) doc.documentElement.lang = this.locale;
+          } catch (_) { /* frame not same-origin */ }
           this.emitGlobalsUpdate();
           this.logEvent('localeChange', { locale: this.locale });
         });
@@ -2705,6 +2722,8 @@
         );
 
         if (widgetContent && widgetContent.text) {
+          // Inline legacy widgets have no resources/read contents to declare a CSP.
+          this.widgetCsp = null;
           this.loadWidget(widgetContent.text);
         }
         // Non-widget text content is rendered in the preview area; no separate DevTools logging needed.
@@ -2894,10 +2913,27 @@
     await app.connect();
   ${sc}`;
 
+        // ChatGPT mode: enforce the CSP the widget declared on its
+        // resources/read contents, and report each violation to the
+        // Protocol tab. Must come first so it governs everything after it.
+        const cspAttr = (this.widgetCsp || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+        const cspHead = (this.mode === 'chatgpt' && this.widgetCsp) ? `
+  <meta http-equiv="Content-Security-Policy" content="${cspAttr}">
+  <script>
+    document.addEventListener('securitypolicyviolation', (e) => {
+      try {
+        window.parent.previewRuntime.reportCspViolation({ directive: e.effectiveDirective, blocked: e.blockedURI });
+      } catch (_) { /* preview runtime unavailable */ }
+    });
+  ${sc}` : '';
+
+        // Hosts mirror the locale to document.documentElement.lang.
+        const lang = String(this.locale || 'en-US').replace(/[^A-Za-z0-9-]/g, '');
+
         return `<!DOCTYPE html>
-<html>
+<html lang="${lang}">
 <head>
-  <meta charset="UTF-8">
+  <meta charset="UTF-8">${cspHead}
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   ${importMap}
   <style>
@@ -3174,6 +3210,57 @@ ${html}
       // =========================================================================
       // Protocol Validation (warn-only, never blocks)
       // =========================================================================
+
+      /**
+       * Record the server's ChatGPT report for one widget's resources/read
+       * contents: the domain and CSP checks, the CSP to enforce on the
+       * iframe, and (once per session) the widget origin for this URL.
+       */
+      applyChatGptReport(uri, report) {
+        for (const check of report.checks || []) {
+          this.pushProtocolResult(`ChatGPT ${check.name} [${uri}]`, !!check.pass, check.detail);
+        }
+        this.widgetCsp = report.csp || null;
+        this.cspViolations = new Set();
+        if (!this.originReported && report.widgetOrigin) {
+          this.originReported = true;
+          this.pushProtocolResult(
+            'ChatGPT widget origin for this URL',
+            true,
+            `${report.widgetOrigin} (valid only if ${this.mcpUrl} is the exact URL registered with ChatGPT; an API the widget calls with CORS must allow this origin)`
+          );
+        }
+      }
+
+      /**
+       * Called from inside the widget iframe for each CSP violation under
+       * the enforced ChatGPT sandbox policy. Reported once per directive and
+       * blocked URI per widget load.
+       */
+      reportCspViolation(v) {
+        const key = `${v.directive} ${v.blocked}`;
+        if (this.cspViolations.has(key)) return;
+        this.cspViolations.add(key);
+        const list = /^(connect-src)/.test(v.directive) ? 'connect_domains'
+          : /^frame-src/.test(v.directive) ? 'frame_domains'
+          : 'resource_domains';
+        this.pushProtocolResult(
+          `ChatGPT CSP blocked ${v.directive}`,
+          false,
+          `${v.blocked || '(inline)'} is not declared. Add its origin to openai/widgetCSP.${list} (or ui.csp) on the resources/read contents.`
+        );
+        this.logEvent('cspViolation', v);
+      }
+
+      /** Push a single pass/fail row with an escaped detail line. */
+      pushProtocolResult(checkName, pass, detail) {
+        const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        this.protocolResults.push({
+          checkName: esc(checkName), pass, actual: [], expected: [], extra: [], missing: [],
+          extras: { detail: { pass, detail: esc(detail) } },
+        });
+        this.renderProtocolTab();
+      }
 
       validateProtocol(checkName, meta, expectedKeys, extras) {
         const actual = meta ? Object.keys(meta) : [];

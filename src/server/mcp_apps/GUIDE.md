@@ -535,6 +535,23 @@ Run `cargo pmcp preview` and check the Protocol tab. All checks should show PASS
 | `resources/read` has CSP (if external resources) | `_meta.ui.csp.resourceDomains` / `connectDomains` | `WidgetMeta::csp()` |
 | `resources/read` has widget domain (published ChatGPT plugin) | `_meta["openai/widgetDomain"]`, an `https` origin | `WidgetMeta::domain()`, see [section 7](#chatgpt-widget-domain) |
 
+<a id="preview-chatgpt-checks"></a>
+### ChatGPT checks (`--mode chatgpt`)
+
+`cargo pmcp preview --mode chatgpt` and `cargo pmcp test apps --mode chatgpt` check what a published ChatGPT plugin needs from each widget's `resources/read` **contents** (see [section 7](#chatgpt-widget-domain)):
+
+| Check | Passes when | Fails with |
+|-------|-------------|------------|
+| Widget domain on contents | `openai/widgetDomain` or `ui.domain` is an `https` origin (`https://app.example.com`, no path) | the key is missing, or its value is not an origin |
+| Widget CSP on contents | `openai/widgetCSP` (`connect_domains`, `resource_domains`, `frame_domains`) or `ui.csp` (`connectDomains`, `resourceDomains`, `frameDomains`) is present and every list is a list of strings; empty lists pass | the key is missing, or a list is malformed |
+| Widget origin for this URL | always (informational) | — |
+
+- **Run `cargo pmcp test apps --mode chatgpt <url>` in CI.** It exits non-zero on a failed check, so a release missing the keys fails before it reaches the published plugin.
+- **The preview enforces the declared CSP on the widget iframe.** Every fetch, script, style, image, font or frame the widget loads from an undeclared origin is blocked, as it would be in ChatGPT, and appears in the Protocol tab as `ChatGPT CSP blocked <directive>` with the list to add it to. A widget that declares no CSP gets none of these origins. The policy approximates ChatGPT's sandbox (OpenAI does not publish the exact one), so a clean preview is necessary, not sufficient.
+- **Widget origin.** ChatGPT serves the widgets of a remote server from `https://mcp-endpoint-<hash>.web-sandbox.oaiusercontent.com`, where `<hash>` is the first 32 hex characters of the SHA-256 of the **exact** registered MCP URL; a trailing slash or query changes it. Both tools print it for the URL they were given. Run them against the URL you registered with ChatGPT, and allow that origin in the CORS policy of any API the widget calls.
+- **Frame domains** pass, with a note: OpenAI asks for a justification of each one when the plugin is submitted.
+- The preview also sets `<html lang>` in the widget document from the locale control, as hosts do.
+
 <a id="common-failures-claude"></a>
 ### Common failures
 
@@ -555,7 +572,7 @@ Run `cargo pmcp preview` and check the Protocol tab. All checks should show PASS
 - **Fix:** For Vite-bundled widgets, use `UIResource::html_mcp_app()` + `UIResourceContents::html()` directly, or set `mime_type: "text/html;profile=mcp-app"` and serve the HTML as-is.
 
 **Widget renders as a custom connector but not as a published ChatGPT plugin:**
-- A published plugin with UI requires a widget domain on the `resources/read` contents — see [section 7](#chatgpt-widget-domain)
+- A published plugin with UI requires a widget domain on the `resources/read` contents — see [section 7](#chatgpt-widget-domain). `cargo pmcp test apps --mode chatgpt` fails when it is missing ([ChatGPT checks](#preview-chatgpt-checks))
 - A developer-mode custom connector rendering the widget is not evidence that the published plugin will
 - After a release: the plugin may still name the previous widget URI. Keep it answering, with the full key set (section 7)
 

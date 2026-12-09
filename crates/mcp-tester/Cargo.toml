@@ -1,6 +1,6 @@
 [package]
 name = "mcp-tester"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 authors = ["PMCP SDK Contributors"]
 description = "Comprehensive MCP server testing tool - library and CLI"
@@ -38,6 +38,7 @@ chrono = "0.4"
 prettytable-rs = "0.10"
 base64 = "0.23"
 http = "1"
+sha2 = "0.11"
 
 [dev-dependencies]
 tempfile = "3"

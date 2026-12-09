@@ -1283,8 +1283,32 @@ async fn run_apps_validation(
     }
 
     // Run validation
-    let validator = AppValidator::new(validation_mode, tool_filter);
-    let results = validator.validate_tools(&tools, &resources);
+    let validator = AppValidator::new(validation_mode, tool_filter.clone());
+    let mut results = validator.validate_tools(&tools, &resources);
+
+    // ChatGPT reads the widget domain and CSP from resources/read CONTENTS.
+    if validation_mode == AppValidationMode::ChatGpt {
+        let uris: std::collections::BTreeSet<String> = tools
+            .iter()
+            .filter(|t| match tool_filter.as_deref() {
+                Some(name) => t.name == name,
+                None => AppValidator::is_app_capable(t),
+            })
+            .filter_map(AppValidator::extract_resource_uri)
+            .collect();
+        let mut widgets = Vec::with_capacity(uris.len());
+        for uri in uris {
+            // A failed read is reported as missing keys on that URI.
+            let meta = tester
+                .read_resource(&uri)
+                .await
+                .ok()
+                .and_then(|r| AppValidator::widget_contents_meta(&r));
+            widgets.push((uri, meta));
+        }
+        results.extend(validator.validate_widget_contents(&widgets));
+        results.extend(validator.widget_origin_result(url));
+    }
 
     let mut report = TestReport::new();
     for result in results {
