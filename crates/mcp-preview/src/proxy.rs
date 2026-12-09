@@ -74,7 +74,14 @@ pub struct ToolInfo {
 }
 
 /// Tool call result
+///
+/// `success` reports the transport: `true` whenever the server answered with a
+/// JSON-RPC success envelope, including one that carries `isError: true`.
+/// `success: false` means a transport or JSON-RPC failure, described by `error`.
+/// A tool-level failure travels in `is_error` (serialized as `isError`, and
+/// omitted when false), with the server's text in `content`.
 #[derive(Debug, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolCallResult {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,6 +92,41 @@ pub struct ToolCallResult {
     pub structured_content: Option<Value>,
     #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
+    /// The server's `isError` flag on a tool result (MCP `CallToolResult.isError`).
+    #[serde(
+        rename = "isError",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_error: bool,
+}
+
+/// Build a [`ToolCallResult`] from the `result` of a JSON-RPC success envelope
+/// for `tools/call`.
+///
+/// The result is a transport success (`success: true`) even when the server set
+/// `isError: true`; that flag is carried in `is_error` so the host can show the
+/// tool's error text instead of reporting success.
+fn tool_call_result_from_value(value: &Value) -> ToolCallResult {
+    let content: Vec<ContentItem> = serde_json::from_value(
+        value
+            .get("content")
+            .cloned()
+            .unwrap_or(Value::Array(vec![])),
+    )
+    .unwrap_or_default();
+
+    ToolCallResult {
+        success: true,
+        content: Some(content),
+        error: None,
+        structured_content: value.get("structuredContent").cloned(),
+        meta: value.get("_meta").cloned(),
+        is_error: value
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    }
 }
 
 /// Content item in tool response
@@ -499,26 +541,7 @@ impl McpProxy {
         let result = self.send_request("tools/call", Some(params)).await;
 
         match result {
-            Ok(value) => {
-                let content: Vec<ContentItem> = serde_json::from_value(
-                    value
-                        .get("content")
-                        .cloned()
-                        .unwrap_or(Value::Array(vec![])),
-                )
-                .unwrap_or_default();
-
-                let meta = value.get("_meta").cloned();
-                let structured_content = value.get("structuredContent").cloned();
-
-                Ok(ToolCallResult {
-                    success: true,
-                    content: Some(content),
-                    error: None,
-                    structured_content,
-                    meta,
-                })
-            },
+            Ok(value) => Ok(tool_call_result_from_value(&value)),
             Err(McpRequestError::AuthRequired(status, body)) => {
                 Err(McpRequestError::AuthRequired(status, body))
             },
@@ -528,6 +551,7 @@ impl McpProxy {
                 error: Some(e.to_string()),
                 structured_content: None,
                 meta: None,
+                is_error: false,
             }),
         }
     }
@@ -622,5 +646,57 @@ impl McpProxy {
             session_id,
             protocol_version,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_tool_call_result_carries_is_error() {
+        let result = tool_call_result_from_value(&json!({
+            "content": [{ "type": "text", "text": "queue service unavailable" }],
+            "isError": true
+        }));
+        assert!(
+            result.success,
+            "a JSON-RPC success envelope is a transport success"
+        );
+        assert!(result.is_error, "the tool error must travel in isError");
+        let content = result.content.as_deref().unwrap_or_default();
+        assert_eq!(content.len(), 1);
+        assert_eq!(
+            content[0].text.as_deref(),
+            Some("queue service unavailable")
+        );
+
+        let wire = serde_json::to_value(&result).expect("serialize");
+        assert_eq!(wire["isError"], json!(true));
+        assert_eq!(wire["success"], json!(true));
+    }
+
+    #[test]
+    fn proxy_tool_call_result_omits_is_error_when_false() {
+        let result = tool_call_result_from_value(&json!({
+            "content": [{ "type": "text", "text": "ok" }],
+            "structuredContent": { "n": 1 },
+            "_meta": { "k": "v" }
+        }));
+        assert!(result.success);
+        assert!(!result.is_error);
+        assert_eq!(result.structured_content, Some(json!({ "n": 1 })));
+        assert_eq!(result.meta, Some(json!({ "k": "v" })));
+
+        let wire = serde_json::to_value(&result).expect("serialize");
+        let object = wire.as_object().expect("object");
+        assert!(object.contains_key("success"), "positive control");
+        assert!(
+            !object.contains_key("isError"),
+            "isError must be omitted when false: {wire}"
+        );
+
+        let explicit_false = tool_call_result_from_value(&json!({ "isError": false }));
+        assert!(!explicit_false.is_error);
     }
 }

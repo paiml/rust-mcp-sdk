@@ -84,3 +84,28 @@ fn assets_transport_has_on_send() {
         "expected the onSend option to be stored, called and passed by AppBridge, found {hooks}"
     );
 }
+
+#[test]
+fn assets_call_server_tool_returns_error_text() {
+    assert_is_widget_runtime();
+    assert_eq!(
+        count("content: [], isError: true"),
+        0,
+        "callServerTool still returns an empty-content error, dropping the server's text"
+    );
+    assert_eq!(
+        count("String(r.content"),
+        0,
+        "WidgetRuntime.callTool still stringifies the content array as the error"
+    );
+    assert_eq!(
+        count("content?.[0]?.text"),
+        0,
+        "the compat shim still reads only the first content block's text"
+    );
+    let helper = count("firstTextOf");
+    assert!(
+        helper >= 2,
+        "expected firstTextOf to be defined and shared, found {helper}"
+    );
+}

@@ -137,7 +137,7 @@ export class App {
   async callServerTool(params: CallToolParams): Promise<CallToolResult> {
     if (!this._transport) {
       console.warn('[App] Not connected. Call connect() first.');
-      return { content: [], isError: true };
+      return App._errorResult('App is not connected to a host. Call connect() first.');
     }
 
     try {
@@ -148,7 +148,7 @@ export class App {
       return (result as CallToolResult) ?? { content: [] };
     } catch (err) {
       console.error('[App] callServerTool failed:', err);
-      return { content: [], isError: true };
+      return App._errorResult(String((err as Error)?.message ?? err));
     }
   }
 
@@ -285,6 +285,11 @@ export class App {
     'ui/notifications/tool-cancelled': 'ui/toolCancelled',
     'ui/notifications/host-context-changed': 'ui/hostContextChanged',
   };
+
+  /** A tool result that carries `message` as its only text content. */
+  private static _errorResult(message: string): CallToolResult {
+    return { content: [{ type: 'text', text: message }], isError: true };
+  }
 
   private _normalizeMethod(method: string): string {
     return App._METHOD_ALIASES[method] ?? method;

@@ -1,4 +1,145 @@
+// src/utils.ts
+function firstTextOf(content) {
+  if (!Array.isArray(content)) {
+    return void 0;
+  }
+  for (const item of content) {
+    if (item && typeof item === "object") {
+      const block = item;
+      if (block.type === "text" && typeof block.text === "string") {
+        return block.text;
+      }
+    }
+  }
+  return void 0;
+}
+function detectHost() {
+  if (typeof window === "undefined") {
+    return "unknown";
+  }
+  if (window.openai) {
+    return "chatgpt";
+  }
+  if (window.mcpBridge) {
+    if (window.mcpBridge.sendIntent) {
+      return "mcp-ui";
+    }
+    return "mcp-apps";
+  }
+  return "unknown";
+}
+function isWidget() {
+  return detectHost() !== "unknown";
+}
+function isChatGPT() {
+  return detectHost() === "chatgpt";
+}
+function isMcpApps() {
+  return detectHost() === "mcp-apps";
+}
+function isMcpUI() {
+  return detectHost() === "mcp-ui";
+}
+function getBridge() {
+  if (typeof window === "undefined") {
+    return void 0;
+  }
+  return window.mcpBridge;
+}
+async function waitForBridge(timeout = 5e3) {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  if (window.mcpBridge) {
+    return window.mcpBridge;
+  }
+  return new Promise((resolve) => {
+    const startTime = Date.now();
+    const check = () => {
+      if (window.mcpBridge) {
+        resolve(window.mcpBridge);
+        return;
+      }
+      if (Date.now() - startTime > timeout) {
+        resolve(null);
+        return;
+      }
+      requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  });
+}
+function createMessageId() {
+  return `msg_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+}
+function serializeState(state, maxSize = 100 * 1024) {
+  try {
+    const json = JSON.stringify(state);
+    if (json.length > maxSize) {
+      console.warn(`State too large: ${json.length} bytes (max: ${maxSize})`);
+      return null;
+    }
+    return json;
+  } catch (error) {
+    console.error("Failed to serialize state:", error);
+    return null;
+  }
+}
+function mergeState(target, source) {
+  const result = { ...target };
+  for (const key of Object.keys(source)) {
+    const sourceValue = source[key];
+    const targetValue = target[key];
+    if (sourceValue !== null && typeof sourceValue === "object" && !Array.isArray(sourceValue) && targetValue !== null && typeof targetValue === "object" && !Array.isArray(targetValue)) {
+      result[key] = mergeState(
+        targetValue,
+        sourceValue
+      );
+    } else {
+      result[key] = sourceValue;
+    }
+  }
+  return result;
+}
+function debounce(fn, delay) {
+  let timeoutId = null;
+  return (...args) => {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
+    timeoutId = setTimeout(() => {
+      fn(...args);
+      timeoutId = null;
+    }, delay);
+  };
+}
+function throttle(fn, limit) {
+  let inThrottle = false;
+  return (...args) => {
+    if (!inThrottle) {
+      fn(...args);
+      inThrottle = true;
+      setTimeout(() => {
+        inThrottle = false;
+      }, limit);
+    }
+  };
+}
+function log(level, message, data) {
+  const host = detectHost();
+  const prefix = `[Widget:${host}]`;
+  const logFn = console[level] || console.log;
+  if (data !== void 0) {
+    logFn(prefix, message, data);
+  } else {
+    logFn(prefix, message);
+  }
+}
+
 // src/runtime.ts
+function errorTextOf(r) {
+  return firstTextOf(r.content) ?? "Unknown error";
+}
 var WidgetRuntime = class {
   constructor() {
     this._ready = false;
@@ -188,7 +329,7 @@ var WidgetRuntime = class {
       if (typeof result === "object" && result !== null) {
         const r = result;
         if (r.error || r.isError) {
-          return { success: false, error: String(r.content ?? "Unknown error"), isError: true };
+          return { success: false, error: errorTextOf(r), isError: true };
         }
         return { success: true, data: result };
       }
@@ -1024,7 +1165,7 @@ var _App = class _App {
   async callServerTool(params) {
     if (!this._transport) {
       console.warn("[App] Not connected. Call connect() first.");
-      return { content: [], isError: true };
+      return _App._errorResult("App is not connected to a host. Call connect() first.");
     }
     try {
       const result = await this._transport.send("tools/call", {
@@ -1034,7 +1175,7 @@ var _App = class _App {
       return result ?? { content: [] };
     } catch (err) {
       console.error("[App] callServerTool failed:", err);
-      return { content: [], isError: true };
+      return _App._errorResult(String(err?.message ?? err));
     }
   }
   /**
@@ -1135,6 +1276,10 @@ var _App = class _App {
     }
     this._connected = false;
     this._hostContext = void 0;
+  }
+  /** A tool result that carries `message` as its only text content. */
+  static _errorResult(message) {
+    return { content: [{ type: "text", text: message }], isError: true };
   }
   _normalizeMethod(method) {
     return _App._METHOD_ALIASES[method] ?? method;
@@ -1378,7 +1523,7 @@ var AppBridge = class {
 var deprecationWarned = false;
 function unwrapToolResult(result) {
   if (result.isError) {
-    const errorText = result.content?.[0]?.text ?? "Unknown error";
+    const errorText = firstTextOf(result.content) ?? "Unknown error";
     return { success: false, error: errorText };
   }
   const textItem = result.content?.find(
@@ -1544,130 +1689,6 @@ function installCompat(app) {
 
 // src/types.ts
 var SET_GLOBALS_EVENT_TYPE = "openai:set_globals";
-
-// src/utils.ts
-function detectHost() {
-  if (typeof window === "undefined") {
-    return "unknown";
-  }
-  if (window.openai) {
-    return "chatgpt";
-  }
-  if (window.mcpBridge) {
-    if (window.mcpBridge.sendIntent) {
-      return "mcp-ui";
-    }
-    return "mcp-apps";
-  }
-  return "unknown";
-}
-function isWidget() {
-  return detectHost() !== "unknown";
-}
-function isChatGPT() {
-  return detectHost() === "chatgpt";
-}
-function isMcpApps() {
-  return detectHost() === "mcp-apps";
-}
-function isMcpUI() {
-  return detectHost() === "mcp-ui";
-}
-function getBridge() {
-  if (typeof window === "undefined") {
-    return void 0;
-  }
-  return window.mcpBridge;
-}
-async function waitForBridge(timeout = 5e3) {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  if (window.mcpBridge) {
-    return window.mcpBridge;
-  }
-  return new Promise((resolve) => {
-    const startTime = Date.now();
-    const check = () => {
-      if (window.mcpBridge) {
-        resolve(window.mcpBridge);
-        return;
-      }
-      if (Date.now() - startTime > timeout) {
-        resolve(null);
-        return;
-      }
-      requestAnimationFrame(check);
-    };
-    requestAnimationFrame(check);
-  });
-}
-function createMessageId() {
-  return `msg_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-}
-function serializeState(state, maxSize = 100 * 1024) {
-  try {
-    const json = JSON.stringify(state);
-    if (json.length > maxSize) {
-      console.warn(`State too large: ${json.length} bytes (max: ${maxSize})`);
-      return null;
-    }
-    return json;
-  } catch (error) {
-    console.error("Failed to serialize state:", error);
-    return null;
-  }
-}
-function mergeState(target, source) {
-  const result = { ...target };
-  for (const key of Object.keys(source)) {
-    const sourceValue = source[key];
-    const targetValue = target[key];
-    if (sourceValue !== null && typeof sourceValue === "object" && !Array.isArray(sourceValue) && targetValue !== null && typeof targetValue === "object" && !Array.isArray(targetValue)) {
-      result[key] = mergeState(
-        targetValue,
-        sourceValue
-      );
-    } else {
-      result[key] = sourceValue;
-    }
-  }
-  return result;
-}
-function debounce(fn, delay) {
-  let timeoutId = null;
-  return (...args) => {
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-    }
-    timeoutId = setTimeout(() => {
-      fn(...args);
-      timeoutId = null;
-    }, delay);
-  };
-}
-function throttle(fn, limit) {
-  let inThrottle = false;
-  return (...args) => {
-    if (!inThrottle) {
-      fn(...args);
-      inThrottle = true;
-      setTimeout(() => {
-        inThrottle = false;
-      }, limit);
-    }
-  };
-}
-function log(level, message, data) {
-  const host = detectHost();
-  const prefix = `[Widget:${host}]`;
-  const logFn = console[level] || console.log;
-  if (data !== void 0) {
-    logFn(prefix, message, data);
-  } else {
-    logFn(prefix, message);
-  }
-}
 export {
   App,
   AppBridge,

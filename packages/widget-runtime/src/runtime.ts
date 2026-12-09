@@ -24,6 +24,15 @@ import type {
   Theme,
   WidgetView,
 } from './types';
+import { firstTextOf } from './utils';
+
+/**
+ * The error message of a failed tool result: its first text content, or
+ * 'Unknown error' when it carries no text.
+ */
+function errorTextOf(r: { content?: unknown }): string {
+  return firstTextOf(r.content) ?? 'Unknown error';
+}
 
 /**
  * Event emitter for widget events.
@@ -284,7 +293,7 @@ export class WidgetRuntime {
       if (typeof result === 'object' && result !== null) {
         const r = result as { error?: boolean; content?: unknown; isError?: boolean };
         if (r.error || r.isError) {
-          return { success: false, error: String(r.content ?? 'Unknown error'), isError: true };
+          return { success: false, error: errorTextOf(r), isError: true };
         }
         return { success: true, data: result as T };
       }

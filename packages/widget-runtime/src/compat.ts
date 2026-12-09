@@ -11,6 +11,7 @@
 
 import { App } from './app';
 import type { CallToolResult, ChatGptExtensions, HostContext, McpBridgeExtensions } from './types';
+import { firstTextOf } from './utils';
 
 // Track whether the deprecation warning has been logged
 let deprecationWarned = false;
@@ -26,7 +27,7 @@ let deprecationWarned = false;
  */
 function unwrapToolResult(result: CallToolResult): unknown {
   if (result.isError) {
-    const errorText = result.content?.[0]?.text ?? 'Unknown error';
+    const errorText = firstTextOf(result.content) ?? 'Unknown error';
     return { success: false, error: errorText };
   }
 

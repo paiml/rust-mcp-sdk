@@ -10,6 +10,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app';
 import { PostMessageTransport } from '../src/transport';
+import { installCompat } from '../src/compat';
+import { firstTextOf } from '../src/utils';
 
 // =============================================================================
 // Fake-window harness
@@ -219,5 +221,76 @@ describe('PostMessageTransport ids and onSend', () => {
 
     transport.destroy();
     await request;
+  });
+});
+
+// =============================================================================
+// Server error text reaches the widget (gap 7)
+// =============================================================================
+
+describe('server error text', () => {
+  it('firstTextOf skips non-text blocks', () => {
+    expect(firstTextOf([{ type: 'image', data: 'x' }, { type: 'text', text: 'boom' }])).toBe('boom');
+    expect(firstTextOf([{ type: 'text', text: 42 }, { type: 'text', text: 'second' }])).toBe('second');
+  });
+
+  it('firstTextOf handles empty and missing content', () => {
+    expect(firstTextOf([])).toBeUndefined();
+    expect(firstTextOf(undefined)).toBeUndefined();
+    expect(firstTextOf('not an array')).toBeUndefined();
+    expect(firstTextOf([null, { type: 'image', data: 'x' }])).toBeUndefined();
+  });
+
+  it('compat unwrap surfaces text behind an image block', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    installWidgetWithParent((message) => {
+      if (message.method === 'tools/call') {
+        return {
+          jsonrpc: '2.0',
+          id: message.id,
+          result: {
+            isError: true,
+            content: [
+              { type: 'image', data: 'x', mimeType: 'image/png' },
+              { type: 'text', text: 'boom' },
+            ],
+          },
+        };
+      }
+      return answerInitialize(message);
+    });
+
+    const app = new App({ name: 'fidelity', version: '1.0.0' });
+    await app.connect();
+    installCompat(app);
+    const bridge = (globalThis as Record<string, any>).window.mcpBridge;
+    await expect(bridge.callTool('shortlist', {})).resolves.toEqual({ success: false, error: 'boom' });
+    app.destroy();
+  });
+
+  it('callServerTool returns the host error message as text content', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    installWidgetWithParent((message) => {
+      if (message.method === 'tools/call') {
+        return { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'queue service unavailable' } };
+      }
+      return answerInitialize(message);
+    });
+
+    const app = new App({ name: 'fidelity', version: '1.0.0' });
+    await app.connect();
+    await expect(app.callServerTool({ name: 'shortlist', arguments: {} })).resolves.toEqual({
+      content: [{ type: 'text', text: 'queue service unavailable' }],
+      isError: true,
+    });
+    app.destroy();
+  });
+
+  it('callServerTool before connect returns a text naming the missing connection', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const app = new App({ name: 'fidelity', version: '1.0.0' });
+    const result = await app.callServerTool({ name: 'shortlist' });
+    expect(result.isError).toBe(true);
+    expect(firstTextOf(result.content)).toMatch(/not connected/i);
   });
 });
