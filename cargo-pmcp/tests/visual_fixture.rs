@@ -12,9 +12,10 @@
 #[path = "../examples/fixtures/visual/fixture_server.rs"]
 mod fixture_server;
 
-use fixture_server::{start_fixture, WIDGET_URI};
+use fixture_server::{start_fixture, FailMode, SAVE_FAILURE_TEXT, WIDGET_URI};
 use mcp_tester::{ServerTester, TestStatus};
-use pmcp::types::{Content, ReadResourceResult};
+use pmcp::types::{CallToolResult, Content, ReadResourceResult};
+use serde_json::{json, Value};
 use std::time::Duration;
 
 /// Connect an initialized tester to a fixture URL.
@@ -89,4 +90,221 @@ async fn visual_fixture_binds_loopback_only() {
         "fixture must bind loopback only, got {}",
         fixture.url
     );
+}
+
+/// The first text block of a tool result, if any.
+fn first_text(result: &CallToolResult) -> Option<&str> {
+    result.content.iter().find_map(|c| match c {
+        Content::Text { text } => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+/// Recorded `save_episode` arguments, in arrival order.
+fn recorded_saves(fixture: &fixture_server::Fixture) -> Vec<Value> {
+    fixture
+        .state
+        .calls_to("save_episode")
+        .into_iter()
+        .map(|c| c.args)
+        .collect()
+}
+
+fn is_saved(fixture: &fixture_server::Fixture, id: &str) -> bool {
+    fixture
+        .state
+        .episodes()
+        .iter()
+        .any(|e| e.id == id && e.saved)
+}
+
+#[tokio::test]
+async fn visual_fixture_save_normal() {
+    let fixture = start_fixture(0, 0).await.expect("start fixture");
+    let mut tester = connect(&fixture.url).await;
+
+    let result = match tester
+        .call_tool_raw("save_episode", json!({ "id": "ep-1" }))
+        .await
+    {
+        Ok(result) => result,
+        Err(e) => panic!("a normal save must not be a protocol error: {e}"),
+    };
+    assert!(!result.is_error, "a normal save must not set isError");
+    let structured = result
+        .structured_content
+        .clone()
+        .expect("a normal save returns structured content");
+    assert_eq!(structured.pointer("/id"), Some(&json!("ep-1")));
+    assert_eq!(structured.pointer("/saved"), Some(&json!(true)));
+    assert_eq!(structured.pointer("/episodes/0/saved"), Some(&json!(true)));
+    assert!(
+        is_saved(&fixture, "ep-1"),
+        "ep-1 must be saved on the server"
+    );
+    assert_eq!(recorded_saves(&fixture), vec![json!({ "id": "ep-1" })]);
+}
+
+#[tokio::test]
+async fn visual_fixture_fail_mode_tool_error() {
+    let fixture = start_fixture(0, 0).await.expect("start fixture");
+    fixture.state.set_fail_mode(FailMode::ToolError);
+    let mut tester = connect(&fixture.url).await;
+
+    match tester
+        .call_tool_raw("save_episode", json!({ "id": "ep-1" }))
+        .await
+    {
+        Err(e) => assert!(
+            e.to_string().contains(SAVE_FAILURE_TEXT),
+            "the protocol error must carry `{SAVE_FAILURE_TEXT}`, got: {e}"
+        ),
+        Ok(result) => panic!(
+            "ToolError must be a protocol error with no result, got a result \
+             (isError = {}, text = {:?})",
+            result.is_error,
+            first_text(&result)
+        ),
+    }
+    assert!(!is_saved(&fixture, "ep-1"), "a failed save must not save");
+    assert_eq!(recorded_saves(&fixture), vec![json!({ "id": "ep-1" })]);
+}
+
+#[tokio::test]
+async fn visual_fixture_fail_mode_is_error_result() {
+    let fixture = start_fixture(0, 0).await.expect("start fixture");
+    fixture.state.set_fail_mode(FailMode::IsErrorResult);
+    let mut tester = connect(&fixture.url).await;
+
+    match tester
+        .call_tool_raw("save_episode", json!({ "id": "ep-1" }))
+        .await
+    {
+        Ok(result) => {
+            assert!(result.is_error, "IsErrorResult must set isError: true");
+            assert_eq!(first_text(&result), Some(SAVE_FAILURE_TEXT));
+            assert!(
+                result.structured_content.is_none(),
+                "an isError result carries no shortlist"
+            );
+        },
+        Err(e) => panic!("IsErrorResult must be a successful response, got a protocol error: {e}"),
+    }
+    assert!(!is_saved(&fixture, "ep-1"), "a failed save must not save");
+    assert_eq!(recorded_saves(&fixture), vec![json!({ "id": "ep-1" })]);
+}
+
+#[tokio::test]
+async fn visual_fixture_input_contract() {
+    let fixture = start_fixture(0, 0).await.expect("start fixture");
+    let mut tester = connect(&fixture.url).await;
+
+    // show_shortlist takes no arguments and lists ep-1..ep-3 with the contract titles.
+    let shown = tester
+        .call_tool_raw("show_shortlist", json!({}))
+        .await
+        .expect("show_shortlist");
+    let episodes = shown
+        .structured_content
+        .and_then(|v| v.get("episodes").cloned())
+        .expect("show_shortlist returns episodes");
+    let pairs: Vec<(String, String)> = episodes
+        .as_array()
+        .expect("episodes is an array")
+        .iter()
+        .map(|e| {
+            (
+                e["id"].as_str().unwrap_or("").into(),
+                e["title"].as_str().unwrap_or("").into(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("ep-1".into(), "The Lighthouse Keeper's Ledger".into()),
+            ("ep-2".into(), "Why Bridges Sing".into()),
+            ("ep-3".into(), "A Short History of Queues".into()),
+        ]
+    );
+
+    // An unknown id is recorded, then rejected as a protocol error.
+    match tester
+        .call_tool_raw("save_episode", json!({ "id": "probe" }))
+        .await
+    {
+        Err(e) => assert!(
+            e.to_string().contains("unknown episode: probe"),
+            "unknown id must be rejected with `unknown episode: probe`, got: {e}"
+        ),
+        Ok(result) => panic!(
+            "unknown id must be a protocol error, got isError = {}",
+            result.is_error
+        ),
+    }
+    assert_eq!(recorded_saves(&fixture), vec![json!({ "id": "probe" })]);
+
+    // A wrong argument name fails typed deserialization and is never recorded. The
+    // typed tool rejects it with `Error::ToolRejected`, which the server sends as an
+    // `isError` result rather than a protocol error.
+    let rejected = tester
+        .call_tool_raw("save_episode", json!({ "episode_id": "ep-1" }))
+        .await
+        .expect("a typed-deserialization rejection is a result, not a protocol error");
+    assert!(
+        rejected.is_error,
+        "a wrong field must be rejected, got a successful save"
+    );
+    assert!(
+        first_text(&rejected).is_some_and(|t| t.contains("Invalid arguments")),
+        "the rejection must name the invalid arguments, got {:?}",
+        first_text(&rejected)
+    );
+    assert_eq!(
+        recorded_saves(&fixture),
+        vec![json!({ "id": "probe" })],
+        "`episode_id` must not reach the recorder"
+    );
+    assert!(!is_saved(&fixture, "ep-1"));
+}
+
+#[test]
+fn visual_fixture_package_lists_inputs() {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    let output = std::process::Command::new(&cargo)
+        .args([
+            "package",
+            "--list",
+            "--allow-dirty",
+            "--manifest-path",
+            manifest,
+        ])
+        .output()
+        .unwrap_or_else(|e| panic!("could not spawn `{cargo} package --list`: {e}"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "`cargo package --list` failed ({}):\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listed: std::collections::HashSet<&str> = stdout.lines().map(str::trim).collect();
+    assert!(
+        listed.len() > 100,
+        "package list is implausibly short: {}",
+        listed.len()
+    );
+    for input in [
+        "examples/visual_shortlist.rs",
+        "examples/fixtures/visual/fixture_server.rs",
+        "examples/fixtures/visual/shortlist.html",
+        "examples/fixtures/visual/shortlist-w6-w8.visual.yaml",
+        "tests/visual_fixture.rs",
+    ] {
+        assert!(
+            listed.contains(input),
+            "the published crate must include `{input}`"
+        );
+    }
 }

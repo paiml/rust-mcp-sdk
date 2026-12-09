@@ -25,8 +25,10 @@ use pmcp::server::streamable_http_server::{StreamableHttpServer, StreamableHttpS
 use pmcp::server::typed_tool::TypedToolWithOutput;
 use pmcp::server::ServerBuilder;
 use pmcp::types::mcp_apps::{ExtendedUIMimeType, HostType};
-use pmcp::types::{Content, ListResourcesResult, ReadResourceResult, ResourceInfo};
-use pmcp::{RequestHandlerExtra, ResourceHandler};
+use pmcp::types::{
+    CallToolResult, Content, ListResourcesResult, ReadResourceResult, ResourceInfo, ToolInfo,
+};
+use pmcp::{RequestHandlerExtra, ResourceHandler, ToolHandler, ToolOutput};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -104,13 +106,21 @@ pub struct ServerCall {
 }
 
 /// How `save_episode` behaves.
+///
+/// In both failure modes the call is recorded and takes the save delay first, and
+/// nothing is saved. The two modes carry the same text in different envelopes
+/// (gap 7's two paths).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FailMode {
     /// Saves succeed.
     None,
-    /// The typed handler returns `Err(pmcp::Error::internal(..))`, a JSON-RPC error on the wire.
+    /// The typed handler returns `Err(pmcp::Error::internal(SAVE_FAILURE_TEXT))`. On the
+    /// wire this is a JSON-RPC error with no `result`:
+    /// `{"error":{"code":-32603,"message":"Internal error: queue service unavailable"}}`.
     ToolError,
-    /// The tool returns a `CallToolResult` with `isError: true`.
+    /// The tool returns `CallToolResult::error` with one text block. On the wire this
+    /// is a successful response with no protocol error:
+    /// `{"result":{"content":[{"type":"text","text":"queue service unavailable"}],"isError":true}}`.
     IsErrorResult,
 }
 
@@ -221,9 +231,19 @@ impl FixtureState {
         }
     }
 
-    async fn save(&self, input: SaveInput) -> pmcp::Result<SaveResult> {
+    /// The part every save shares: record the typed call, then take the save delay.
+    async fn begin_save(&self, input: &SaveInput) {
         self.record("save_episode", json!({ "id": input.id }));
         tokio::time::sleep(Duration::from_millis(self.save_delay_ms)).await;
+    }
+
+    /// The typed save handler. In [`FailMode::ToolError`] it fails with an error,
+    /// which the server sends as a JSON-RPC error (gap 7, path A).
+    async fn save(&self, input: SaveInput) -> pmcp::Result<SaveResult> {
+        self.begin_save(&input).await;
+        if self.fail_mode() == FailMode::ToolError {
+            return Err(pmcp::Error::internal(SAVE_FAILURE_TEXT));
+        }
         let Some(ep) = self.episodes().into_iter().find(|e| e.id == input.id) else {
             return Err(pmcp::Error::validation(format!(
                 "unknown episode: {}",
@@ -279,6 +299,53 @@ impl ResourceHandler for ShortlistResources {
     }
 }
 
+/// `save_episode`: the typed tool, plus the [`FailMode::IsErrorResult`] path.
+///
+/// A typed handler can only return its output type or an error, and an error goes
+/// on the wire as a JSON-RPC error. Gap 7's second path needs a SUCCESSFUL response
+/// whose result has `isError: true`, so this wrapper owns the envelope in that
+/// mode and delegates to the typed tool otherwise. `metadata()` is the typed
+/// tool's, so the widget link and schemas are unchanged.
+pub struct SaveEpisodeTool<F>
+where
+    F: Fn(SaveInput, RequestHandlerExtra) -> HandlerFuture<SaveResult> + Send + Sync,
+{
+    inner: TypedToolWithOutput<SaveInput, SaveResult, F>,
+    state: Arc<FixtureState>,
+}
+
+#[async_trait]
+impl<F> ToolHandler for SaveEpisodeTool<F>
+where
+    F: Fn(SaveInput, RequestHandlerExtra) -> HandlerFuture<SaveResult> + Send + Sync,
+{
+    async fn handle(&self, args: Value, extra: RequestHandlerExtra) -> pmcp::Result<Value> {
+        self.inner.handle(args, extra).await
+    }
+
+    fn metadata(&self) -> Option<ToolInfo> {
+        self.inner.metadata()
+    }
+
+    async fn handle_output(
+        &self,
+        args: Value,
+        extra: RequestHandlerExtra,
+    ) -> pmcp::Result<ToolOutput> {
+        if self.state.fail_mode() == FailMode::IsErrorResult {
+            // Arguments that fail typed deserialization fall through to the typed
+            // tool, which rejects them without recording, exactly as in other modes.
+            if let Ok(input) = serde_json::from_value::<SaveInput>(args.clone()) {
+                self.state.begin_save(&input).await;
+                return Ok(ToolOutput::Result(CallToolResult::error(vec![
+                    Content::text(SAVE_FAILURE_TEXT),
+                ])));
+            }
+        }
+        self.inner.handle_output(args, extra).await
+    }
+}
+
 /// A running fixture.
 pub struct Fixture {
     /// Base URL, always `http://127.0.0.1:{port}`.
@@ -323,11 +390,14 @@ pub async fn start_fixture(port: u16, save_delay_ms: u64) -> Result<Fixture> {
         )
         .tool(
             "save_episode",
-            TypedToolWithOutput::new("save_episode", save)
-                .with_description(
-                    "Save an episode to the user's queue. Returns the updated shortlist.",
-                )
-                .with_ui(WIDGET_URI),
+            SaveEpisodeTool {
+                inner: TypedToolWithOutput::new("save_episode", save)
+                    .with_description(
+                        "Save an episode to the user's queue. Returns the updated shortlist.",
+                    )
+                    .with_ui(WIDGET_URI),
+                state: Arc::clone(&state),
+            },
         )
         .resources(ShortlistResources {
             adapter: McpAppsAdapter::new(),
