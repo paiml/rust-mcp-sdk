@@ -856,9 +856,16 @@ jobs:
   # Reports as "gate" to match the org ruleset's required status check.
   gate:
     runs-on: ubuntu-latest
-    needs: [test, quality-gate, purity-check, pmcp-agent-targets, wasm32-purity, v1-severance, conformance-suite, era-matrix]
+    needs: [test, quality-gate, purity-check, pmcp-agent-targets, wasm32-purity, v1-severance, conformance-suite, era-matrix, gate-truth]
     if: always()
     steps:
+      - uses: actions/checkout@v7
+
+      - name: Gate verdict (GATE-TRUTH-001 A)
+        env:
+          GT_RESULT: ${{ needs.gate-truth.result }}
+        run: scripts/gate-truth.sh --lane "$GT_RESULT" --log "$RUNNER_TEMP/gt.log" --diff "$RUNNER_TEMP/gt-diff.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Evaluate required checks
         env:
           TEST_RESULT: ${{ needs.test.result }}
@@ -869,6 +876,7 @@ jobs:
           SEVERANCE_RESULT: ${{ needs.v1-severance.result }}
           CONFORMANCE_RESULT: ${{ needs.conformance-suite.result }}
           ERA_MATRIX_RESULT: ${{ needs.era-matrix.result }}
+          GT_RESULT: ${{ needs.gate-truth.result }}
         run: |
           if [[ "$TEST_RESULT" != "success" ]] || \
              [[ "$QG_RESULT" != "success" ]] || \
@@ -877,8 +885,17 @@ jobs:
              [[ "$WASM32_RESULT" != "success" ]] || \
              [[ "$SEVERANCE_RESULT" != "success" ]] || \
              [[ "$CONFORMANCE_RESULT" != "success" ]] || \
-             [[ "$ERA_MATRIX_RESULT" != "success" ]]; then
-            echo "Required checks failed: test=$TEST_RESULT, quality-gate=$QG_RESULT, purity-check=$PURITY_RESULT, pmcp-agent-targets=$AGENT_TARGETS_RESULT, wasm32-purity=$WASM32_RESULT, v1-severance=$SEVERANCE_RESULT, conformance-suite=$CONFORMANCE_RESULT, era-matrix=$ERA_MATRIX_RESULT"
+             [[ "$ERA_MATRIX_RESULT" != "success" ]] || \
+             [[ "$GT_RESULT" != "success" ]]; then
+            echo "Required checks failed: test=$TEST_RESULT, quality-gate=$QG_RESULT, purity-check=$PURITY_RESULT, pmcp-agent-targets=$AGENT_TARGETS_RESULT, wasm32-purity=$WASM32_RESULT, v1-severance=$SEVERANCE_RESULT, conformance-suite=$CONFORMANCE_RESULT, era-matrix=$ERA_MATRIX_RESULT, gate-truth=$GT_RESULT"
             exit 1
           fi
           echo "All required checks passed."
+
+  gate-truth:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Planted-fixture test of the gate aggregator
+        run: make gate-truth-test

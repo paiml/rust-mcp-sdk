@@ -2727,3 +2727,6 @@ help:
 	@echo "  help            - Show this help"
 
 .DEFAULT_GOAL := quality-gate
+# GATE-TRUTH-001 A: planted-fixture test of the gate aggregator (scripts/gate-truth.sh).
+gate-truth-test:
+	bash scripts/gate-truth-test.sh
