@@ -19,6 +19,7 @@
 //! - Live proxy to MCP server via HTTP
 
 mod assets;
+pub mod chatgpt;
 mod handlers;
 mod proxy;
 mod server;

@@ -1,6 +1,6 @@
 [package]
 name = "mcp-preview"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "MCP Apps Preview Server - Browser-based UI testing for MCP widgets"
 license = "MIT OR Apache-2.0"
@@ -33,6 +33,7 @@ parking_lot = "0.12"
 
 # Utilities
 uuid = { version = "1", features = ["v4"] }
+sha2 = "0.11"
 tracing = "0.1"
 anyhow = "1"
 futures = "0.3"

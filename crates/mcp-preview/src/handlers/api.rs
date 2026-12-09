@@ -356,12 +356,31 @@ pub async fn read_resource(
 
     // Fall through to proxy for non-widget or non-configured resources
     match state.proxy.read_resource(&params.uri).await {
-        Ok(result) => Json(json!({
-            "contents": result.contents,
-            "_meta": result.meta
-        })),
+        Ok(result) => {
+            let mut body = json!({
+                "contents": result.contents,
+                "_meta": result.meta
+            });
+            if state.config.mode == crate::server::PreviewMode::ChatGpt {
+                body["chatgpt"] = chatgpt_report_for(&result.contents, &state.config.mcp_url);
+            }
+            Json(body)
+        },
         Err(e) => Json(json!({ "contents": null, "error": e.to_string() })),
     }
+}
+
+/// ChatGPT checks for the widget body of a `resources/read` result: the first
+/// HTML content item (the one the preview renders), or the first item.
+fn chatgpt_report_for(contents: &[crate::proxy::ResourceContentItem], mcp_url: &str) -> Value {
+    let body = contents
+        .iter()
+        .find(|c| c.mime_type.as_deref().is_some_and(|m| m.contains("html")))
+        .or_else(|| contents.first());
+    let meta = body
+        .and_then(|c| c.meta.as_ref())
+        .and_then(Value::as_object);
+    crate::chatgpt::contents_report(meta, mcp_url)
 }
 
 /// Insert a bridge script tag into widget HTML.
@@ -612,6 +631,41 @@ mod tests {
 
         assert!(!map.contains_key("openai/outputTemplate"));
         assert!(!map.contains_key("openai/widgetAccessible"));
+    }
+
+    #[test]
+    fn chatgpt_report_reads_the_html_item_meta() {
+        let contents: Vec<crate::proxy::ResourceContentItem> = serde_json::from_value(json!([
+            {"uri": "ui://w", "mimeType": "application/json", "text": "{}"},
+            {
+                "uri": "ui://w",
+                "mimeType": "text/html;profile=mcp-app",
+                "text": "<p>hi</p>",
+                "_meta": {
+                    "openai/widgetDomain": "https://app.example.com",
+                    "openai/widgetCSP": {"connect_domains": [], "resource_domains": []}
+                }
+            }
+        ]))
+        .unwrap();
+        let report = chatgpt_report_for(&contents, "https://app.example.com/mcp");
+        let checks = report["checks"].as_array().unwrap();
+        assert!(checks.iter().all(|c| c["pass"] == true), "{report}");
+        assert!(report["widgetOrigin"]
+            .as_str()
+            .unwrap()
+            .ends_with(".web-sandbox.oaiusercontent.com"));
+    }
+
+    #[test]
+    fn chatgpt_report_fails_when_contents_lack_the_keys() {
+        let contents: Vec<crate::proxy::ResourceContentItem> = serde_json::from_value(json!([
+            {"uri": "ui://w", "mimeType": "text/html", "text": "<p>hi</p>"}
+        ]))
+        .unwrap();
+        let report = chatgpt_report_for(&contents, "http://localhost:3000");
+        let checks = report["checks"].as_array().unwrap();
+        assert!(checks.iter().all(|c| c["pass"] == false), "{report}");
     }
 
     #[test]

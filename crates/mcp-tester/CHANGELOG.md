@@ -5,6 +5,30 @@ All notable changes to the `mcp-tester` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - Unreleased
+
+### Added
+
+- **ChatGPT widget-contents check.** In `--mode chatgpt`, `mcp-tester apps`
+  (and `cargo pmcp test apps`) now reads every widget a tool links and fails
+  when its `resources/read` contents lack a widget domain
+  (`openai/widgetDomain` or `ui.domain`, an `https` origin) or a widget CSP
+  (`openai/widgetCSP` or `ui.csp`, lists of strings; empty lists pass). A
+  published ChatGPT plugin without them called the tool and never drew the
+  widget (forecast-coach, 2026-12-08). Failures link GUIDE §7.
+- **ChatGPT widget origin.** The same mode prints the origin ChatGPT gives the
+  server's widgets, `https://mcp-endpoint-<hash>.web-sandbox.oaiusercontent.com`,
+  computed from the exact URL tested.
+- New public API in `app_validator`: `AppValidator::validate_widget_contents`,
+  `AppValidator::widget_origin_result`, `AppValidator::widget_contents_meta`,
+  and the free functions `check_widget_domain`, `check_widget_csp`,
+  `is_https_origin` and `chatgpt_widget_origin`.
+
+### Changed
+
+- A server that passed `--mode chatgpt` before can now fail it, when its
+  widgets carry neither key on their contents. Other modes are unchanged.
+
 ## [0.7.0] - 2026-05-16
 
 ### Changed

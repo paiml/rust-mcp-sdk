@@ -419,6 +419,154 @@ fn scan_widget(html: &str) -> WidgetSignals {
     }
 }
 
+// =====================================================================
+// ChatGPT widget keys on `resources/read` CONTENTS (pmcp 2.24 finding)
+//
+// A published ChatGPT plugin reads `openai/widgetDomain` and
+// `openai/widgetCSP` (or the standard `ui.domain` / `ui.csp`) from the
+// widget's `resources/read` contents. Without them the published plugin
+// called the tool but never drew the widget (forecast-coach, 2026-12-08),
+// while a developer-mode connector drew it. See GUIDE.md §7.
+// =====================================================================
+
+/// `openai/*` key for the widget domain on `resources/read` contents.
+const WIDGET_DOMAIN_KEY: &str = "openai/widgetDomain";
+/// `openai/*` key for the widget CSP on `resources/read` contents.
+const WIDGET_CSP_KEY: &str = "openai/widgetCSP";
+/// List fields of `openai/widgetCSP` (snake case).
+const OPENAI_CSP_FIELDS: [&str; 3] = ["connect_domains", "resource_domains", "frame_domains"];
+/// List fields of the standard `ui.csp` (camel case), in the same order.
+const UI_CSP_FIELDS: [&str; 3] = ["connectDomains", "resourceDomains", "frameDomains"];
+
+/// `true` when `value` is a bare https origin such as `https://app.example.com`
+/// or `https://app.example.com:8443` (a trailing `/` is tolerated).
+///
+/// Paths, queries, fragments and user info are rejected: ChatGPT wants the
+/// app's origin, not a page on it.
+pub fn is_https_origin(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.strip_suffix('/').unwrap_or(rest);
+    !host.is_empty() && !host.starts_with(':') && !host.contains(['/', '?', '#', '@', ' '])
+}
+
+/// The domain value from `_meta`: `openai/widgetDomain` first, then `ui.domain`.
+fn widget_domain_candidates(meta: &serde_json::Map<String, Value>) -> Vec<(&'static str, &Value)> {
+    let mut found = Vec::new();
+    if let Some(v) = meta.get(WIDGET_DOMAIN_KEY) {
+        found.push((WIDGET_DOMAIN_KEY, v));
+    }
+    if let Some(v) = meta.get("ui").and_then(|ui| ui.get("domain")) {
+        found.push(("ui.domain", v));
+    }
+    found
+}
+
+/// Check the widget domain on one widget's `resources/read` contents.
+///
+/// `Ok` carries a description of the accepted value; `Err` says what is wrong
+/// and how to fix it. Either `openai/widgetDomain` or `ui.domain` passes when
+/// it is an https origin.
+pub fn check_widget_domain(
+    meta: Option<&serde_json::Map<String, Value>>,
+) -> Result<String, String> {
+    let candidates = meta.map(widget_domain_candidates).unwrap_or_default();
+    if let Some((key, value)) = candidates
+        .iter()
+        .find(|(_, v)| v.as_str().is_some_and(is_https_origin))
+    {
+        return Ok(format!("{key} = {value}"));
+    }
+    match candidates.first() {
+        Some((key, value)) => Err(format!(
+            "{key} = {value} is not an https origin such as \"https://app.example.com\""
+        )),
+        None => Err(format!(
+            "No {WIDGET_DOMAIN_KEY} (or ui.domain) on the resources/read contents. A published \
+             ChatGPT plugin needs it there to draw the widget: set it in ResourceHandler::read, \
+             or use pmcp >= 2.24 with_widget_meta. [guide:chatgpt-widget-domain]"
+        )),
+    }
+}
+
+/// Validate one CSP object against its list field names. Returns the three
+/// list lengths in field order.
+fn csp_list_lengths(key: &str, csp: &Value, fields: &[&str; 3]) -> Result<[usize; 3], String> {
+    let Some(obj) = csp.as_object() else {
+        return Err(format!("{key} must be an object, found {csp}"));
+    };
+    let mut lengths = [0usize; 3];
+    for (i, field) in fields.iter().enumerate() {
+        match obj.get(*field) {
+            None => {},
+            Some(Value::Array(items)) if items.iter().all(Value::is_string) => {
+                lengths[i] = items.len();
+            },
+            Some(other) => {
+                return Err(format!(
+                    "{key}.{field} must be a list of origin strings, found {other}"
+                ));
+            },
+        }
+    }
+    Ok(lengths)
+}
+
+/// Check the widget CSP on one widget's `resources/read` contents.
+///
+/// Either `openai/widgetCSP` (snake-case lists) or `ui.csp` (camel-case lists)
+/// passes when every list it carries is a list of strings. Empty lists are
+/// valid and mean "no external domains".
+pub fn check_widget_csp(meta: Option<&serde_json::Map<String, Value>>) -> Result<String, String> {
+    let openai = meta.and_then(|m| m.get(WIDGET_CSP_KEY));
+    let ui = meta.and_then(|m| m.get("ui")).and_then(|ui| ui.get("csp"));
+    let mut summary = Vec::new();
+    if let Some(csp) = openai {
+        let [c, r, f] = csp_list_lengths(WIDGET_CSP_KEY, csp, &OPENAI_CSP_FIELDS)?;
+        summary.push(format_csp_summary(WIDGET_CSP_KEY, c, r, f));
+    }
+    if let Some(csp) = ui {
+        let [c, r, f] = csp_list_lengths("ui.csp", csp, &UI_CSP_FIELDS)?;
+        summary.push(format_csp_summary("ui.csp", c, r, f));
+    }
+    if summary.is_empty() {
+        return Err(format!(
+            "No {WIDGET_CSP_KEY} (or ui.csp) on the resources/read contents. Declare the \
+             domains the widget connects to and loads from; empty lists are valid. \
+             [guide:chatgpt-widget-domain]"
+        ));
+    }
+    Ok(summary.join("; "))
+}
+
+fn format_csp_summary(key: &str, connect: usize, resource: usize, frame: usize) -> String {
+    let mut s = format!("{key}: {connect} connect, {resource} resource, {frame} frame domain(s)");
+    if frame > 0 {
+        s.push_str(" (frame domains need a justification when the plugin is submitted)");
+    }
+    s
+}
+
+/// The origin ChatGPT gives a widget of a remote MCP server registered at
+/// `mcp_url`.
+///
+/// Per OpenAI's "Add UI to your MCP server" page: the first 32 lowercase hex
+/// characters of the SHA-256 of the EXACT configured URL (UTF-8, no
+/// normalization), as `https://mcp-endpoint-<hash>.web-sandbox.oaiusercontent.com`.
+/// A different path, trailing slash or query gives a different origin. An API
+/// the widget calls with CORS must allow this origin.
+pub fn chatgpt_widget_origin(mcp_url: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(mcp_url.as_bytes());
+    let mut hex = String::with_capacity(32);
+    for byte in &digest[..16] {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!("https://mcp-endpoint-{hex}.web-sandbox.oaiusercontent.com")
+}
+
 /// Validation mode controlling which keys are checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppValidationMode {
@@ -777,6 +925,74 @@ impl AppValidator {
         results
     }
 
+    /// Validate the ChatGPT widget keys on `resources/read` CONTENTS.
+    ///
+    /// Each tuple is `(uri, contents_meta)`: the widget URI a tool links and
+    /// the `_meta` of the text body `resources/read` returned for it (`None`
+    /// when the body carried no `_meta`). Read each URI once.
+    ///
+    /// Emits two rows per widget in `ChatGpt` mode, a domain row and a CSP
+    /// row, `Failed` when the key is missing or malformed. Other modes return
+    /// no rows: the keys are ChatGPT's.
+    pub fn validate_widget_contents(
+        &self,
+        widgets: &[(String, Option<serde_json::Map<String, Value>>)],
+    ) -> Vec<TestResult> {
+        if self.mode != AppValidationMode::ChatGpt {
+            return Vec::new();
+        }
+        let mut results = Vec::with_capacity(widgets.len() * 2);
+        for (uri, meta) in widgets {
+            results.push(contents_row(
+                format!("[{uri}] ChatGPT widget domain on resources/read contents"),
+                check_widget_domain(meta.as_ref()),
+            ));
+            results.push(contents_row(
+                format!("[{uri}] ChatGPT widget CSP on resources/read contents"),
+                check_widget_csp(meta.as_ref()),
+            ));
+        }
+        results
+    }
+
+    /// In `ChatGpt` mode, one informational row naming the origin ChatGPT gives
+    /// this server's widgets (see [`chatgpt_widget_origin`]). Meaningful only
+    /// when `mcp_url` is the exact URL registered with ChatGPT.
+    pub fn widget_origin_result(&self, mcp_url: &str) -> Option<TestResult> {
+        if self.mode != AppValidationMode::ChatGpt {
+            return None;
+        }
+        Some(TestResult {
+            name: "ChatGPT widget origin for this URL".to_string(),
+            category: TestCategory::Apps,
+            status: TestStatus::Passed,
+            duration: Duration::from_secs(0),
+            error: None,
+            details: Some(format!(
+                "{} (valid only if {mcp_url} is the exact URL registered with ChatGPT; \
+                 an API the widget calls with CORS must allow this origin)",
+                chatgpt_widget_origin(mcp_url)
+            )),
+        })
+    }
+
+    /// The `_meta` of the widget body in a `resources/read` result: the first
+    /// content item carrying text. `None` when there is no such item or it has
+    /// no `_meta`.
+    pub fn widget_contents_meta(
+        result: &pmcp::types::ReadResourceResult,
+    ) -> Option<serde_json::Map<String, Value>> {
+        result.contents.iter().find_map(|c| match c {
+            pmcp::types::Content::Resource {
+                text: Some(_),
+                meta,
+                ..
+            } => Some(meta.clone()),
+            pmcp::types::Content::Text { .. } => Some(None),
+            _ => None,
+        })?
+    }
+
     // =====================================================================
     // Plan 78-01 Task 2 — widget HTML validation (mode-driven emission)
     // =====================================================================
@@ -1004,6 +1220,24 @@ impl AppValidator {
                 "Widget uses `window.openai`/`window.mcpBridge` channels but does not wire ext-apps SDK. ChatGPT will render fine; Claude Desktop will tear down the connection. [guide:common-failures-claude]".to_string(),
             ),
         }
+    }
+}
+
+/// One `TestResult` row from a contents check outcome.
+fn contents_row(name: String, outcome: Result<String, String>) -> TestResult {
+    // The message goes in `details` either way: the report expands
+    // `[guide:...]` tokens there, but prints `error` verbatim.
+    let (status, details) = match outcome {
+        Ok(detail) => (TestStatus::Passed, detail),
+        Err(problem) => (TestStatus::Failed, problem),
+    };
+    TestResult {
+        name,
+        category: TestCategory::Apps,
+        status,
+        duration: Duration::from_secs(0),
+        error: None,
+        details: Some(details),
     }
 }
 

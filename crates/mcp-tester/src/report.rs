@@ -23,6 +23,7 @@ pub fn expand_guide_anchor(details: &str) -> String {
         "csp-external-resources",
         "vite-singlefile",
         "common-failures-claude",
+        "chatgpt-widget-domain",
     ];
     const URL_PREFIX: &str =
         "https://github.com/paiml/rust-mcp-sdk/blob/main/src/server/mcp_apps/GUIDE.md#";
