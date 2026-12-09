@@ -20,6 +20,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
+use crate::assertions::SubstitutionMode;
 use crate::scenario::{Operation, ScenarioResult};
 
 /// The boxed future every [`UiDriver`] method returns.
@@ -467,6 +468,126 @@ impl ScenarioRunReport {
     }
 }
 
+/// True when a step with `status` halts the rest of its scenario.
+///
+/// The ONE halting rule, called by legacy `execute` and by `execute_reported`
+/// so that the two paths cannot drift. A visual scenario halts on any `fail`
+/// or `selector_error` (D-13). A legacy scenario keeps the rule `execute` has
+/// always had: a `fail` halts when `stop_on_failure` is set and the step does
+/// not carry `continue_on_failure` (Execution rule E3). Nothing else halts.
+pub fn halts_after(
+    mode: SubstitutionMode,
+    stop_on_failure: bool,
+    continue_on_failure: bool,
+    status: StepStatus,
+) -> bool {
+    match mode {
+        SubstitutionMode::Visual => {
+            matches!(status, StepStatus::Fail | StepStatus::SelectorError)
+        },
+        SubstitutionMode::Legacy => {
+            status == StepStatus::Fail && stop_on_failure && !continue_on_failure
+        },
+    }
+}
+
+/// What happens to a step (D-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disposition {
+    /// Execute it
+    Run,
+    /// Record it `blocked` without running it
+    Blocked,
+    /// Record it `real_host_only` without running it
+    RealHostOnly,
+}
+
+/// Decide a step's fate: a step that cannot run on preview stays
+/// `real_host_only` whatever happened before it; once the scenario is halted,
+/// every preview-runnable step is `blocked`.
+pub fn disposition(halted: bool, runs_on_preview: bool) -> Disposition {
+    if !runs_on_preview {
+        Disposition::RealHostOnly
+    } else if halted {
+        Disposition::Blocked
+    } else {
+        Disposition::Run
+    }
+}
+
+/// When evidence is captured (D-15).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtifactPolicy {
+    /// Only for `fail` and `selector_error` steps (the default)
+    #[default]
+    OnFailure,
+    /// For every executed step
+    Always,
+}
+
+/// True when a step with `status` gets evidence under `policy`.
+pub fn should_capture(policy: ArtifactPolicy, status: StepStatus) -> bool {
+    match policy {
+        ArtifactPolicy::OnFailure => {
+            matches!(status, StepStatus::Fail | StepStatus::SelectorError)
+        },
+        ArtifactPolicy::Always => status.is_executed(),
+    }
+}
+
+/// The longest slug [`path_slug`] returns.
+pub const MAX_SLUG_LEN: usize = 60;
+
+/// A path-safe slug of an untrusted name (T-130-07): lowercase ASCII letters
+/// and digits, every run of anything else collapsed to one hyphen, no leading
+/// or trailing hyphen, at most [`MAX_SLUG_LEN`] characters, and `step` when
+/// nothing is left. It can never contain `/`, `.` or `..`.
+pub fn path_slug(input: &str) -> String {
+    let mut out = String::new();
+    let mut gap = false;
+    for c in input.chars().map(|c| c.to_ascii_lowercase()) {
+        if !(c.is_ascii_lowercase() || c.is_ascii_digit()) {
+            gap = true;
+            continue;
+        }
+        let needs_hyphen = gap && !out.is_empty();
+        if out.len() + usize::from(needs_hyphen) + 1 > MAX_SLUG_LEN {
+            break;
+        }
+        if needs_hyphen {
+            out.push('-');
+        }
+        out.push(c);
+        gap = false;
+    }
+    if out.is_empty() {
+        "step".to_string()
+    } else {
+        out
+    }
+}
+
+/// The evidence directory for one step (D-15):
+/// `{run_dir}/{SS}-{scenario-slug}/{NN}-{step-slug}/`, where `SS` is the
+/// 1-based scenario ordinal within the run and `NN` the 1-based step index
+/// across setup, steps and cleanup. The ordinal keeps two scenarios whose
+/// names slug alike apart (T-130-45).
+pub fn evidence_dir(
+    run_dir: &Path,
+    scenario_ordinal: usize,
+    scenario_name: &str,
+    step_index: usize,
+    step_name: &str,
+) -> PathBuf {
+    run_dir
+        .join(format!(
+            "{scenario_ordinal:02}-{}",
+            path_slug(scenario_name)
+        ))
+        .join(format!("{step_index:02}-{}", path_slug(step_name)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -629,5 +750,48 @@ mod tests {
         let slice: BridgeLogSlice =
             serde_json::from_value(json!({"entries": [], "next_seq": 4})).unwrap();
         assert_eq!(slice.dropped, 0);
+    }
+
+    #[test]
+    fn visual_core_halts_after_rules() {
+        use SubstitutionMode::{Legacy, Visual};
+        assert!(halts_after(Visual, true, false, StepStatus::SelectorError));
+        assert!(halts_after(Visual, true, false, StepStatus::Fail));
+        assert!(!halts_after(Visual, true, false, StepStatus::Pass));
+        assert!(halts_after(Legacy, true, false, StepStatus::Fail));
+        assert!(!halts_after(Legacy, false, false, StepStatus::Fail));
+        assert!(!halts_after(Legacy, true, true, StepStatus::Fail));
+        assert!(!halts_after(Legacy, true, false, StepStatus::Blocked));
+    }
+
+    #[test]
+    fn visual_core_disposition_and_capture() {
+        assert_eq!(disposition(false, true), Disposition::Run);
+        assert_eq!(disposition(true, true), Disposition::Blocked);
+        assert_eq!(disposition(true, false), Disposition::RealHostOnly);
+        assert!(should_capture(ArtifactPolicy::OnFailure, StepStatus::Fail));
+        assert!(!should_capture(ArtifactPolicy::OnFailure, StepStatus::Pass));
+        assert!(should_capture(ArtifactPolicy::Always, StepStatus::Pass));
+        assert!(!should_capture(ArtifactPolicy::Always, StepStatus::Blocked));
+        assert_eq!(
+            serde_json::to_value(ArtifactPolicy::OnFailure).unwrap(),
+            json!("on-failure")
+        );
+    }
+
+    #[test]
+    fn visual_core_path_slug_examples() {
+        assert_eq!(path_slug("Save flow"), "save-flow");
+        assert_eq!(path_slug("save-flow!"), "save-flow");
+        assert_eq!(path_slug("W6.2 toggle states"), "w6-2-toggle-states");
+        assert_eq!(path_slug("../../etc/passwd"), "etc-passwd");
+        assert_eq!(path_slug("ÉÉÉ"), "step");
+        assert_eq!(path_slug(""), "step");
+        let long = path_slug(&"ab ".repeat(40));
+        assert!(long.len() <= MAX_SLUG_LEN && !long.ends_with('-'), "{long}");
+        assert_eq!(
+            evidence_dir(Path::new("/r"), 2, "Save flow", 4, "W6.2 toggle states"),
+            Path::new("/r/02-save-flow/04-w6-2-toggle-states")
+        );
     }
 }

@@ -12,9 +12,20 @@ use crate::scenario::{
 };
 use crate::tester::ServerTester;
 use crate::visual_core::{
-    bridge_observation, classify_match_count, resolve_selector, step_runs_on_preview,
+    bridge_observation, classify_match_count, disposition, evidence_dir, halts_after,
+    resolve_selector, should_capture, step_runs_on_preview, ArtifactPolicy, Disposition,
     SelectorError, StepStatus, UiDriver,
 };
+use std::path::{Path, PathBuf};
+
+/// Where and when evidence is written (D-15)
+#[derive(Debug, Clone)]
+struct ArtifactConfig {
+    policy: ArtifactPolicy,
+    run_dir: PathBuf,
+    /// 1-based ordinal of this scenario within the run
+    scenario_ordinal: usize,
+}
 
 /// What one operation produced: an observation that assertions run against,
 /// or a selector problem (status `selector_error`, D-03)
@@ -37,6 +48,10 @@ pub struct ScenarioExecutor<'a> {
     selectors: BTreeMap<String, String>,
     /// The browser driver, borrowed so one driver can serve many scenarios
     ui: Option<&'a mut dyn UiDriver>,
+    /// Evidence capture, when configured
+    artifacts: Option<ArtifactConfig>,
+    /// Run-level warnings collected by `execute_reported`
+    warnings: Vec<String>,
 }
 
 impl<'a> ScenarioExecutor<'a> {
@@ -48,6 +63,8 @@ impl<'a> ScenarioExecutor<'a> {
             mode: SubstitutionMode::Legacy,
             selectors: BTreeMap::new(),
             ui: None,
+            artifacts: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -56,6 +73,29 @@ impl<'a> ScenarioExecutor<'a> {
     pub fn with_ui_driver(mut self, driver: &'a mut dyn UiDriver) -> Self {
         self.ui = Some(driver);
         self
+    }
+
+    /// Write evidence under `run_dir` per `policy` (D-15). `scenario_ordinal`
+    /// is the 1-based position of the scenario within the run; it prefixes
+    /// the scenario's evidence directory so that two scenarios whose names
+    /// slug alike never share one.
+    pub fn with_artifacts(
+        mut self,
+        policy: ArtifactPolicy,
+        run_dir: PathBuf,
+        scenario_ordinal: usize,
+    ) -> Self {
+        self.artifacts = Some(ArtifactConfig {
+            policy,
+            run_dir,
+            scenario_ordinal,
+        });
+        self
+    }
+
+    /// Drain the run-level warnings `execute_reported` collected
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
     }
 
     /// Load a scenario's variables and pick its substitution mode: a scenario
@@ -110,61 +150,40 @@ impl<'a> ScenarioExecutor<'a> {
         self.prepare(&scenario);
 
         let mut step_results = Vec::new();
-        let mut steps_completed = 0;
         let total_steps = scenario.setup.len() + scenario.steps.len() + scenario.cleanup.len();
-        let mut scenario_error = None;
 
         // Execute setup steps
-        if !scenario.setup.is_empty() {
-            if self.verbose {
-                println!("{}", "Setup:".yellow());
-            }
-            for step in scenario.setup.iter().filter(|s| runs_here(s)) {
-                let result = self.execute_legacy_step(step).await;
-                let success = result.success;
-                step_results.push(result);
-                steps_completed += 1;
-
-                if !success && scenario.stop_on_failure && !step.continue_on_failure {
-                    scenario_error = Some("Setup step failed".to_string());
-                    break;
-                }
-            }
+        if self.verbose && !scenario.setup.is_empty() {
+            println!("{}", "Setup:".yellow());
         }
+        let mut scenario_error = self
+            .run_legacy_steps(&scenario, &scenario.setup, &mut step_results)
+            .await
+            .map(|_| "Setup step failed".to_string());
 
         // Execute main steps if setup succeeded
         if scenario_error.is_none() {
             if self.verbose && !scenario.steps.is_empty() {
                 println!("\n{}", "Test Steps:".green());
             }
-
-            for step in scenario.steps.iter().filter(|s| runs_here(s)) {
-                let result = self.execute_legacy_step(step).await;
-                let success = result.success;
-                step_results.push(result);
-                steps_completed += 1;
-
-                if !success && scenario.stop_on_failure && !step.continue_on_failure {
-                    scenario_error = Some(format!("Step '{}' failed", step.name));
-                    break;
-                }
-            }
+            scenario_error = self
+                .run_legacy_steps(&scenario, &scenario.steps, &mut step_results)
+                .await
+                .map(|name| format!("Step '{}' failed", name));
         }
 
         // Always run cleanup steps
-        if !scenario.cleanup.is_empty() {
-            if self.verbose {
-                println!("\n{}", "Cleanup:".yellow());
-            }
-            for step in scenario.cleanup.iter().filter(|s| runs_here(s)) {
-                // Cleanup steps should continue even on failure
-                let mut cleanup_step = step.clone();
-                cleanup_step.continue_on_failure = true;
-                let result = self.execute_legacy_step(&cleanup_step).await;
-                step_results.push(result);
-                steps_completed += 1;
-            }
+        if self.verbose && !scenario.cleanup.is_empty() {
+            println!("\n{}", "Cleanup:".yellow());
         }
+        for step in scenario.cleanup.iter().filter(|s| runs_here(s)) {
+            // Cleanup steps should continue even on failure
+            let mut cleanup_step = step.clone();
+            cleanup_step.continue_on_failure = true;
+            let (result, _) = self.execute_legacy_step(&cleanup_step).await;
+            step_results.push(result);
+        }
+        let steps_completed = step_results.len();
 
         let success = scenario_error.is_none()
             && step_results.iter().all(|r| {
@@ -192,20 +211,51 @@ impl<'a> ScenarioExecutor<'a> {
         Ok(result)
     }
 
-    /// One step for legacy `execute`: the status is cleared so its output is
-    /// exactly what it was before statuses existed, and a selector error is a
-    /// failed step whose error is the selector message
-    async fn execute_legacy_step(&mut self, step: &TestStep) -> StepResult {
+    /// Run `steps` in order until one halts the scenario under the shared
+    /// [`halts_after`] rule; returns the halting step's name
+    async fn run_legacy_steps(
+        &mut self,
+        scenario: &TestScenario,
+        steps: &[TestStep],
+        step_results: &mut Vec<StepResult>,
+    ) -> Option<String> {
+        for step in steps.iter().filter(|s| runs_here(s)) {
+            let (result, status) = self.execute_legacy_step(step).await;
+            step_results.push(result);
+            if halts_after(
+                self.mode,
+                scenario.stop_on_failure,
+                step.continue_on_failure,
+                status,
+            ) {
+                return Some(step.name.clone());
+            }
+        }
+        None
+    }
+
+    /// One step for legacy `execute`: the status is returned for the halting
+    /// rule and cleared from the result, so the output is exactly what it was
+    /// before statuses existed. A selector error is a failed step whose error
+    /// is the selector message.
+    async fn execute_legacy_step(&mut self, step: &TestStep) -> (StepResult, StepStatus) {
         let mut result = self.execute_step(step).await;
-        result.status = None;
-        result
+        let status = result.status.take().unwrap_or(StepStatus::Fail);
+        (result, status)
     }
 
     /// Execute a scenario and report every step with a D-03 status (D-14).
     ///
     /// Steps that only a real host can run (every `judge`, and any step whose
-    /// `hosts` excludes `preview`) are recorded `real_host_only` and are
-    /// neither run nor substituted.
+    /// `hosts` excludes `preview`) are recorded `real_host_only`. Once a setup
+    /// or main step halts the scenario under [`halts_after`] (D-13 for a
+    /// visual scenario, the `execute` rule for a legacy one), every later
+    /// preview-runnable setup or main step is recorded `blocked`. Steps that
+    /// are not run are never substituted. Cleanup always runs.
+    ///
+    /// With a driver attached, `begin_step` marks every executed step, and
+    /// evidence is captured per [`ScenarioExecutor::with_artifacts`] once a
+    /// widget frame exists; a failure before then adds a run warning instead.
     pub async fn execute_reported(&mut self, scenario: TestScenario) -> Result<ScenarioResult> {
         let start = Instant::now();
         self.admit(&scenario)?;
@@ -213,10 +263,23 @@ impl<'a> ScenarioExecutor<'a> {
         self.prepare(&scenario);
 
         let mut run = ReportedRun::default();
+        let mut index = 0;
         for (section, steps) in scenario.sections() {
+            let cleanup = section == "cleanup";
             for step in steps {
-                let result = self.reported_step(step).await;
-                run.record(section, step, &result);
+                index += 1;
+                let halted = run.halted && !cleanup;
+                let result = self.reported_step(&scenario, step, halted, index).await;
+                let halts = !cleanup
+                    && result.status.is_some_and(|status| {
+                        halts_after(
+                            self.mode,
+                            scenario.stop_on_failure,
+                            step.continue_on_failure,
+                            status,
+                        )
+                    });
+                run.record(section, step, &result, halts);
                 run.results.push(result);
             }
         }
@@ -228,19 +291,128 @@ impl<'a> ScenarioExecutor<'a> {
     }
 
     /// One step of `execute_reported`
-    async fn reported_step(&mut self, step: &TestStep) -> StepResult {
-        if !step_runs_on_preview(&step.hosts, &step.operation) {
-            if self.verbose {
-                println!(
-                    "  {} {}... {}",
-                    "→".cyan(),
-                    step.name,
-                    "REAL HOST ONLY".blue()
-                );
-            }
-            return unexecuted_step(step, StepStatus::RealHostOnly);
+    async fn reported_step(
+        &mut self,
+        scenario: &TestScenario,
+        step: &TestStep,
+        halted: bool,
+        index: usize,
+    ) -> StepResult {
+        let (status, label) = match disposition(halted, runs_here(step)) {
+            Disposition::RealHostOnly => (StepStatus::RealHostOnly, "REAL HOST ONLY"),
+            Disposition::Blocked => (StepStatus::Blocked, "BLOCKED"),
+            Disposition::Run => {
+                let mark = self.begin_step().await;
+                let mut result = self.execute_step(step).await;
+                self.collect_evidence(&scenario.name, step, index, mark, &mut result)
+                    .await;
+                return result;
+            },
+        };
+        if self.verbose {
+            println!("  {} {}... {}", "→".cyan(), step.name, label.blue());
         }
-        self.execute_step(step).await
+        unexecuted_step(step, status)
+    }
+
+    /// Mark the start of an executed step with the driver (the bridge-log
+    /// `seq` evidence is sliced from); 0 without a driver
+    async fn begin_step(&mut self) -> u64 {
+        let Some(driver) = self.ui.as_deref_mut() else {
+            return 0;
+        };
+        match driver.begin_step().await {
+            Ok(mark) => mark,
+            Err(e) => {
+                self.warnings
+                    .push(format!("could not mark the start of a step: {e}"));
+                0
+            },
+        }
+    }
+
+    /// True when the driver has rendered a widget frame
+    async fn frame_exists(&mut self) -> bool {
+        match self.ui.as_deref_mut() {
+            Some(driver) => driver.has_frame().await.unwrap_or(false),
+            None => false,
+        }
+    }
+
+    /// Capture evidence for an executed step when the policy asks for it
+    /// (D-15). An evidence error is appended to the step's error text and
+    /// never changes its status.
+    async fn collect_evidence(
+        &mut self,
+        scenario_name: &str,
+        step: &TestStep,
+        index: usize,
+        mark: u64,
+        result: &mut StepResult,
+    ) {
+        let Some(config) = self.artifacts.clone() else {
+            return;
+        };
+        let status = result.status.unwrap_or(StepStatus::Fail);
+        if !should_capture(config.policy, status) {
+            return;
+        }
+        if !self.frame_exists().await {
+            if should_capture(ArtifactPolicy::OnFailure, status) {
+                self.warnings.push(format!(
+                    "step '{}' failed before any widget frame existed; evidence is limited to \
+                     the report",
+                    step.name
+                ));
+            }
+            return;
+        }
+        let dir = evidence_dir(
+            &config.run_dir,
+            config.scenario_ordinal,
+            scenario_name,
+            index,
+            &step.name,
+        );
+        let target = self.evidence_target(&step.operation);
+        match self.capture_into(&dir, target.as_deref(), mark).await {
+            Ok(paths) => {
+                result.artifacts = paths
+                    .iter()
+                    .map(|p| artifact_path(&config.run_dir, &dir, p))
+                    .collect();
+            },
+            Err(e) => append_error(result, format!("evidence capture failed: {e}")),
+        }
+    }
+
+    /// Create `dir` and ask the driver to write evidence into it
+    async fn capture_into(
+        &mut self,
+        dir: &Path,
+        target_css: Option<&str>,
+        mark: u64,
+    ) -> Result<Vec<PathBuf>> {
+        tokio::fs::create_dir_all(dir).await?;
+        let Some(driver) = self.ui.as_deref_mut() else {
+            anyhow::bail!("no browser driver is attached");
+        };
+        driver.capture_evidence(dir, target_css, mark).await
+    }
+
+    /// The resolved CSS of a step's `target` (or `ui_open`'s `ready`), when it
+    /// resolves
+    fn evidence_target(&self, operation: &Operation) -> Option<String> {
+        let operation = self.substitute_variables_in_operation(operation).ok()?;
+        let (name, with_) = match &operation {
+            Operation::UiOpen { ready, .. } => (ready, BTreeMap::new()),
+            Operation::UiTap { target, with_ }
+            | Operation::UiObserveStates { target, with_, .. }
+            | Operation::UiObserveAttr { target, with_, .. }
+            | Operation::UiObserveText { target, with_ } => (target, with_.clone()),
+            _ => return None,
+        };
+        resolve_selector(&self.selectors, name, &with_).ok()
     }
 
     /// Execute a single test step
@@ -531,49 +703,15 @@ impl<'a> ScenarioExecutor<'a> {
         match self.tester.transport_type {
             crate::tester::TransportType::Http | crate::tester::TransportType::JsonRpcHttp => {
                 // For both HTTP and JSON-RPC transports, call the tool and extract content
-                let call_result = self.tester.call_tool_raw(tool, arguments).await;
-
-                match call_result {
-                    Ok(result) => {
-                        // Extract the text content from the response
-                        let content_text = result
-                            .content
-                            .into_iter()
-                            .filter_map(|c| match c {
-                                pmcp::types::Content::Text { text } => Some(text),
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-
-                        // Check if the content indicates an error
-                        if content_text.starts_with("Error:") || result.is_error {
-                            Ok(json!({
-                                "success": false,
-                                "result": content_text,
-                                "parsed": null,
-                                "error": content_text
-                            }))
-                        } else {
-                            // Try to parse the content as JSON for easier assertions
-                            // This allows using paths like "parsed.result" instead of string matching
-                            let parsed: Option<Value> = serde_json::from_str(&content_text).ok();
-
-                            Ok(json!({
-                                "success": true,
-                                "result": content_text,
-                                "parsed": parsed,
-                                "error": null
-                            }))
-                        }
-                    },
-                    Err(e) => Ok(json!({
+                Ok(match self.tester.call_tool_raw(tool, arguments).await {
+                    Ok(result) => tool_result_json(result),
+                    Err(e) => json!({
                         "success": false,
                         "result": null,
                         "parsed": null,
                         "error": e.to_string()
-                    })),
-                }
+                    }),
+                })
             },
             crate::tester::TransportType::Stdio => {
                 // Fall back to test_tool for stdio transport
@@ -750,6 +888,8 @@ struct ReportedRun {
     results: Vec<StepResult>,
     executed: usize,
     failed: bool,
+    /// Set once a setup or main step halts the scenario (D-13 / E3)
+    halted: bool,
     error: Option<String>,
 }
 
@@ -757,7 +897,8 @@ impl ReportedRun {
     /// Fold one step's status into the scenario outcome. A legacy main step
     /// with `continue_on_failure` may fail without failing the scenario, as in
     /// `execute`.
-    fn record(&mut self, section: &str, step: &TestStep, result: &StepResult) {
+    fn record(&mut self, section: &str, step: &TestStep, result: &StepResult, halts: bool) {
+        self.halted |= halts;
         let status = result.status.unwrap_or(StepStatus::Fail);
         if status.is_executed() {
             self.executed += 1;
@@ -788,6 +929,64 @@ impl ReportedRun {
             error: self.error,
         }
     }
+}
+
+/// Shape a tool result for assertions: the joined text content, parsed as
+/// JSON when it parses, and an error when the text starts with `Error:` or the
+/// result carries `isError`
+fn tool_result_json(result: pmcp::types::CallToolResult) -> Value {
+    // Extract the text content from the response
+    let content_text = result
+        .content
+        .into_iter()
+        .filter_map(|c| match c {
+            pmcp::types::Content::Text { text } => Some(text),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // Check if the content indicates an error
+    if content_text.starts_with("Error:") || result.is_error {
+        return json!({
+            "success": false,
+            "result": content_text,
+            "parsed": null,
+            "error": content_text
+        });
+    }
+    // Try to parse the content as JSON for easier assertions
+    // This allows using paths like "parsed.result" instead of string matching
+    let parsed: Option<Value> = serde_json::from_str(&content_text).ok();
+    json!({
+        "success": true,
+        "result": content_text,
+        "parsed": parsed,
+        "error": null
+    })
+}
+
+/// An evidence path relative to the run directory, as a string. A relative
+/// path from the driver is taken as relative to the step's directory.
+fn artifact_path(run_dir: &Path, dir: &Path, path: &Path) -> String {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        dir.join(path)
+    };
+    absolute
+        .strip_prefix(run_dir)
+        .unwrap_or(&absolute)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Append `message` to a step's error text
+fn append_error(result: &mut StepResult, message: String) {
+    result.error = Some(match result.error.take() {
+        Some(existing) => format!("{existing}; {message}"),
+        None => message,
+    });
 }
 
 fn print_failed_assertion(assertion: &AssertionResult) {
@@ -1209,6 +1408,7 @@ mod tests {
         calls: Vec<String>,
         frame: bool,
         captures: Vec<PathBuf>,
+        capture_fails: bool,
         seq: u64,
     }
 
@@ -1351,6 +1551,9 @@ mod tests {
             since_seq: u64,
         ) -> UiFuture<'a, Vec<PathBuf>> {
             self.note("capture".into());
+            if self.capture_fails {
+                return boxed(Err(anyhow::anyhow!("screenshot timed out")));
+            }
             let mut written = Vec::new();
             for (file, body) in [
                 ("widget.png", "png".to_string()),
@@ -1527,5 +1730,465 @@ mod tests {
             driver.calls.first().map(String::as_str),
             Some("open:show_shortlist")
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 130-03 Task 2: cascade, evidence and the run directory layout
+    // -----------------------------------------------------------------------
+
+    use crate::visual_core::ArtifactPolicy;
+
+    const W_SLUG: &str = "01-shortlist-save-flows-w6-w7-w8";
+
+    /// Run `execute_reported` with evidence capture configured
+    async fn run_with_artifacts(
+        scenario: TestScenario,
+        driver: &mut ScriptedDriver,
+        policy: ArtifactPolicy,
+        run_dir: &Path,
+        ordinal: usize,
+    ) -> (ScenarioResult, Vec<String>) {
+        let mut tester = offline_tester();
+        let mut executor = ScenarioExecutor::new(&mut tester, false)
+            .with_ui_driver(driver)
+            .with_artifacts(policy, run_dir.to_path_buf(), ordinal);
+        let result = executor
+            .execute_reported(scenario)
+            .await
+            .expect("execute_reported");
+        (result, executor.take_warnings())
+    }
+
+    /// A server-free JSON step whose `equals` assertion passes or fails
+    fn set_var_step(name: &str, pass: bool) -> Value {
+        json!({
+            "name": name,
+            "operation": { "type": "set_variable", "name": "v", "value": 1 },
+            "assertions": [{ "type": "equals", "path": "variable_set", "value": if pass { "v" } else { "nope" } }],
+        })
+    }
+
+    fn wait_step(name: &str) -> Value {
+        json!({ "name": name, "operation": { "type": "wait", "seconds": 0.0 } })
+    }
+
+    fn statuses(result: &ScenarioResult) -> Vec<(String, Option<StepStatus>)> {
+        result
+            .step_results
+            .iter()
+            .map(|s| (s.step_name.clone(), s.status))
+            .collect()
+    }
+
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    /// The W6-W8 world with W6.2's toggle never passing through `saving`
+    fn w6_w8_failing_states() -> ScriptedDriver {
+        let mut driver = ScriptedDriver::w6_w8();
+        driver.states.insert(
+            w_css("save-toggle", 1),
+            vec![json!("unsaved"), json!("saved")],
+        );
+        driver
+    }
+
+    #[tokio::test]
+    async fn visual_exec_selector_miss_blocks_rest_exit_2() {
+        let mut driver = ScriptedDriver::w6_w8();
+        let toggle = w_css("save-toggle", 1);
+        driver.counts.insert(toggle.clone(), 0);
+        let result = run_reported(w6_w8(), &mut driver).await;
+        let tap = step(&result, "W6.1 tap save on the first card");
+        assert_eq!(tap.status, Some(StepStatus::SelectorError));
+        assert!(tap
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("matched 0 elements, expected exactly 1"));
+        assert_eq!(
+            step(&result, "W6.2 toggle states").status,
+            Some(StepStatus::Blocked)
+        );
+        assert_eq!(
+            step(&result, "W6.3b confirmation prompt").status,
+            Some(StepStatus::RealHostOnly)
+        );
+        assert_eq!(
+            step(&result, "W8.3 second card shows saved after redraw").status,
+            Some(StepStatus::Blocked)
+        );
+        assert_eq!(
+            driver.calls.last(),
+            Some(&format!("count:{toggle}")),
+            "nothing runs after the selector error: {:?}",
+            driver.calls
+        );
+        let report = report(vec![result]);
+        assert_eq!(report.totals.pass, 2);
+        assert_eq!(report.totals.selector_error, 1);
+        assert_eq!(report.totals.blocked, 8);
+        assert_eq!(report.totals.real_host_only, 4);
+        assert_eq!(report.totals.executed, 3);
+        assert_eq!(report.exit_code, 2);
+        assert!(!report.scenarios[0].success);
+    }
+
+    #[tokio::test]
+    async fn visual_exec_overbroad_selector_message() {
+        let mut driver = ScriptedDriver::w6_w8();
+        driver.counts.insert(w_css("save-toggle", 1), 3);
+        let result = run_reported(w6_w8(), &mut driver).await;
+        let tap = step(&result, "W6.1 tap save on the first card");
+        assert_eq!(tap.status, Some(StepStatus::SelectorError));
+        let error = tap.error.as_deref().unwrap_or_default();
+        assert!(
+            error.contains("matched 3 elements, expected exactly 1"),
+            "{error}"
+        );
+        assert!(!driver.calls.iter().any(|c| c.starts_with("tap:")));
+    }
+
+    #[tokio::test]
+    async fn visual_exec_failed_assertion_blocks_rest_exit_1() {
+        let mut driver = w6_w8_failing_states();
+        let result = run_reported(w6_w8(), &mut driver).await;
+        assert_eq!(
+            step(&result, "W6.2 toggle states").status,
+            Some(StepStatus::Fail)
+        );
+        assert_eq!(
+            step(&result, "W6.3a the write is made by the widget").status,
+            Some(StepStatus::Blocked)
+        );
+        let report = report(vec![result]);
+        assert_eq!(report.totals.fail, 1);
+        assert_eq!(report.totals.selector_error, 0);
+        assert_eq!(report.totals.blocked, 7);
+        assert_eq!(report.exit_code, 1);
+    }
+
+    #[tokio::test]
+    async fn visual_exec_cleanup_runs_after_failure() {
+        let mut scenario = w6_w8();
+        scenario.cleanup = serde_json::from_value(json!([
+            { "name": "read the title again", "operation": { "type": "ui_observe_text", "target": "title", "with": { "n": 1 } } },
+            { "name": "ask a human", "operation": { "type": "judge", "question": "ok?" } },
+        ]))
+        .unwrap();
+        let mut driver = w6_w8_failing_states();
+        let result = run_reported(scenario, &mut driver).await;
+        let tidy = step(&result, "read the title again");
+        assert_eq!(tidy.status, Some(StepStatus::Pass));
+        assert_eq!(tidy.response.as_ref().unwrap()["text"], json!("Ep 1"));
+        assert_eq!(
+            step(&result, "ask a human").status,
+            Some(StepStatus::RealHostOnly)
+        );
+    }
+
+    #[tokio::test]
+    async fn visual_exec_artifacts_on_failure_only() {
+        let passing_dir = tempfile::tempdir().unwrap();
+        let mut driver = ScriptedDriver::w6_w8();
+        let (result, warnings) = run_with_artifacts(
+            w6_w8(),
+            &mut driver,
+            ArtifactPolicy::OnFailure,
+            passing_dir.path(),
+            1,
+        )
+        .await;
+        assert!(result.success);
+        assert!(entries(passing_dir.path()).is_empty(), "no step directory");
+        assert!(result.step_results.iter().all(|s| s.artifacts.is_empty()));
+        assert!(driver.captures.is_empty());
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let failing_dir = tempfile::tempdir().unwrap();
+        let mut driver = w6_w8_failing_states();
+        let (result, _) = run_with_artifacts(
+            w6_w8(),
+            &mut driver,
+            ArtifactPolicy::OnFailure,
+            failing_dir.path(),
+            1,
+        )
+        .await;
+        assert_eq!(entries(failing_dir.path()), vec![W_SLUG.to_string()]);
+        let scenario_dir = failing_dir.path().join(W_SLUG);
+        assert_eq!(
+            entries(&scenario_dir),
+            vec!["04-w6-2-toggle-states".to_string()]
+        );
+        let failed = step(&result, "W6.2 toggle states");
+        let expected: Vec<String> = ["widget.png", "widget.html", "bridge.json", "states.json"]
+            .iter()
+            .map(|f| format!("{W_SLUG}/04-w6-2-toggle-states/{f}"))
+            .collect();
+        assert_eq!(failed.artifacts, expected);
+        for rel in &failed.artifacts {
+            assert!(failing_dir.path().join(rel).is_file(), "{rel}");
+        }
+        let states =
+            std::fs::read_to_string(scenario_dir.join("04-w6-2-toggle-states/states.json"))
+                .unwrap();
+        assert!(
+            states.contains("save-toggle"),
+            "target css passed: {states}"
+        );
+    }
+
+    #[tokio::test]
+    async fn visual_exec_artifacts_always() {
+        let run_dir = tempfile::tempdir().unwrap();
+        let mut driver = ScriptedDriver::w6_w8();
+        let (result, _) = run_with_artifacts(
+            w6_w8(),
+            &mut driver,
+            ArtifactPolicy::Always,
+            run_dir.path(),
+            1,
+        )
+        .await;
+        assert!(result.success);
+        assert_eq!(entries(&run_dir.path().join(W_SLUG)).len(), 11);
+        for s in &result.step_results {
+            match s.status {
+                Some(StepStatus::Pass) => assert_eq!(s.artifacts.len(), 4, "{}", s.step_name),
+                _ => assert!(s.artifacts.is_empty(), "{}", s.step_name),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn visual_exec_json_step_after_open_gets_evidence() {
+        let run_dir = tempfile::tempdir().unwrap();
+        let mut driver = ScriptedDriver::w6_w8();
+        let scenario = visual(json!([set_var_step("check", false)]));
+        let (result, warnings) = run_with_artifacts(
+            scenario,
+            &mut driver,
+            ArtifactPolicy::OnFailure,
+            run_dir.path(),
+            1,
+        )
+        .await;
+        let check = step(&result, "check");
+        assert_eq!(check.status, Some(StepStatus::Fail));
+        assert_eq!(check.artifacts.len(), 4);
+        assert!(run_dir.path().join("01-small-visual/02-check").is_dir());
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[tokio::test]
+    async fn visual_exec_json_step_before_open_warns_no_frame() {
+        let run_dir = tempfile::tempdir().unwrap();
+        let mut driver = ScriptedDriver::w6_w8();
+        let scenario: TestScenario = serde_json::from_value(json!({
+            "name": "early",
+            "selectors": { "shortlist": SHORTLIST },
+            "steps": [
+                set_var_step("check", false),
+                { "name": "open", "operation": { "type": "ui_open", "tool": "show_shortlist", "ready": "shortlist" } },
+            ],
+        }))
+        .unwrap();
+        let (result, warnings) = run_with_artifacts(
+            scenario,
+            &mut driver,
+            ArtifactPolicy::OnFailure,
+            run_dir.path(),
+            1,
+        )
+        .await;
+        assert_eq!(step(&result, "check").status, Some(StepStatus::Fail));
+        assert!(step(&result, "check").artifacts.is_empty());
+        assert_eq!(step(&result, "open").status, Some(StepStatus::Blocked));
+        assert!(entries(run_dir.path()).is_empty(), "no evidence directory");
+        assert!(!driver.calls.iter().any(|c| c == "capture"));
+        assert_eq!(
+            warnings,
+            vec![
+                "step 'check' failed before any widget frame existed; evidence is limited to \
+                 the report"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn visual_exec_same_slug_scenarios_get_distinct_dirs() {
+        let run_dir = tempfile::tempdir().unwrap();
+        let mut driver = ScriptedDriver::w6_w8();
+        for (ordinal, name) in [(1, "Save flow"), (2, "save-flow!")] {
+            let mut scenario = visual(json!([set_var_step("check", false)]));
+            scenario.name = name.to_string();
+            run_with_artifacts(
+                scenario,
+                &mut driver,
+                ArtifactPolicy::OnFailure,
+                run_dir.path(),
+                ordinal,
+            )
+            .await;
+        }
+        assert_eq!(
+            entries(run_dir.path()),
+            vec!["01-save-flow".to_string(), "02-save-flow".to_string()]
+        );
+        for dir in ["01-save-flow", "02-save-flow"] {
+            assert_eq!(entries(&run_dir.path().join(dir).join("02-check")).len(), 4);
+        }
+    }
+
+    /// A legacy scenario (no UI op) built only from server-free steps
+    fn legacy(stop_on_failure: bool, steps: Value) -> TestScenario {
+        let scenario: TestScenario = serde_json::from_value(json!({
+            "name": "legacy",
+            "stop_on_failure": stop_on_failure,
+            "steps": steps,
+            "cleanup": [wait_step("tidy")],
+        }))
+        .unwrap();
+        assert!(!scenario.requires_ui());
+        scenario
+    }
+
+    /// `execute_reported` and legacy `execute` run exactly the same steps
+    async fn reported_and_legacy(scenario: TestScenario) -> (ScenarioResult, Vec<String>) {
+        let mut tester = offline_tester();
+        let mut executor = ScenarioExecutor::new(&mut tester, false);
+        let reported = executor.execute_reported(scenario.clone()).await.unwrap();
+        let legacy_ran: Vec<String> = executor
+            .execute(scenario)
+            .await
+            .unwrap()
+            .step_results
+            .into_iter()
+            .map(|s| s.step_name)
+            .collect();
+        let reported_ran: Vec<String> = reported
+            .step_results
+            .iter()
+            .filter(|s| s.status.is_some_and(StepStatus::is_executed))
+            .map(|s| s.step_name.clone())
+            .collect();
+        assert_eq!(reported_ran, legacy_ran, "both paths run the same steps");
+        (reported, legacy_ran)
+    }
+
+    #[tokio::test]
+    async fn visual_exec_legacy_stop_on_failure_false_runs_on() {
+        let scenario = legacy(
+            false,
+            json!([
+                set_var_step("a", false),
+                wait_step("b"),
+                set_var_step("c", true)
+            ]),
+        );
+        let (reported, ran) = reported_and_legacy(scenario).await;
+        assert_eq!(ran, vec!["a", "b", "c", "tidy"]);
+        assert_eq!(
+            statuses(&reported),
+            vec![
+                ("a".to_string(), Some(StepStatus::Fail)),
+                ("b".to_string(), Some(StepStatus::Pass)),
+                ("c".to_string(), Some(StepStatus::Pass)),
+                ("tidy".to_string(), Some(StepStatus::Pass)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn visual_exec_legacy_continue_on_failure_runs_on() {
+        let mut first = set_var_step("a", false);
+        first["continue_on_failure"] = json!(true);
+        let scenario = legacy(
+            true,
+            json!([first, set_var_step("b", false), wait_step("c")]),
+        );
+        let (reported, ran) = reported_and_legacy(scenario).await;
+        assert_eq!(ran, vec!["a", "b", "tidy"]);
+        assert_eq!(
+            statuses(&reported),
+            vec![
+                ("a".to_string(), Some(StepStatus::Fail)),
+                ("b".to_string(), Some(StepStatus::Fail)),
+                ("c".to_string(), Some(StepStatus::Blocked)),
+                ("tidy".to_string(), Some(StepStatus::Pass)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn visual_exec_legacy_default_halts_and_blocks() {
+        let scenario = legacy(
+            true,
+            json!([
+                set_var_step("a", false),
+                wait_step("b"),
+                set_var_step("c", true)
+            ]),
+        );
+        let (reported, ran) = reported_and_legacy(scenario).await;
+        assert_eq!(ran, vec!["a", "tidy"]);
+        assert_eq!(
+            statuses(&reported),
+            vec![
+                ("a".to_string(), Some(StepStatus::Fail)),
+                ("b".to_string(), Some(StepStatus::Blocked)),
+                ("c".to_string(), Some(StepStatus::Blocked)),
+                ("tidy".to_string(), Some(StepStatus::Pass)),
+            ]
+        );
+        assert_eq!(reported.error.as_deref(), Some("Step 'a' failed"));
+    }
+
+    #[tokio::test]
+    async fn visual_exec_blocked_step_skips_interpolation() {
+        let scenario = visual(json!([
+            set_var_step("fails", false),
+            { "name": "later", "operation": { "type": "tool_call", "tool": "t", "arguments": { "x": "${never_stored.x}" } } },
+        ]));
+        let mut driver = ScriptedDriver::w6_w8();
+        let result = run_reported(scenario, &mut driver).await;
+        let later = step(&result, "later");
+        assert_eq!(later.status, Some(StepStatus::Blocked));
+        assert!(later.error.is_none(), "{:?}", later.error);
+        assert!(later.response.is_none());
+    }
+
+    #[tokio::test]
+    async fn visual_exec_capture_error_keeps_status() {
+        let run_dir = tempfile::tempdir().unwrap();
+        let mut driver = w6_w8_failing_states();
+        driver.capture_fails = true;
+        let (result, _) = run_with_artifacts(
+            w6_w8(),
+            &mut driver,
+            ArtifactPolicy::OnFailure,
+            run_dir.path(),
+            1,
+        )
+        .await;
+        let failed = step(&result, "W6.2 toggle states");
+        assert_eq!(failed.status, Some(StepStatus::Fail));
+        assert!(failed.artifacts.is_empty());
+        assert!(failed
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("evidence capture failed"));
     }
 }
