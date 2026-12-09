@@ -14,7 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -588,6 +588,118 @@ pub fn evidence_dir(
         .join(format!("{step_index:02}-{}", path_slug(step_name)))
 }
 
+/// How long the bridge must be quiet, measured from the action, before a
+/// step settles (D-04).
+pub const SETTLE_QUIET_MS: u64 = 150;
+
+/// The settle verdict for one bridge-log read (D-04).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettleState {
+    /// Every widget request is answered and the bridge has been quiet
+    Settled,
+    /// The protocol methods of the widget requests still unanswered, in `seq`
+    /// order
+    Pending(Vec<String>),
+    /// Nothing is pending, but the quiet window has not passed yet
+    NotQuiet,
+    /// The host evicted entries, so a request could be hidden; never settles
+    Truncated {
+        /// How many entries were evicted
+        dropped: u64,
+    },
+}
+
+/// The pairing key of a JSON-RPC id: its canonical JSON text, so `"1"` and
+/// `1` stay distinct. `None` for a missing or null id.
+fn id_key(entry: &LogEntry) -> Option<String> {
+    entry
+        .id
+        .as_ref()
+        .filter(|id| !id.is_null())
+        .map(Value::to_string)
+}
+
+/// The methods of the incoming requests that no later outgoing response
+/// answers. Each response pops the OLDEST queued request with the same id
+/// (FIFO per id), so an earlier response never answers a later request that
+/// reuses the id. `entries` must be in `seq` order.
+fn unanswered_requests(entries: &[&LogEntry]) -> Vec<String> {
+    let mut queues: BTreeMap<String, VecDeque<(u64, &str)>> = BTreeMap::new();
+    for entry in entries {
+        let Some(key) = id_key(entry) else {
+            continue;
+        };
+        match (entry.incoming, entry.kind, entry.method.as_deref()) {
+            (true, EntryKind::Request, Some(method)) => {
+                queues
+                    .entry(key)
+                    .or_default()
+                    .push_back((entry.seq, method));
+            },
+            (false, EntryKind::Response, _) => {
+                if let Some(queue) = queues.get_mut(&key) {
+                    queue.pop_front();
+                }
+            },
+            _ => {},
+        }
+    }
+    let mut left: Vec<(u64, &str)> = queues.into_values().flatten().collect();
+    left.sort_by_key(|(seq, _)| *seq);
+    left.into_iter()
+        .map(|(_, method)| method.to_string())
+        .collect()
+}
+
+/// The pure settle decision (D-04), which the Chrome driver polls.
+///
+/// 1. A slice with `dropped > 0` is [`SettleState::Truncated`]: an overflowed
+///    log can hide a request.
+/// 2. Only entries of `epoch` (the current widget document) count, walked in
+///    `seq` order. Every incoming request with an id and a method must be
+///    paired FIFO with a later outgoing response carrying a JSON-equal id;
+///    otherwise the result is [`SettleState::Pending`] with the protocol
+///    methods (never the display `label`).
+/// 3. With nothing pending, `last` is the latest entry time floored at
+///    `since` (the action's time), and the result is
+///    [`SettleState::Settled`] only when `now - last > quiet_ms`, else
+///    [`SettleState::NotQuiet`].
+pub fn settle_decision(
+    slice: &BridgeLogSlice,
+    epoch: u64,
+    since: u64,
+    now: u64,
+    quiet_ms: u64,
+) -> SettleState {
+    if slice.dropped > 0 {
+        return SettleState::Truncated {
+            dropped: slice.dropped,
+        };
+    }
+    let mut current: Vec<&LogEntry> = slice.entries.iter().filter(|e| e.epoch == epoch).collect();
+    current.sort_by_key(|e| e.seq);
+    let pending = unanswered_requests(&current);
+    if !pending.is_empty() {
+        return SettleState::Pending(pending);
+    }
+    let last = current.iter().map(|e| e.t).max().unwrap_or(0).max(since);
+    if now.saturating_sub(last) > quiet_ms {
+        SettleState::Settled
+    } else {
+        SettleState::NotQuiet
+    }
+}
+
+/// The selectors whose CSS does not use `data-testid` (D-19): fragile
+/// selectors the runner warns about.
+pub fn non_testid_selectors(selectors: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    selectors
+        .iter()
+        .filter(|(_, css)| !css.contains("data-testid"))
+        .map(|(name, css)| (name.clone(), css.clone()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -792,6 +904,109 @@ mod tests {
         assert_eq!(
             evidence_dir(Path::new("/r"), 2, "Save flow", 4, "W6.2 toggle states"),
             Path::new("/r/02-save-flow/04-w6-2-toggle-states")
+        );
+    }
+
+    fn request(seq: u64, t: u64, id: Value, method: &str) -> LogEntry {
+        LogEntry {
+            seq,
+            t,
+            epoch: 1,
+            incoming: true,
+            kind: EntryKind::Request,
+            id: Some(id),
+            method: Some(method.to_string()),
+            label: None,
+            raw: Value::Null,
+        }
+    }
+
+    fn response(seq: u64, t: u64, id: Value) -> LogEntry {
+        LogEntry {
+            seq,
+            t,
+            epoch: 1,
+            incoming: false,
+            kind: EntryKind::Response,
+            id: Some(id),
+            method: None,
+            label: None,
+            raw: Value::Null,
+        }
+    }
+
+    fn slice_of(entries: Vec<LogEntry>) -> BridgeLogSlice {
+        BridgeLogSlice {
+            entries,
+            dropped: 0,
+            next_seq: 0,
+        }
+    }
+
+    #[test]
+    fn visual_core_settle_answered_and_quiet() {
+        let s = slice_of(vec![
+            request(0, 100, json!(1), "tools/call"),
+            response(1, 120, json!(1)),
+        ]);
+        assert_eq!(settle_decision(&s, 1, 0, 271, 150), SettleState::Settled);
+        assert_eq!(settle_decision(&s, 1, 0, 270, 150), SettleState::NotQuiet);
+        // The window is measured from the action when it is later
+        assert_eq!(settle_decision(&s, 1, 500, 600, 150), SettleState::NotQuiet);
+        assert_eq!(settle_decision(&s, 1, 500, 651, 150), SettleState::Settled);
+    }
+
+    #[test]
+    fn visual_core_settle_pending_in_seq_order() {
+        let s = slice_of(vec![
+            request(5, 1, json!("b"), "ui/message"),
+            request(2, 1, json!("a"), "tools/call"),
+        ]);
+        assert_eq!(
+            settle_decision(&s, 1, 0, 10_000, 150),
+            SettleState::Pending(vec!["tools/call".into(), "ui/message".into()])
+        );
+    }
+
+    #[test]
+    fn visual_core_settle_ignores_notifications_and_null_ids() {
+        let mut note = request(0, 1, Value::Null, "ui/notifications/size-changed");
+        note.kind = EntryKind::Notification;
+        let null_id = request(1, 1, Value::Null, "tools/call");
+        let s = slice_of(vec![note, null_id]);
+        assert_eq!(settle_decision(&s, 1, 0, 10_000, 150), SettleState::Settled);
+    }
+
+    #[test]
+    fn visual_core_settle_outgoing_request_is_not_pending() {
+        let mut host_request = request(0, 1, json!(9), "ui/notifications/tool-result");
+        host_request.incoming = false;
+        let s = slice_of(vec![host_request]);
+        assert_eq!(settle_decision(&s, 1, 0, 10_000, 150), SettleState::Settled);
+    }
+
+    #[test]
+    fn visual_core_settle_truncated() {
+        let mut s = slice_of(vec![]);
+        s.dropped = 3;
+        assert_eq!(
+            settle_decision(&s, 1, 0, 10_000, 150),
+            SettleState::Truncated { dropped: 3 }
+        );
+    }
+
+    #[test]
+    fn visual_core_non_testid_selectors() {
+        let selectors: BTreeMap<String, String> = [
+            ("good", "[data-testid=\"card\"]"),
+            ("fragile", ".card > button"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        assert_eq!(
+            non_testid_selectors(&selectors),
+            vec![("fragile".to_string(), ".card > button".to_string())]
         );
     }
 }

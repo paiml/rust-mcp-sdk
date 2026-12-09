@@ -261,3 +261,330 @@ mod visual_assertions {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Phase 130-03 (D-04, D-13, D-16): the visual runner's pure decisions. These
+// names are the falsification tests of provable-contracts
+// mcp-tester/visual-scenario-v1.yaml.
+// ---------------------------------------------------------------------------
+
+mod visual_decisions {
+    use mcp_tester::assertions::SubstitutionMode;
+    use mcp_tester::visual_core::{
+        classify_match_count, disposition, exit_code, halts_after, path_slug, resolve_selector,
+        settle_decision, BridgeLogSlice, Disposition, EntryKind, LogEntry, RunTotals,
+        SelectorErrorKind, SettleState, StepStatus, MAX_SLUG_LEN, SETTLE_QUIET_MS,
+    };
+    use proptest::prelude::*;
+    use serde_json::{json, Value};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    const EPOCH: u64 = 7;
+
+    fn request(seq: u64, t: u64, epoch: u64, id: Value, method: &str) -> LogEntry {
+        LogEntry {
+            seq,
+            t,
+            epoch,
+            incoming: true,
+            kind: EntryKind::Request,
+            id: Some(id),
+            method: Some(method.to_string()),
+            // A label that names a different method: decisions must not read it
+            label: Some("ui/initialize".to_string()),
+            raw: Value::Null,
+        }
+    }
+
+    fn response(seq: u64, t: u64, epoch: u64, id: Value) -> LogEntry {
+        LogEntry {
+            seq,
+            t,
+            epoch,
+            incoming: false,
+            kind: EntryKind::Response,
+            id: Some(id),
+            method: None,
+            label: None,
+            raw: Value::Null,
+        }
+    }
+
+    fn slice(entries: Vec<LogEntry>) -> BridgeLogSlice {
+        let next_seq = entries.iter().map(|e| e.seq + 1).max().unwrap_or(0);
+        BridgeLogSlice {
+            entries,
+            dropped: 0,
+            next_seq,
+        }
+    }
+
+    /// Long after every entry: only pairing can stop it settling
+    const LATE: u64 = 10_000_000;
+
+    fn pending_count(state: &SettleState) -> usize {
+        match state {
+            SettleState::Pending(methods) => methods.len(),
+            _ => 0,
+        }
+    }
+
+    fn any_status() -> impl Strategy<Value = StepStatus> {
+        prop_oneof![
+            Just(StepStatus::Pass),
+            Just(StepStatus::Fail),
+            Just(StepStatus::SelectorError),
+            Just(StepStatus::RealHostOnly),
+            Just(StepStatus::Blocked),
+        ]
+    }
+
+    fn any_totals() -> impl Strategy<Value = RunTotals> {
+        (0usize..20, 0usize..20, 0usize..20, 0usize..20, 0usize..20).prop_map(
+            |(pass, fail, selector_error, blocked, real_host_only)| RunTotals {
+                pass,
+                fail,
+                selector_error,
+                blocked,
+                real_host_only,
+                executed: pass + fail + selector_error,
+            },
+        )
+    }
+
+    proptest! {
+        /// Any unanswered request of the current epoch keeps the bridge Pending.
+        #[test]
+        fn settle_pending_never_settles(
+            n in 1usize..8,
+            mask in any::<u8>(),
+            since in 0u64..1_000,
+        ) {
+            let mut entries = Vec::new();
+            for i in 0..n {
+                entries.push(request(i as u64, 10 + i as u64, EPOCH, json!(i), "tools/call"));
+            }
+            let mut answered = 0;
+            for i in 0..n - 1 {
+                if mask & (1 << i) != 0 {
+                    entries.push(response((n + i) as u64, 50, EPOCH, json!(i)));
+                    answered += 1;
+                }
+            }
+            let state = settle_decision(&slice(entries), EPOCH, since, LATE, SETTLE_QUIET_MS);
+            prop_assert!(state != SettleState::Settled);
+            prop_assert_eq!(pending_count(&state), n - answered);
+            if let SettleState::Pending(methods) = state {
+                prop_assert!(methods.iter().all(|m| m == "tools/call"), "method, never label");
+            }
+        }
+
+        /// A response with id "1" does not answer a request with id 1.
+        #[test]
+        fn settle_string_id_does_not_answer_number_id(n in any::<u32>()) {
+            let entries = vec![
+                request(0, 1, EPOCH, json!(n), "ui/message"),
+                response(1, 2, EPOCH, json!(n.to_string())),
+            ];
+            let state = settle_decision(&slice(entries), EPOCH, 0, LATE, SETTLE_QUIET_MS);
+            prop_assert_eq!(state, SettleState::Pending(vec!["ui/message".to_string()]));
+        }
+
+        /// Entries of other epochs are ignored, pending or not.
+        #[test]
+        fn settle_other_epoch_ignored(other in 0u64..1_000, since in 0u64..1_000) {
+            prop_assume!(other != EPOCH);
+            let entries = vec![request(0, LATE, other, json!(1), "tools/call")];
+            let state = settle_decision(
+                &slice(entries),
+                EPOCH,
+                since,
+                since + SETTLE_QUIET_MS + 1,
+                SETTLE_QUIET_MS,
+            );
+            prop_assert_eq!(state, SettleState::Settled);
+        }
+
+        /// With nothing pending, Settled exactly when now - max(last t, since) > quiet.
+        #[test]
+        fn settle_quiet_window_measured_from_since(
+            since in 0u64..1_000_000,
+            last_t in 0u64..1_000_000,
+            gap in 0u64..1_000,
+            quiet in 0u64..500,
+        ) {
+            let entries = vec![
+                request(0, last_t.saturating_sub(1), EPOCH, json!(1), "tools/call"),
+                response(1, last_t, EPOCH, json!(1)),
+            ];
+            let now = since.max(last_t) + gap;
+            let state = settle_decision(&slice(entries), EPOCH, since, now, quiet);
+            if gap > quiet {
+                prop_assert_eq!(state, SettleState::Settled);
+            } else {
+                prop_assert_eq!(state, SettleState::NotQuiet);
+            }
+        }
+
+        /// A response that precedes every request with its id answers nothing,
+        /// and an earlier response never answers a later reuse of the id.
+        #[test]
+        fn settle_earlier_response_never_answers_later_request(id in any::<i64>()) {
+            let before = vec![
+                response(0, 1, EPOCH, json!(id)),
+                request(1, 2, EPOCH, json!(id), "tools/call"),
+            ];
+            let state = settle_decision(&slice(before), EPOCH, 0, LATE, SETTLE_QUIET_MS);
+            prop_assert_eq!(pending_count(&state), 1);
+
+            let reuse = vec![
+                request(0, 1, EPOCH, json!(id), "tools/call"),
+                response(1, 2, EPOCH, json!(id)),
+                request(2, 3, EPOCH, json!(id), "ui/message"),
+            ];
+            let state = settle_decision(&slice(reuse), EPOCH, 0, LATE, SETTLE_QUIET_MS);
+            prop_assert_eq!(state, SettleState::Pending(vec!["ui/message".to_string()]));
+        }
+
+        /// k requests sharing an id and m <= k later responses leave k - m pending.
+        #[test]
+        fn settle_fifo_pairs_duplicate_ids(k in 1usize..10, seed in any::<usize>()) {
+            let m = seed % (k + 1);
+            let mut entries: Vec<LogEntry> = (0..k)
+                .map(|i| request(i as u64, 1, EPOCH, json!(7), "tools/call"))
+                .collect();
+            entries.extend((0..m).map(|i| response((k + i) as u64, 2, EPOCH, json!(7))));
+            let state = settle_decision(&slice(entries), EPOCH, 0, LATE, SETTLE_QUIET_MS);
+            if m == k {
+                prop_assert_eq!(state, SettleState::Settled);
+            } else {
+                prop_assert_eq!(pending_count(&state), k - m);
+            }
+        }
+
+        /// A slice that dropped entries is Truncated, whatever it holds.
+        #[test]
+        fn settle_truncated_never_settles(dropped in 1u64..10_000, answered in any::<bool>()) {
+            let mut entries = vec![request(0, 1, EPOCH, json!(1), "tools/call")];
+            if answered {
+                entries.push(response(1, 2, EPOCH, json!(1)));
+            }
+            let mut s = slice(entries);
+            s.dropped = dropped;
+            let state = settle_decision(&s, EPOCH, 0, LATE, SETTLE_QUIET_MS);
+            prop_assert_eq!(state, SettleState::Truncated { dropped });
+        }
+
+        /// A selector error or a parse error is exit 2 whatever else is set.
+        #[test]
+        fn exit_code_selector_error_dominates(mut totals in any_totals(), parse in any::<bool>()) {
+            let expected = if parse || totals.selector_error > 0 {
+                2
+            } else if totals.fail > 0 || totals.blocked > 0 {
+                1
+            } else {
+                0
+            };
+            prop_assert_eq!(exit_code(&totals, parse), expected);
+            totals.selector_error += 1;
+            prop_assert_eq!(exit_code(&totals, parse), 2);
+            prop_assert_eq!(exit_code(&totals, true), 2);
+        }
+
+        /// real_host_only never changes the exit code.
+        #[test]
+        fn exit_code_real_host_only_never_changes_exit(
+            totals in any_totals(),
+            other in 0usize..1_000,
+            parse in any::<bool>(),
+        ) {
+            let mut changed = totals;
+            changed.real_host_only = other;
+            prop_assert_eq!(exit_code(&totals, parse), exit_code(&changed, parse));
+        }
+
+        /// Every `{key}` with a value is replaced; an unfilled one is an error.
+        #[test]
+        fn selector_fill_replaces_every_key(
+            keys in proptest::collection::btree_set("[a-z]{1,6}", 1..5),
+            values in proptest::collection::vec(any::<u32>(), 5),
+        ) {
+            let template = keys
+                .iter()
+                .map(|k| format!("[data-{k}=\"{{{k}}}\"]"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let selectors: BTreeMap<String, String> =
+                [("s".to_string(), template)].into_iter().collect();
+            let with_: BTreeMap<String, Value> = keys
+                .iter()
+                .zip(values.iter())
+                .map(|(k, v)| (k.clone(), json!(v)))
+                .collect();
+            let css = resolve_selector(&selectors, "s", &with_).unwrap();
+            prop_assert!(!css.contains('{'), "{}", css);
+            for (k, v) in keys.iter().zip(values.iter()) {
+                let filled = format!("[data-{k}=\"{v}\"]");
+                prop_assert!(css.contains(&filled), "{}", css);
+            }
+            let missing: BTreeSet<&String> = keys.iter().take(1).collect();
+            let partial: BTreeMap<String, Value> = with_
+                .iter()
+                .filter(|(k, _)| !missing.contains(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let err = resolve_selector(&selectors, "s", &partial).unwrap_err();
+            prop_assert_eq!(err.kind, SelectorErrorKind::Unresolved);
+        }
+
+        /// classify_match_count is Ok exactly when the count is 1.
+        #[test]
+        fn selector_exactly_one(count in 0usize..10_000) {
+            let verdict = classify_match_count("t", "#t", count);
+            prop_assert_eq!(verdict.is_ok(), count == 1);
+            if let Err(e) = verdict {
+                let expected = format!("matched {count} elements, expected exactly 1");
+                prop_assert!(e.to_string().contains(&expected));
+            }
+        }
+
+        /// Once halted, a preview-runnable step is never Run.
+        #[test]
+        fn cascade_halted_never_runs(runs_on_preview in any::<bool>()) {
+            prop_assert_ne!(disposition(true, runs_on_preview), Disposition::Run);
+            prop_assert_eq!(
+                disposition(false, runs_on_preview) == Disposition::Run,
+                runs_on_preview
+            );
+        }
+
+        /// A slug is never empty, at most 60 characters, only a-z, 0-9 and
+        /// hyphen, and never contains "..".
+        #[test]
+        fn slug_is_path_safe(input in prop_oneof!["\\PC{0,200}", "[./\\\\ a-zA-Z0-9-]{0,200}"]) {
+            let slug = path_slug(&input);
+            prop_assert!(!slug.is_empty());
+            prop_assert!(slug.len() <= MAX_SLUG_LEN);
+            prop_assert!(slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "{}", slug);
+            prop_assert!(!slug.contains(".."));
+            prop_assert!(!slug.starts_with('-') && !slug.ends_with('-'), "{}", slug);
+        }
+
+        /// Legacy halts exactly on `stop_on_failure && !continue_on_failure` for
+        /// Fail; Visual halts on every Fail and SelectorError; nothing else halts.
+        #[test]
+        fn cascade_legacy_matches_execute_break_rule(
+            stop in any::<bool>(),
+            cont in any::<bool>(),
+            status in any_status(),
+        ) {
+            let legacy = halts_after(SubstitutionMode::Legacy, stop, cont, status);
+            prop_assert_eq!(legacy, status == StepStatus::Fail && stop && !cont);
+            let visual = halts_after(SubstitutionMode::Visual, stop, cont, status);
+            prop_assert_eq!(
+                visual,
+                matches!(status, StepStatus::Fail | StepStatus::SelectorError)
+            );
+        }
+    }
+}
