@@ -14,7 +14,7 @@
  */
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
-  id: number;
+  id: number | string;
   method: string;
   params?: Record<string, unknown>;
 }
@@ -24,7 +24,7 @@ export interface JsonRpcRequest {
  */
 export interface JsonRpcResponse {
   jsonrpc: '2.0';
-  id: number;
+  id: number | string;
   result?: unknown;
   error?: {
     code: number;
@@ -56,6 +56,11 @@ export interface TransportOptions {
   targetOrigin: string;
   /** Request timeout in milliseconds. Defaults to 30000 (30 seconds). */
   timeout?: number;
+  /**
+   * Called with every message this transport posts (requests, responses and
+   * notifications), just before it is posted. A throwing hook does not stop the post.
+   */
+  onSend?: (message: JsonRpcRequest | JsonRpcResponse | JsonRpcNotification) => void;
 }
 
 // =============================================================================
@@ -69,6 +74,15 @@ interface PendingRequest {
 }
 
 type NotificationHandler = (method: string, params?: Record<string, unknown>) => void;
+
+type OutgoingMessage = JsonRpcRequest | JsonRpcResponse | JsonRpcNotification;
+
+/**
+ * JSON-RPC 2.0 allows a request id to be a number or a string.
+ */
+function isJsonRpcId(id: unknown): id is number | string {
+  return typeof id === 'number' || typeof id === 'string';
+}
 
 // =============================================================================
 // PostMessageTransport
@@ -86,6 +100,7 @@ export class PostMessageTransport {
   private _targetWindow: Window;
   private _targetOrigin: string;
   private _timeout: number;
+  private _onSend: ((message: OutgoingMessage) => void) | undefined;
   private _messageHandler: ((event: MessageEvent) => void) | null = null;
   private _notificationHandler: NotificationHandler | null = null;
   private _requestHandler: ((method: string, params?: Record<string, unknown>) => Promise<unknown>) | null = null;
@@ -94,6 +109,7 @@ export class PostMessageTransport {
     this._targetWindow = options.targetWindow;
     this._targetOrigin = options.targetOrigin;
     this._timeout = options.timeout ?? 30000;
+    this._onSend = options.onSend;
 
     this._messageHandler = this._handleMessage.bind(this);
     window.addEventListener('message', this._messageHandler);
@@ -122,7 +138,7 @@ export class PostMessageTransport {
       }, this._timeout);
 
       this._pending.set(id, { resolve, reject, timer });
-      this._targetWindow.postMessage(request, this._targetOrigin);
+      this._post(request);
     });
   }
 
@@ -133,7 +149,7 @@ export class PostMessageTransport {
    * @param result - The result value (mutually exclusive with error)
    * @param error - The error value (mutually exclusive with result)
    */
-  respond(id: number, result?: unknown, error?: { code: number; message: string; data?: unknown }): void {
+  respond(id: number | string, result?: unknown, error?: { code: number; message: string; data?: unknown }): void {
     const response: JsonRpcResponse = {
       jsonrpc: '2.0',
       id,
@@ -145,7 +161,7 @@ export class PostMessageTransport {
       response.result = result;
     }
 
-    this._targetWindow.postMessage(response, this._targetOrigin);
+    this._post(response);
   }
 
   /**
@@ -160,7 +176,7 @@ export class PostMessageTransport {
       method,
       params,
     };
-    this._targetWindow.postMessage(notification, this._targetOrigin);
+    this._post(notification);
   }
 
   /**
@@ -205,6 +221,17 @@ export class PostMessageTransport {
   // Private
   // ===========================================================================
 
+  private _post(message: OutgoingMessage): void {
+    if (this._onSend) {
+      try {
+        this._onSend(message);
+      } catch (err) {
+        console.error('[PostMessageTransport] onSend hook threw:', err);
+      }
+    }
+    this._targetWindow.postMessage(message, this._targetOrigin);
+  }
+
   private _handleMessage(event: MessageEvent): void {
     // Origin validation: reject messages from unexpected origins.
     // Special case: srcdoc iframes have origin "null" (the string).
@@ -219,13 +246,13 @@ export class PostMessageTransport {
     }
 
     // Response to one of our pending requests (has id, has result or error, no method)
-    if (typeof data.id === 'number' && !data.method) {
+    if (isJsonRpcId(data.id) && !data.method) {
       this._handleResponse(data as JsonRpcResponse);
       return;
     }
 
     // Incoming request (has id and method) -- route to request handler
-    if (typeof data.id === 'number' && typeof data.method === 'string') {
+    if (isJsonRpcId(data.id) && typeof data.method === 'string') {
       this._handleIncomingRequest(data as JsonRpcRequest);
       return;
     }
@@ -239,13 +266,19 @@ export class PostMessageTransport {
   }
 
   private _handleResponse(response: JsonRpcResponse): void {
-    const pending = this._pending.get(response.id);
+    // Requests this transport sends carry its own numeric ids, so any other id
+    // cannot belong to a pending request.
+    const id = response.id;
+    if (typeof id !== 'number') {
+      return;
+    }
+    const pending = this._pending.get(id);
     if (!pending) {
       return;
     }
 
     clearTimeout(pending.timer);
-    this._pending.delete(response.id);
+    this._pending.delete(id);
 
     if (response.error) {
       pending.reject(new Error(response.error.message));

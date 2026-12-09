@@ -45,6 +45,7 @@ export class AppBridge {
   private _hostContext: HostContext;
   private _initialized = false;
   private _onModelContext: ((params: Record<string, unknown>) => void) | undefined;
+  private _onSend: AppBridgeOptions['onSend'];
 
   constructor(options: AppBridgeOptions) {
     this._iframe = options.iframe;
@@ -52,6 +53,7 @@ export class AppBridge {
     this._origin = options.origin ?? window.location.origin;
     this._hostContext = options.hostContext ?? {};
     this._onModelContext = options.onModelContext;
+    this._onSend = options.onSend;
   }
 
   /**
@@ -74,6 +76,7 @@ export class AppBridge {
     this._transport = new PostMessageTransport({
       targetWindow: contentWindow,
       targetOrigin: this._origin,
+      onSend: this._onSend,
     });
 
     // Handle incoming requests from the widget

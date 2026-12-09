@@ -55,3 +55,32 @@ fn assets_bridge_calls_on_model_context() {
         "AppBridge does not call the onModelContext host hook"
     );
 }
+
+#[test]
+fn assets_ids_accept_string_or_number() {
+    assert_is_widget_runtime();
+    assert!(
+        count("_handleMessage") >= 1,
+        "positive control: PostMessageTransport._handleMessage is missing"
+    );
+    let uses = count("isJsonRpcId(");
+    assert!(
+        uses >= 3,
+        "expected the isJsonRpcId definition and both _handleMessage id checks, found {uses}"
+    );
+    assert_eq!(
+        count(r#"typeof data.id === "number""#),
+        0,
+        "a number-only id check remains, so string-id requests go unanswered"
+    );
+}
+
+#[test]
+fn assets_transport_has_on_send() {
+    assert_is_widget_runtime();
+    let hooks = count("onSend");
+    assert!(
+        hooks >= 3,
+        "expected the onSend option to be stored, called and passed by AppBridge, found {hooks}"
+    );
+}

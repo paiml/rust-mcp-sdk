@@ -9,6 +9,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app';
+import { PostMessageTransport } from '../src/transport';
 
 // =============================================================================
 // Fake-window harness
@@ -131,5 +132,92 @@ describe('App.updateModelContext', () => {
     await app.connect();
     await expect(app.updateModelContext({ selection: [] })).rejects.toThrow(/context rejected/);
     app.destroy();
+  });
+});
+
+// =============================================================================
+// JSON-RPC ids: string or number (gap 6), and the onSend hook (gap 4)
+// =============================================================================
+
+describe('PostMessageTransport ids and onSend', () => {
+  it('string id request is answered with the same string id', async () => {
+    const host = makeFakeWindow();
+    const widget = makeFakeWindow();
+    (globalThis as Record<string, unknown>).window = host;
+
+    const onSend = vi.fn();
+    const transport = new PostMessageTransport({ targetWindow: widget as unknown as Window, targetOrigin: '*', onSend });
+    transport.onRequest(async (method) => ({ content: [{ type: 'text', text: `handled ${method}` }] }));
+
+    deliver(host, { jsonrpc: '2.0', id: 'm-1', method: 'tools/call', params: {} }, widget);
+    await flush();
+
+    expect(widget.posted).toHaveLength(1);
+    expect(widget.posted[0].id).toBe('m-1');
+    expect(widget.posted[0].result).toEqual({ content: [{ type: 'text', text: 'handled tools/call' }] });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0][0]).toBe(widget.posted[0]);
+    transport.destroy();
+  });
+
+  it('numeric id request is still answered with the same numeric id', async () => {
+    const host = makeFakeWindow();
+    const widget = makeFakeWindow();
+    (globalThis as Record<string, unknown>).window = host;
+
+    const transport = new PostMessageTransport({ targetWindow: widget as unknown as Window, targetOrigin: '*' });
+    transport.onRequest(async () => ({}));
+
+    deliver(host, { jsonrpc: '2.0', id: 7, method: 'ui/message', params: {} }, widget);
+    await flush();
+
+    expect(widget.posted).toHaveLength(1);
+    expect(widget.posted[0].id).toBe(7);
+    transport.destroy();
+  });
+
+  it('unknown string id response is ignored', async () => {
+    const host = makeFakeWindow();
+    const widget = makeFakeWindow();
+    (globalThis as Record<string, unknown>).window = host;
+
+    const transport = new PostMessageTransport({ targetWindow: widget as unknown as Window, targetOrigin: '*' });
+    let settled = false;
+    const pending = transport.send('tools/call', { name: 'noop' }).then(
+      () => { settled = true; },
+      () => { settled = true; },
+    );
+
+    expect(() => deliver(host, { jsonrpc: '2.0', id: 'zz', result: { content: [] } }, widget)).not.toThrow();
+    await flush();
+    expect(settled).toBe(false);
+
+    transport.destroy();
+    await pending;
+  });
+
+  it('onSend sees every send, respond and notify, and a throwing hook does not stop the post', async () => {
+    const host = makeFakeWindow();
+    const widget = makeFakeWindow();
+    (globalThis as Record<string, unknown>).window = host;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const seen: Array<Record<string, unknown>> = [];
+    const onSend = vi.fn((message: Record<string, unknown>) => {
+      seen.push(message);
+      throw new Error('hook failure');
+    });
+    const transport = new PostMessageTransport({ targetWindow: widget as unknown as Window, targetOrigin: '*', onSend });
+
+    const request = transport.send('ui/initialize', {}).catch(() => undefined);
+    transport.respond('r-1', { ok: true });
+    transport.notify('ui/toolResult', { content: [] });
+
+    expect(onSend).toHaveBeenCalledTimes(3);
+    expect(widget.posted).toHaveLength(3);
+    expect(seen).toEqual(widget.posted);
+
+    transport.destroy();
+    await request;
   });
 });

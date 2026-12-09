@@ -774,6 +774,9 @@ var WidgetRuntime = class {
 };
 
 // src/transport.ts
+function isJsonRpcId(id) {
+  return typeof id === "number" || typeof id === "string";
+}
 var PostMessageTransport = class {
   constructor(options) {
     this._nextId = 1;
@@ -784,6 +787,7 @@ var PostMessageTransport = class {
     this._targetWindow = options.targetWindow;
     this._targetOrigin = options.targetOrigin;
     this._timeout = options.timeout ?? 3e4;
+    this._onSend = options.onSend;
     this._messageHandler = this._handleMessage.bind(this);
     window.addEventListener("message", this._messageHandler);
   }
@@ -808,7 +812,7 @@ var PostMessageTransport = class {
         reject(new Error(`JSON-RPC request '${method}' timed out after ${this._timeout}ms`));
       }, this._timeout);
       this._pending.set(id, { resolve, reject, timer });
-      this._targetWindow.postMessage(request, this._targetOrigin);
+      this._post(request);
     });
   }
   /**
@@ -828,7 +832,7 @@ var PostMessageTransport = class {
     } else {
       response.result = result;
     }
-    this._targetWindow.postMessage(response, this._targetOrigin);
+    this._post(response);
   }
   /**
    * Send a JSON-RPC notification (fire-and-forget, no response expected).
@@ -842,7 +846,7 @@ var PostMessageTransport = class {
       method,
       params
     };
-    this._targetWindow.postMessage(notification, this._targetOrigin);
+    this._post(notification);
   }
   /**
    * Set a handler for incoming JSON-RPC notifications (messages without an id).
@@ -880,6 +884,16 @@ var PostMessageTransport = class {
   // ===========================================================================
   // Private
   // ===========================================================================
+  _post(message) {
+    if (this._onSend) {
+      try {
+        this._onSend(message);
+      } catch (err) {
+        console.error("[PostMessageTransport] onSend hook threw:", err);
+      }
+    }
+    this._targetWindow.postMessage(message, this._targetOrigin);
+  }
   _handleMessage(event) {
     if (this._targetOrigin !== "*" && event.origin !== this._targetOrigin && event.origin !== "null") {
       return;
@@ -888,11 +902,11 @@ var PostMessageTransport = class {
     if (!data || data.jsonrpc !== "2.0") {
       return;
     }
-    if (typeof data.id === "number" && !data.method) {
+    if (isJsonRpcId(data.id) && !data.method) {
       this._handleResponse(data);
       return;
     }
-    if (typeof data.id === "number" && typeof data.method === "string") {
+    if (isJsonRpcId(data.id) && typeof data.method === "string") {
       this._handleIncomingRequest(data);
       return;
     }
@@ -903,12 +917,16 @@ var PostMessageTransport = class {
     }
   }
   _handleResponse(response) {
-    const pending = this._pending.get(response.id);
+    const id = response.id;
+    if (typeof id !== "number") {
+      return;
+    }
+    const pending = this._pending.get(id);
     if (!pending) {
       return;
     }
     clearTimeout(pending.timer);
-    this._pending.delete(response.id);
+    this._pending.delete(id);
     if (response.error) {
       pending.reject(new Error(response.error.message));
     } else {
@@ -1201,6 +1219,7 @@ var AppBridge = class {
     this._origin = options.origin ?? window.location.origin;
     this._hostContext = options.hostContext ?? {};
     this._onModelContext = options.onModelContext;
+    this._onSend = options.onSend;
   }
   /**
    * Start listening for messages from the widget iframe.
@@ -1219,7 +1238,8 @@ var AppBridge = class {
     }
     this._transport = new PostMessageTransport({
       targetWindow: contentWindow,
-      targetOrigin: this._origin
+      targetOrigin: this._origin,
+      onSend: this._onSend
     });
     this._transport.onRequest(async (method, params) => {
       return this._handleRequest(method, params);

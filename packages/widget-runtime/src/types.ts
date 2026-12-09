@@ -4,6 +4,8 @@
  * Type definitions for the universal MCP widget bridge API.
  */
 
+import type { TransportOptions } from './transport';
+
 // =============================================================================
 // Host Platform Types
 // =============================================================================
@@ -612,4 +614,9 @@ export interface AppBridgeOptions {
    * widget, before the bridge answers it. A throwing hook does not stop the reply.
    */
   onModelContext?: (params: Record<string, unknown>) => void;
+  /**
+   * Called with every message the bridge sends to the widget (requests,
+   * responses and notifications), just before it is posted.
+   */
+  onSend?: TransportOptions['onSend'];
 }
