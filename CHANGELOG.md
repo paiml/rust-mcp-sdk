@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [2.24.1] - 2026-12-08
+
+A packaging release: no `pmcp` code change since 2.24.0. It publishes the
+crates 2.24.0 skipped or that changed since, and the binaries and registry
+entry 2.24.0 failed to produce.
+
+- `mcp-tester` 0.8.1, `mcp-preview` 0.3.2 and `cargo-pmcp` 0.30.0: ChatGPT
+  widget-contents checks in `cargo pmcp test apps --mode chatgpt` and
+  `cargo pmcp preview --mode chatgpt`, with CSP enforcement in the preview
+  (#456; see the crates' own changelogs).
+- `pmcp` 2.24.1 itself only versions the release; its one change is the
+  MCP Apps guide's new "ChatGPT checks" section.
+
+### Fixed — ship the rusqlite 0.41 move; release workflow repairs
+
+- `pmcp-server-toolkit` 0.4.2 and `pmcp-sql-server` 0.4.2. pmcp 2.24.0 moved
+  both crates to `rusqlite` 0.41 (`libsqlite3-sys` advisories) but left their
+  versions at 0.4.1, so the release skipped them and crates.io still serves
+  0.4.1 requiring `rusqlite ^0.40`. `pmcp-sql-server` now requires the toolkit
+  at `0.4.2`.
+- `server.json` gains `websiteUrl` (the pmcp book). The MCP Registry now refuses
+  an entry with no package, remote or website ("missing-install-option"), which
+  failed the 2.24.0 registry publish.
+- Release binaries for `aarch64-apple-darwin` build on `macos-15`. The
+  `macos-14` jobs of the 2.24.0 release never got a runner, so that release has
+  no Apple-silicon binaries.
+
+
 ## [2.24.0] - 2026-12-08
 
 ### Changed — ChatGPT widget domain and CSP reach `resources/read` contents
