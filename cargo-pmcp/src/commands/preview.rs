@@ -58,6 +58,7 @@ pub async fn execute(
         mode: preview_mode,
         auth_header,
         oauth_config,
+        widget_sandbox: true,
     };
 
     // Open browser if requested

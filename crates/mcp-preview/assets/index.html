@@ -1329,6 +1329,15 @@
     // Import AppBridge from the shared widget-runtime library
     import { AppBridge } from '/assets/widget-runtime.mjs';
 
+    // Sender authentication. The host posts to the sandboxed widget with
+    // target origin '*', so the sending window is the only proof of who a
+    // message came from: accept widget traffic only from the current widget
+    // frame's window.
+    function fromWidget(event) {
+      const frame = document.getElementById('widget-frame');
+      return !!frame && !!event && event.source != null && event.source === frame.contentWindow;
+    }
+
     // Bridge Diagnostics: captures postMessage traffic between host and widget
     class BridgeDiagnostics {
       constructor(runtime) {
@@ -1346,6 +1355,7 @@
       startCapture() {
         // Capture ALL incoming messages from widget iframe
         window.addEventListener('message', (event) => {
+          if (!fromWidget(event)) return;
           const msg = event.data;
           if (!msg || typeof msg !== 'object') return;
           // Filter out non-jsonrpc messages (e.g., globals updates) unless they
@@ -1648,8 +1658,12 @@
         this.oauthState = null;
         this.oauthConfig = null;
         this.popup = null;
-        this._boundCallback = (e) => this._handleCallback(e);
-        window.addEventListener('message', this._boundCallback);
+        // Only the login popup this manager opened may deliver the callback.
+        const fromPopup = (event) => this.popup !== null && event.source === this.popup;
+        window.addEventListener('message', this._boundCallback = (event) => {
+          if (!fromPopup(event)) return;
+          this._handleCallback(event);
+        });
       }
 
       /** Store OAuth config from /api/config response */
@@ -1913,6 +1927,7 @@
       }
 
       async init() {
+        this.setupWidgetMessages();
         this.setupThemeToggle();
         this.setupBridgeToggle();
         this.setupDevToolsTabs();
@@ -2464,6 +2479,33 @@
         }, 1500);
       }
 
+      // Post one JSON-RPC notification to the widget frame and log it.
+      postToWidget(method, params) {
+        const fr = document.getElementById('widget-frame');
+        if (!fr || !fr.contentWindow) return;
+        fr.contentWindow.postMessage({ jsonrpc: '2.0', method, params }, '*');
+        this.bridgeDiagnostics.logOutgoing(method, params);
+      }
+
+      // Messages the widget wrapper sends to the host: CSP violations and the
+      // ready signal. Accepted only from the current widget frame.
+      setupWidgetMessages() {
+        window.addEventListener('message', (event) => {
+          if (!fromWidget(event)) return;
+          const msg = event.data;
+          if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return;
+          if (msg.method === 'preview/csp-violation') {
+            const p = (msg.params && typeof msg.params === 'object') ? msg.params : {};
+            this.reportCspViolation({
+              directive: String(p.directive ?? ''),
+              blocked: String(p.blocked ?? ''),
+            });
+          } else if (msg.method === 'ui/notifications/initialized') {
+            this.logEvent('widgetReady', {});
+          }
+        });
+      }
+
       // Send a notification to the widget iframe using both short and long method forms
       sendWidgetNotification(shortMethod, longMethod, params) {
         const fr = document.getElementById('widget-frame');
@@ -2553,11 +2595,9 @@
 
         document.getElementById('locale').addEventListener('change', (e) => {
           this.locale = e.target.value;
-          // Mirror to the widget document, as hosts do (same-origin srcdoc).
-          try {
-            const doc = document.getElementById('widget-frame').contentDocument;
-            if (doc) doc.documentElement.lang = this.locale;
-          } catch (_) { /* frame not same-origin */ }
+          // Mirror to the widget document's lang, as hosts do. The frame is
+          // sandboxed, so the wrapper applies it on receipt.
+          this.postToWidget('preview/set-locale', { locale: this.locale });
           this.emitGlobalsUpdate();
           this.logEvent('localeChange', { locale: this.locale });
         });
@@ -2678,6 +2718,7 @@
           // do not handle post-init notifications.
           const readyPromise = new Promise((resolve) => {
             const handler = (event) => {
+              if (!fromWidget(event)) return;
               const msg = event.data;
               if (msg && msg.jsonrpc === '2.0' && msg.method === 'ui/notifications/initialized') {
                 window.removeEventListener('message', handler);
@@ -2701,13 +2742,11 @@
           this.sendWidgetNotification('ui/toolResult', 'ui/notifications/tool-result', toolResultParams);
 
           if (this.mode === 'chatgpt') {
-            try {
-              const fr = document.getElementById('widget-frame');
-              if (fr?.contentWindow?.openai) {
-                fr.contentWindow.openai.toolOutput = result.structuredContent;
-                fr.contentWindow.openai.toolInput = this.toolInput || null;
-              }
-            } catch(e) { /* srcdoc cross-origin guard */ }
+            // The ChatGPT stub inside the frame assigns these on receipt.
+            this.postToWidget('preview/openai-tool-output', {
+              toolOutput: result.structuredContent ?? null,
+              toolInput: this.toolInput || null,
+            });
           }
 
           this.logEvent('toolResponse', { tool: this.selectedTool.name, widget: widgetUri });
@@ -2843,6 +2882,16 @@
         });
         this.appBridge.initialize();
 
+        // Sandbox the widget as real hosts do (opaque origin, scripts only),
+        // unless the preview was started with --unsandboxed-widget. With no
+        // config loaded yet, stay sandboxed. The attribute applies to the
+        // navigation that the srcdoc assignment below starts.
+        if (this.config && this.config.widget_sandbox === false) {
+          frame.removeAttribute('sandbox');
+        } else {
+          frame.setAttribute('sandbox', 'allow-scripts');
+        }
+
         // Create wrapped HTML with shared library bridge loader
         const wrappedHtml = this.wrapWidgetHtml(html);
         frame.srcdoc = wrappedHtml;
@@ -2864,16 +2913,63 @@
 
         // In ChatGPT mode, inject window.openai stub BEFORE widget-runtime.mjs
         // so _detectHost() identifies host as "chatgpt"
+        // The stub reaches the host only by postMessage: callTool sends a
+        // JSON-RPC tools/call that the host AppBridge answers, and the host
+        // pushes toolOutput/toolInput with preview/openai-tool-output.
+        const themeLiteral = JSON.stringify(String(this.theme || 'light'));
         const openaiStub = this.mode === 'chatgpt' ? `
   <script>
-    window.openai = {
-      toolOutput: null,
-      toolInput: null,
-      theme: '${this.theme || 'light'}',
-      callTool: async (name, args) => {
-        return window.parent.previewRuntime.handleWidgetToolCall(name, args);
+    (function () {
+      function fromParent(event) { return event.source === window.parent; }
+      function firstText(content) {
+        if (!Array.isArray(content)) return undefined;
+        const block = content.find((c) => c && c.type === 'text' && typeof c.text === 'string');
+        return block ? block.text : undefined;
       }
-    };
+      let seq = 0;
+      const waiting = new Map();
+      window.addEventListener('message', (event) => {
+        if (!fromParent(event)) return;
+        const msg = event.data;
+        if (!msg || msg.jsonrpc !== '2.0') return;
+        if (msg.method === 'preview/openai-tool-output') {
+          const p = msg.params || {};
+          window.openai.toolOutput = p.toolOutput ?? null;
+          window.openai.toolInput = p.toolInput ?? null;
+          return;
+        }
+        if (msg.method !== undefined) return;
+        const key = JSON.stringify(msg.id);
+        const settle = waiting.get(key);
+        if (!settle) return;
+        waiting.delete(key);
+        settle(msg);
+      });
+      window.openai = {
+        toolOutput: null,
+        toolInput: null,
+        theme: ${themeLiteral},
+        callTool: (name, args) => new Promise((resolve, reject) => {
+          const id = 'openai-' + (++seq);
+          waiting.set(JSON.stringify(id), (msg) => {
+            if (msg.error) {
+              reject(new Error(msg.error.message || 'Tool call failed'));
+              return;
+            }
+            const result = msg.result || {};
+            if (result.isError) {
+              reject(new Error(firstText(result.content) || 'Tool call failed'));
+              return;
+            }
+            resolve(result.structuredContent ?? result.content);
+          });
+          window.parent.postMessage(
+            { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args || {} } },
+            '*'
+          );
+        }),
+      };
+    })();
   ${sc}` : '';
 
         // Redirect CDN ext-apps imports to our local widget-runtime.mjs.
@@ -2921,9 +3017,11 @@
   <meta http-equiv="Content-Security-Policy" content="${cspAttr}">
   <script>
     document.addEventListener('securitypolicyviolation', (e) => {
-      try {
-        window.parent.previewRuntime.reportCspViolation({ directive: e.effectiveDirective, blocked: e.blockedURI });
-      } catch (_) { /* preview runtime unavailable */ }
+      window.parent.postMessage({
+        jsonrpc: '2.0',
+        method: 'preview/csp-violation',
+        params: { directive: e.effectiveDirective, blocked: e.blockedURI },
+      }, '*');
     });
   ${sc}` : '';
 
@@ -2942,19 +3040,25 @@
 ${openaiStub}
 ${bridgeScript}
   <script type="module">
-    // Listen for globals updates from host
+    function fromParent(event) { return event.source === window.parent; }
+    // Listen for globals updates and the locale mirror from the host
     window.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'openai/setGlobals') {
+      if (!fromParent(e)) return;
+      const data = e.data;
+      if (data && data.type === 'openai/setGlobals') {
         window.dispatchEvent(new CustomEvent('openai/setGlobals', {
-          detail: e.data
+          detail: data
         }));
+      } else if (data && data.jsonrpc === '2.0' && data.method === 'preview/set-locale') {
+        const locale = data.params && data.params.locale;
+        if (typeof locale === 'string') document.documentElement.lang = locale;
       }
     });
 
     // Signal ready — always sent so the host resolves readyPromise
     // regardless of whether the wrapper or the widget handled the handshake.
+    // The host logs widgetReady when it receives this.
     window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }, '*');
-    if (window.parent.previewRuntime) window.parent.previewRuntime.logEvent('widgetReady', {});
   ${sc}
 </head>
 <body>
@@ -3184,30 +3288,6 @@ ${html}
       }
 
       // =========================================================================
-      // ChatGPT Mode: widget-to-host tool call bridge
-      // =========================================================================
-
-      async handleWidgetToolCall(name, args) {
-        this.logEvent('chatgptCallTool', { name, args });
-
-        try {
-          const response = await this.apiFetch('/api/tools/call', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, arguments: args || {} })
-          });
-          const result = await response.json();
-          if (result.success) {
-            return result.structuredContent || result.content;
-          }
-          throw new Error(result.error || 'Tool call failed');
-        } catch (e) {
-          this.logEvent('chatgptCallToolError', { message: e.message });
-          throw e;
-        }
-      }
-
-      // =========================================================================
       // Protocol Validation (warn-only, never blocks)
       // =========================================================================
 
@@ -3233,8 +3313,8 @@ ${html}
       }
 
       /**
-       * Called from inside the widget iframe for each CSP violation under
-       * the enforced ChatGPT sandbox policy. Reported once per directive and
+       * Called for each preview/csp-violation message the widget frame posts
+       * under the enforced ChatGPT sandbox policy. Reported once per directive and
        * blocked URI per widget load.
        */
       reportCspViolation(v) {

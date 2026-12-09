@@ -22,6 +22,8 @@ pub struct ConfigResponse {
     pub mode: String,
     pub descriptor_keys: Vec<String>,
     pub invocation_keys: Vec<String>,
+    /// Whether the host page loads widgets with `sandbox="allow-scripts"`.
+    pub widget_sandbox: bool,
     /// OAuth configuration for browser-based PKCE flow (null when OAuth not configured).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oauth_config: Option<OAuthConfigResponse>,
@@ -41,9 +43,14 @@ pub struct OAuthConfigResponse {
 /// extensions active). In chatgpt mode, the full set of ChatGPT-specific
 /// keys is returned so the browser-side AppBridge activates emulation.
 pub async fn get_config(State(state): State<Arc<AppState>>) -> Json<ConfigResponse> {
+    Json(config_response(&state.config))
+}
+
+/// Build the `/api/config` body from the preview configuration.
+fn config_response(config: &crate::server::PreviewConfig) -> ConfigResponse {
     use crate::server::PreviewMode;
 
-    let is_chatgpt = state.config.mode == PreviewMode::ChatGpt;
+    let is_chatgpt = config.mode == PreviewMode::ChatGpt;
 
     let descriptor_keys = if is_chatgpt {
         // Mirror of pmcp::types::ui::CHATGPT_DESCRIPTOR_KEYS
@@ -67,26 +74,23 @@ pub async fn get_config(State(state): State<Arc<AppState>>) -> Json<ConfigRespon
         vec![]
     };
 
-    let oauth_config = state
-        .config
-        .oauth_config
-        .as_ref()
-        .map(|oc| OAuthConfigResponse {
-            client_id: oc.client_id.clone(),
-            authorization_endpoint: oc.authorization_endpoint.clone(),
-            scopes: oc.scopes.clone(),
-        });
+    let oauth_config = config.oauth_config.as_ref().map(|oc| OAuthConfigResponse {
+        client_id: oc.client_id.clone(),
+        authorization_endpoint: oc.authorization_endpoint.clone(),
+        scopes: oc.scopes.clone(),
+    });
 
-    Json(ConfigResponse {
-        mcp_url: state.config.mcp_url.clone(),
-        theme: state.config.theme.clone(),
-        locale: state.config.locale.clone(),
-        initial_tool: state.config.initial_tool.clone(),
-        mode: state.config.mode.to_string(),
+    ConfigResponse {
+        mcp_url: config.mcp_url.clone(),
+        theme: config.theme.clone(),
+        locale: config.locale.clone(),
+        initial_tool: config.initial_tool.clone(),
+        mode: config.mode.to_string(),
         descriptor_keys,
         invocation_keys,
+        widget_sandbox: config.widget_sandbox,
         oauth_config,
-    })
+    }
 }
 
 /// Tools list response
@@ -565,6 +569,25 @@ fn enrich_value_meta_for_chatgpt(resource: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_reports_widget_sandbox() {
+        let sandboxed = crate::server::PreviewConfig::default();
+        let body = serde_json::to_value(config_response(&sandboxed)).unwrap();
+        assert_eq!(body["widget_sandbox"], json!(true));
+
+        let legacy = crate::server::PreviewConfig {
+            widget_sandbox: false,
+            ..Default::default()
+        };
+        let body = serde_json::to_value(config_response(&legacy)).unwrap();
+        assert_eq!(body["widget_sandbox"], json!(false));
+        assert_eq!(
+            body["mode"],
+            json!("standard"),
+            "positive control: the rest of the body is still there"
+        );
+    }
 
     #[test]
     fn enrich_chatgpt_meta_map_derives_from_nested_ui_resource_uri() {
