@@ -1036,6 +1036,22 @@ var _App = class _App {
     }
   }
   /**
+   * Update the model context the host holds for this widget
+   * (`ui/update-model-context`).
+   *
+   * Unlike `sendMessage`, a host rejection is rethrown so the widget can tell
+   * that the update did not land.
+   *
+   * @param params - The context to give the model
+   */
+  async updateModelContext(params) {
+    if (!this._transport) {
+      console.warn("[App] Not connected. Call connect() first.");
+      return;
+    }
+    await this._transport.send("ui/update-model-context", params);
+  }
+  /**
    * Open an external URL via the host.
    *
    * @param params - URL parameters
@@ -1184,6 +1200,7 @@ var AppBridge = class {
     this._toolCallHandler = options.toolCallHandler;
     this._origin = options.origin ?? window.location.origin;
     this._hostContext = options.hostContext ?? {};
+    this._onModelContext = options.onModelContext;
   }
   /**
    * Start listening for messages from the widget iframe.
@@ -1281,6 +1298,16 @@ var AppBridge = class {
   // ===========================================================================
   // Private
   // ===========================================================================
+  _notifyModelContext(params) {
+    if (!this._onModelContext) {
+      return;
+    }
+    try {
+      this._onModelContext(params);
+    } catch (err) {
+      console.error("[AppBridge] onModelContext hook threw:", err);
+    }
+  }
   async _handleRequest(method, params) {
     switch (method) {
       case "ui/initialize":
@@ -1312,6 +1339,7 @@ var AppBridge = class {
         return {};
       case "ui/update-model-context":
         console.log("[AppBridge] Widget updated model context:", params);
+        this._notifyModelContext(params ?? {});
         return {};
       case "ui/openLink": {
         const url = params?.url;

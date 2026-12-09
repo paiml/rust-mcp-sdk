@@ -44,12 +44,14 @@ export class AppBridge {
   private _transport: PostMessageTransport | null = null;
   private _hostContext: HostContext;
   private _initialized = false;
+  private _onModelContext: ((params: Record<string, unknown>) => void) | undefined;
 
   constructor(options: AppBridgeOptions) {
     this._iframe = options.iframe;
     this._toolCallHandler = options.toolCallHandler;
     this._origin = options.origin ?? window.location.origin;
     this._hostContext = options.hostContext ?? {};
+    this._onModelContext = options.onModelContext;
   }
 
   /**
@@ -162,6 +164,17 @@ export class AppBridge {
   // Private
   // ===========================================================================
 
+  private _notifyModelContext(params: Record<string, unknown>): void {
+    if (!this._onModelContext) {
+      return;
+    }
+    try {
+      this._onModelContext(params);
+    } catch (err) {
+      console.error('[AppBridge] onModelContext hook threw:', err);
+    }
+  }
+
   private async _handleRequest(method: string, params?: Record<string, unknown>): Promise<unknown> {
     switch (method) {
       case 'ui/initialize':
@@ -198,6 +211,7 @@ export class AppBridge {
 
       case 'ui/update-model-context':
         console.log('[AppBridge] Widget updated model context:', params);
+        this._notifyModelContext(params ?? {});
         return {};
 
       case 'ui/openLink': {

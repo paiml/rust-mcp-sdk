@@ -171,6 +171,24 @@ export class App {
   }
 
   /**
+   * Update the model context the host holds for this widget
+   * (`ui/update-model-context`).
+   *
+   * Unlike `sendMessage`, a host rejection is rethrown so the widget can tell
+   * that the update did not land.
+   *
+   * @param params - The context to give the model
+   */
+  async updateModelContext(params: Record<string, unknown>): Promise<void> {
+    if (!this._transport) {
+      console.warn('[App] Not connected. Call connect() first.');
+      return;
+    }
+
+    await this._transport.send('ui/update-model-context', params);
+  }
+
+  /**
    * Open an external URL via the host.
    *
    * @param params - URL parameters
