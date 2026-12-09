@@ -3,7 +3,7 @@ use crate::tester::ServerTester;
 use anyhow::Result;
 use pmcp::types::{PromptInfo, ResourceInfo, ToolInfo};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 
 pub struct ScenarioGenerator {
@@ -164,6 +164,8 @@ impl ScenarioGenerator {
             operation: Operation::ListTools,
             timeout: None,
             continue_on_failure: false,
+            intent: None,
+            hosts: Vec::new(),
             store_result: Some("available_tools".to_string()),
             assertions: vec![
                 Assertion::Success,
@@ -193,6 +195,8 @@ impl ScenarioGenerator {
                 operation: Operation::ListResources,
                 timeout: None,
                 continue_on_failure: false,
+                intent: None,
+                hosts: Vec::new(),
                 store_result: Some("available_resources".to_string()),
                 assertions: vec![
                     Assertion::Success,
@@ -211,6 +215,8 @@ impl ScenarioGenerator {
                         },
                         timeout: None,
                         continue_on_failure: true,
+                        intent: None,
+                        hosts: Vec::new(),
                         store_result: Some("resource_content".to_string()),
                         assertions: vec![
                             Assertion::Success,
@@ -230,6 +236,8 @@ impl ScenarioGenerator {
                 operation: Operation::ListPrompts,
                 timeout: None,
                 continue_on_failure: false,
+                intent: None,
+                hosts: Vec::new(),
                 store_result: Some("available_prompts".to_string()),
                 assertions: vec![
                     Assertion::Success,
@@ -265,6 +273,8 @@ impl ScenarioGenerator {
                         },
                         timeout: None,
                         continue_on_failure: true,
+                        intent: None,
+                        hosts: Vec::new(),
                         store_result: Some("prompt_result".to_string()),
                         assertions: vec![
                             Assertion::Success,
@@ -292,6 +302,7 @@ impl ScenarioGenerator {
             setup: vec![],
             steps,
             cleanup: vec![],
+            selectors: BTreeMap::new(),
         }
     }
 
@@ -306,6 +317,8 @@ impl ScenarioGenerator {
                 },
                 timeout: Some(30),
                 continue_on_failure: true,
+                intent: None,
+                hosts: Vec::new(),
                 store_result: Some(format!("{}_result", tool.name.replace('-', "_"))),
                 assertions,
             };
@@ -330,6 +343,8 @@ impl ScenarioGenerator {
             },
             timeout: Some(30),
             continue_on_failure: true,
+            intent: None,
+            hosts: Vec::new(),
             store_result: Some(format!("{}_result", tool.name.replace('-', "_"))),
             assertions: vec![
                 Assertion::Success,

@@ -256,8 +256,13 @@ enum Commands {
         /// Path to scenario file (YAML or JSON)
         file: String,
 
-        /// Show detailed output for scenario execution
-        #[arg(long, alias = "verbose")]
+        /// Show detailed output for scenario execution (the global
+        /// `--verbose` also turns it on)
+        //
+        // Why no `alias = "verbose"`: it collided with the global `-v/--verbose`
+        // flag, and clap's debug assertions panic on the duplicate long name, so
+        // every debug build of `mcp-tester scenario` aborted before parsing.
+        #[arg(long)]
         detailed: bool,
     },
 
@@ -506,11 +511,14 @@ async fn dispatch_command(cli: &Cli, oauth_config: OAuthConfigTuple) -> Result<T
             file,
             detailed,
         } => {
+            // Load (and, for a visual scenario, refuse) BEFORE any OAuth
+            // discovery or server connection: D-05 refuses before step 1.
+            let scenario = load_scenario_for_this_build(file)?;
             let oauth = create_oauth_from_config(url, &oauth_config).await?;
             run_scenario(
                 url,
-                file,
-                *detailed,
+                scenario,
+                *detailed || cli.verbose > 0,
                 cli.timeout,
                 cli.insecure,
                 cli.api_key.as_deref(),
@@ -1322,10 +1330,22 @@ async fn run_apps_validation(
     Ok(report)
 }
 
+/// Load a scenario file and refuse it when it has UI steps (D-05): this
+/// binary has no browser driver, and refusing here means no connection is
+/// ever opened for a scenario it cannot run.
+fn load_scenario_for_this_build(file: &str) -> Result<scenario::TestScenario> {
+    let scenario =
+        scenario::TestScenario::from_file(file).context("Failed to load scenario file")?;
+    if let Some(msg) = scenario.ui_refusal_message() {
+        anyhow::bail!(msg);
+    }
+    Ok(scenario)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_scenario(
     url: &str,
-    file: &str,
+    scenario: scenario::TestScenario,
     verbose: bool,
     timeout: u64,
     insecure: bool,
@@ -1333,7 +1353,6 @@ async fn run_scenario(
     transport: Option<&str>,
     oauth_middleware: Option<std::sync::Arc<pmcp::client::http_middleware::HttpMiddlewareChain>>,
 ) -> Result<TestReport> {
-    use scenario::TestScenario;
     use scenario_executor::ScenarioExecutor;
 
     let mut tester = ServerTester::new(
@@ -1350,10 +1369,6 @@ async fn run_scenario(
     if init_report.has_failures() {
         return Ok(init_report);
     }
-
-    // Load the scenario file
-    // No unconditional prints to keep JSON/minimal output clean
-    let scenario = TestScenario::from_file(file).context("Failed to load scenario file")?;
 
     // Execute the scenario
     let mut executor = ScenarioExecutor::new(&mut tester, verbose);
@@ -1390,4 +1405,32 @@ async fn run_scenario(
     }
 
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// clap's own consistency checks (duplicate long names and the like) run
+    /// only in debug builds and only for the subcommand being parsed; asserting
+    /// them here catches a broken flag before any subcommand panics at runtime
+    #[test]
+    fn visual_schema_cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn visual_schema_cli_refuses_visual_file_before_connecting() {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/visual/shortlist-w6-w8.visual.yaml"
+        );
+        let err = load_scenario_for_this_build(fixture).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("ui_open at step 'Show the shortlist'"),
+            "{err}"
+        );
+    }
 }

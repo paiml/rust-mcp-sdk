@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
 use crate::scenario::{
-    Assertion, AssertionResult, Comparison, Operation, ScenarioResult, StepResult, TestScenario,
-    TestStep,
+    no_browser_driver_refusal, Assertion, AssertionResult, Comparison, Operation, ScenarioResult,
+    StepResult, TestScenario, TestStep,
 };
 use crate::tester::ServerTester;
 
@@ -34,6 +34,12 @@ impl<'a> ScenarioExecutor<'a> {
 
         // Validate scenario first
         scenario.validate()?;
+
+        // D-05: this build has no browser driver, so a scenario with any UI
+        // step is refused before its first setup step runs
+        if let Some(msg) = scenario.ui_refusal_message() {
+            anyhow::bail!(msg);
+        }
 
         if self.verbose {
             println!(
@@ -418,6 +424,20 @@ impl<'a> ScenarioExecutor<'a> {
             Operation::SetVariable { name, value } => {
                 self.variables.insert(name.clone(), value.clone());
                 Ok(json!({ "variable_set": name }))
+            },
+
+            // D-05: UI operations need a browser driver this build lacks.
+            // `execute` refuses such a scenario before step 1; this arm guards
+            // any other path that reaches a UI operation.
+            op @ (Operation::UiOpen { .. }
+            | Operation::UiTap { .. }
+            | Operation::UiObserveStates { .. }
+            | Operation::UiObserveAttr { .. }
+            | Operation::UiObserveText { .. }
+            | Operation::UiObserveBridge { .. }
+            | Operation::ModelTurn { .. }
+            | Operation::Judge { .. }) => {
+                anyhow::bail!(no_browser_driver_refusal(op.type_name(), None))
             },
         }
     }
@@ -851,5 +871,51 @@ fn format_value_compact(value: &Value) -> String {
             }
         },
         _ => format!("{}", value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W6_W8: &str = include_str!("../tests/fixtures/visual/shortlist-w6-w8.visual.yaml");
+
+    fn w6_w8() -> TestScenario {
+        serde_yaml::from_str(W6_W8).expect("spike 021 W6-W8 must parse")
+    }
+
+    /// A tester that never connects: `ServerTester::new` performs no I/O
+    fn offline_tester() -> ServerTester {
+        ServerTester::new(
+            "http://127.0.0.1:9/mcp",
+            Duration::from_secs(1),
+            false,
+            None,
+            Some("jsonrpc"),
+            None,
+        )
+        .expect("offline tester")
+    }
+
+    #[test]
+    fn visual_schema_refusal_names_first_ui_step() {
+        assert_eq!(
+            w6_w8().ui_refusal_message().as_deref(),
+            Some(
+                "this scenario has UI steps (ui_open at step 'Show the shortlist'); this \
+                 mcp-tester build has no browser driver — run it with `cargo pmcp test run`"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn visual_schema_executor_refuses_before_step_1() {
+        let mut tester = offline_tester();
+        let mut executor = ScenarioExecutor::new(&mut tester, false);
+        let err = executor
+            .execute(w6_w8())
+            .await
+            .expect_err("a driverless build must refuse a visual scenario");
+        assert_eq!(Some(err.to_string()), w6_w8().ui_refusal_message());
     }
 }
