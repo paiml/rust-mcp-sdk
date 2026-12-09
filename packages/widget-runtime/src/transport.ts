@@ -104,6 +104,12 @@ export class PostMessageTransport {
   private _messageHandler: ((event: MessageEvent) => void) | null = null;
   private _notificationHandler: NotificationHandler | null = null;
   private _requestHandler: ((method: string, params?: Record<string, unknown>) => Promise<unknown>) | null = null;
+  /**
+   * Set by `destroy()`. A request handler that settles afterwards posts
+   * nothing, so a reply never reaches the next document loaded in the same
+   * frame (an iframe's window persists across `srcdoc` loads).
+   */
+  private _destroyed = false;
 
   constructor(options: TransportOptions) {
     this._targetWindow = options.targetWindow;
@@ -202,6 +208,7 @@ export class PostMessageTransport {
    * Clean up event listeners and reject all pending requests.
    */
   destroy(): void {
+    this._destroyed = true;
     if (this._messageHandler) {
       window.removeEventListener('message', this._messageHandler);
       this._messageHandler = null;
@@ -233,6 +240,13 @@ export class PostMessageTransport {
   }
 
   private _handleMessage(event: MessageEvent): void {
+    // Sender validation: only the window this transport talks to may drive
+    // it. With targetOrigin "*" (an opaque-origin sandboxed frame) the
+    // sending window is the only authentication left.
+    if (event.source !== this._targetWindow) {
+      return;
+    }
+
     // Origin validation: reject messages from unexpected origins.
     // Special case: srcdoc iframes have origin "null" (the string).
     // When targetOrigin is "*", accept all origins (dev/preview mode).
@@ -299,9 +313,15 @@ export class PostMessageTransport {
 
     this._requestHandler(request.method, request.params)
       .then((result) => {
+        if (this._destroyed) {
+          return;
+        }
         this.respond(request.id, result);
       })
       .catch((err: unknown) => {
+        if (this._destroyed) {
+          return;
+        }
         const message = err instanceof Error ? err.message : String(err);
         this.respond(request.id, undefined, {
           code: -32000,

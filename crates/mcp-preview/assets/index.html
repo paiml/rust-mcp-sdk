@@ -971,6 +971,29 @@
       display: block;
     }
 
+    /* Model Context Tab */
+    .model-context-updated {
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+    }
+
+    .model-context-text {
+      font-size: 12px;
+      padding: 4px 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .model-context-structured {
+      font-size: 11px;
+      padding: 6px;
+      background: var(--bg-secondary);
+      border-radius: 3px;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
     /* Protocol Tab */
     .protocol-checks {
       font-size: 12px;
@@ -1256,6 +1279,7 @@
         <button class="devtools-tab" data-tab="events">Events</button>
         <button class="devtools-tab" data-tab="protocol">Protocol</button>
         <button class="devtools-tab" data-tab="bridge">Bridge</button>
+        <button class="devtools-tab" data-tab="model-context">Model Context</button>
         <button class="devtools-clear-all" id="clear-all-btn" title="Clear all tabs">Clear All</button>
       </div>
       <div class="devtools-content">
@@ -1321,6 +1345,15 @@
             </div>
           </div>
         </div>
+        <div class="devtools-section" id="tab-model-context">
+          <div class="devtools-btn-group">
+            <button class="copy-btn" data-copy="model-context">Copy</button>
+            <button class="clear-btn" data-clear="model-context">Clear</button>
+          </div>
+          <div id="model-context-log" class="model-context-log">
+            <div class="empty-state">The context the widget gives the model will appear here</div>
+          </div>
+        </div>
       </div>
     </aside>
   </main>
@@ -1338,11 +1371,59 @@
       return !!frame && !!event && event.source != null && event.source === frame.contentWindow;
     }
 
-    // Bridge Diagnostics: captures postMessage traffic between host and widget
+    // Bridge log capacity. The display list keeps the latest entries for the
+    // Bridge tab; the automation log keeps far more for drivers, and counts
+    // what it evicts so an overflow is reported instead of silent.
+    const MAX_LOG_ENTRIES = 500;
+    const AUTOMATION_LOG_CAP = 20000;
+
+    /** A span whose text is set with textContent, never parsed as HTML. */
+    function textSpan(className, text) {
+      const el = document.createElement('span');
+      el.className = className;
+      el.textContent = text;
+      return el;
+    }
+
+    /** JSON-RPC shape of a bridge message: request, response or notification. */
+    function messageKind(msg) {
+      const hasId = msg.id !== undefined && msg.id !== null;
+      const hasMethod = typeof msg.method === 'string';
+      if (hasMethod && hasId) return 'request';
+      if (hasMethod) return 'notification';
+      if (hasId) return 'response';
+      return typeof msg.type === 'string' ? 'notification' : null;
+    }
+
+    /** Protocol method a message names itself (`type` for legacy globals messages). */
+    function ownMethod(msg) {
+      if (typeof msg.method === 'string') return msg.method;
+      return typeof msg.type === 'string' ? msg.type : null;
+    }
+
+    /** Wall-clock HH:MM:SS.mmm for the Bridge tab. */
+    function clockTime(t) {
+      const d = new Date(t);
+      return d.toTimeString().split(' ')[0] + '.' + String(d.getMilliseconds()).padStart(3, '0');
+    }
+
+    // Bridge Diagnostics: captures postMessage traffic between host and widget.
+    // Every entry uses the shared bridge-log schema: seq, t, epoch, incoming,
+    // kind, id, method (protocol method; a response carries its request's
+    // method), label (display only) and raw.
     class BridgeDiagnostics {
       constructor(runtime) {
         this.runtime = runtime;
         this.log = [];
+        this.seq = 0;
+        this.automationLog = [];
+        this.automationDropped = 0;
+        this.automationDroppedThrough = 0;
+        // Request methods awaiting their response, FIFO per epoch and id:
+        // widget requests (answered by the host) and host requests (answered
+        // by the widget).
+        this.widgetRequests = new Map();
+        this.hostRequests = new Map();
         this.handshakeState = {
           widgetLoaded: false,
           initRequest: false,
@@ -1353,26 +1434,21 @@
       }
 
       startCapture() {
-        // Capture ALL incoming messages from widget iframe
+        // Capture every message the widget frame sends to the host
         window.addEventListener('message', (event) => {
           if (!fromWidget(event)) return;
           const msg = event.data;
           if (!msg || typeof msg !== 'object') return;
-          // Filter out non-jsonrpc messages (e.g., globals updates) unless they
-          // have a recognizable type field
-          const method = msg.method || msg.type || null;
-          if (!method) return;
-          // Skip globals updates from host (these are outgoing, not incoming)
+          // Globals updates travel host to widget only
           if (msg.type === 'openai/setGlobals') return;
+          if (!messageKind(msg)) return;
 
-          this.logIncoming(method, msg.params || msg, msg);
+          this.logIncoming(msg);
 
           // Track handshake steps from incoming messages
+          const method = ownMethod(msg);
           if (method === 'ui/initialize') {
             this.markStep('initRequest');
-            // AppBridge auto-responds with hostContext; mark after short delay
-            // to reflect the response ordering in the trace
-            setTimeout(() => this.markStep('hostResponse'), 0);
           } else if (method === 'ui/notifications/initialized') {
             this.markStep('initialized');
           }
@@ -1392,21 +1468,89 @@
         }
       }
 
-      logIncoming(method, params, raw) {
-        this.addEntry('incoming', method, params, raw);
+      /** Remember a request's method until its response is logged. */
+      rememberRequest(table, epoch, id, method) {
+        const key = `${epoch}|${JSON.stringify(id)}`;
+        const queue = table.get(key) || [];
+        queue.push(method);
+        table.set(key, queue);
       }
 
-      logOutgoing(method, params) {
-        this.addEntry('outgoing', method, params, { jsonrpc: '2.0', method, params });
+      /** The method of the oldest open request with this id in this epoch, or null. */
+      answerRequest(table, epoch, id) {
+        const key = `${epoch}|${JSON.stringify(id)}`;
+        const queue = table.get(key);
+        if (!queue || queue.length === 0) return null;
+        const method = queue.shift();
+        if (queue.length === 0) table.delete(key);
+        return method;
       }
 
-      addEntry(direction, method, params, raw) {
-        const MAX_LOG_ENTRIES = 500;
-        const now = new Date();
-        const timestamp = now.toTimeString().split(' ')[0] + '.' +
-          String(now.getMilliseconds()).padStart(3, '0');
-        this.log.push({ timestamp, direction, method, params, raw });
-        // Prune oldest entries to prevent unbounded growth
+      /** Drop open-request bookkeeping from earlier widget documents. */
+      beginEpoch(epoch) {
+        for (const table of [this.widgetRequests, this.hostRequests]) {
+          for (const key of [...table.keys()]) {
+            if (!key.startsWith(`${epoch}|`)) table.delete(key);
+          }
+        }
+      }
+
+      logIncoming(msg) {
+        const epoch = this.runtime.widgetEpoch;
+        const kind = messageKind(msg);
+        const id = msg.id === undefined ? null : msg.id;
+        let method = ownMethod(msg);
+        if (kind === 'request') {
+          this.rememberRequest(this.widgetRequests, epoch, id, method);
+        } else if (kind === 'response') {
+          method = this.answerRequest(this.hostRequests, epoch, id);
+        }
+        const label = kind === 'response' ? (msg.error ? 'error' : 'response') : method;
+        this.addEntry({ epoch, incoming: true, kind, id, method, label, raw: msg });
+      }
+
+      /**
+       * Log a message the host posts to the widget. The AppBridge calls this
+       * through its onSend hook with the epoch it was created under, so a
+       * late send from an old bridge is never attributed to the new document.
+       */
+      logOutgoingRaw(msg, epoch = this.runtime.widgetEpoch) {
+        if (!msg || typeof msg !== 'object') return;
+        const kind = messageKind(msg) || 'notification';
+        const id = msg.id === undefined ? null : msg.id;
+        let method = ownMethod(msg);
+        if (kind === 'request') {
+          this.rememberRequest(this.hostRequests, epoch, id, method);
+        } else if (kind === 'response') {
+          method = this.answerRequest(this.widgetRequests, epoch, id);
+        }
+        const label = kind === 'response' ? (msg.error ? 'error' : 'response') : method;
+        this.addEntry({ epoch, incoming: false, kind, id, method, label, raw: msg });
+        if (kind === 'response' && method === 'ui/initialize') {
+          this.markStep('hostResponse');
+        }
+      }
+
+      addEntry(entry) {
+        const record = {
+          seq: ++this.seq,
+          t: Date.now(),
+          epoch: entry.epoch,
+          incoming: entry.incoming,
+          kind: entry.kind,
+          id: entry.id,
+          method: entry.method,
+          label: entry.label,
+          raw: entry.raw,
+        };
+        this.automationLog.push(record);
+        if (this.automationLog.length > AUTOMATION_LOG_CAP) {
+          const evicted = this.automationLog.shift();
+          this.automationDropped++;
+          this.automationDroppedThrough = evicted.seq;
+        }
+        this.log.push(record);
+        // Prune the display list only; the automation log keeps its own cap
         if (this.log.length > MAX_LOG_ENTRIES) {
           this.log.shift();
           const container = document.getElementById('bridge-traffic-log');
@@ -1416,6 +1560,53 @@
           }
         }
         this.render();
+      }
+
+      /**
+       * Entries with seq greater than `seq`, how many such entries the cap
+       * evicted, and the seq the next entry will carry.
+       */
+      since(seq, withRaw) {
+        const from = Number(seq) || 0;
+        const entries = [];
+        for (const e of this.automationLog) {
+          if (e.seq <= from) continue;
+          const copy = { ...e };
+          if (!withRaw) delete copy.raw;
+          entries.push(copy);
+        }
+        const dropped = Math.max(0, this.automationDroppedThrough - from);
+        return { entries, dropped, next_seq: this.seq + 1 };
+      }
+
+      /**
+       * Widget requests in `epoch` that no host response answers yet, paired
+       * FIFO per id in seq order (ids compared as JSON, so "1" and 1 differ).
+       * Display and debugging only; drivers decide with their own rule.
+       */
+      pending(epoch) {
+        const queues = new Map();
+        for (const e of this.automationLog) {
+          if (e.epoch !== epoch || e.id === null) continue;
+          const key = JSON.stringify(e.id);
+          if (e.incoming && e.kind === 'request' && e.method) {
+            const queue = queues.get(key) || [];
+            queue.push({ seq: e.seq, id: e.id, method: e.method });
+            queues.set(key, queue);
+          } else if (!e.incoming && e.kind === 'response' && queues.has(key)) {
+            queues.get(key).shift();
+          }
+        }
+        return [...queues.values()].flat().sort((a, b) => a.seq - b.seq);
+      }
+
+      /** Latest entry time in `epoch`, or 0 when it has none. */
+      lastT(epoch) {
+        let last = 0;
+        for (const e of this.automationLog) {
+          if (e.epoch === epoch && e.t > last) last = e.t;
+        }
+        return last;
       }
 
       markStep(step) {
@@ -1434,6 +1625,7 @@
         this.renderHandshake();
       }
 
+      /** Clear the Bridge tab. The automation log is never cleared. */
       clear() {
         this.log = [];
         this.resetHandshake();
@@ -1453,31 +1645,44 @@
         }
       }
 
+      /** What the Bridge tab previews for an entry: params, or a response's result/error. */
+      previewOf(entry) {
+        const raw = entry.raw || {};
+        if (entry.kind === 'response') return raw.error !== undefined ? raw.error : raw.result;
+        if (raw.params !== undefined) return raw.params;
+        return raw.globals !== undefined ? raw.globals : raw;
+      }
+
       render() {
         const container = document.getElementById('bridge-traffic-log');
         if (!container) return;
 
         // Only render the latest entry (append) for performance
         if (container.querySelector('.empty-state')) {
-          container.innerHTML = '';
+          container.replaceChildren();
         }
 
         const entry = this.log[this.log.length - 1];
         if (!entry) return;
 
-        const dirClass = entry.direction === 'outgoing' ? 'outgoing' : 'incoming';
-        const dirArrow = entry.direction === 'outgoing' ? '\u2192' : '\u2190';
-        const preview = JSON.stringify(entry.params || {});
+        // Every value here can come from the widget frame, so each one is
+        // set with textContent and never parsed as HTML.
+        const dirClass = entry.incoming ? 'incoming' : 'outgoing';
+        const dirArrow = entry.incoming ? '\u2190' : '\u2192';
+        const preview = JSON.stringify(this.previewOf(entry) ?? {}) || '';
         const truncated = preview.length > 120 ? preview.substring(0, 120) + '...' : preview;
+        const name = entry.kind === 'response' && entry.method
+          ? String(entry.label) + ' (' + entry.method + ')'
+          : String(entry.label ?? entry.kind);
 
         const entryDiv = document.createElement('div');
         entryDiv.className = 'bridge-traffic-entry';
-        entryDiv.innerHTML = `
-          <span class="bridge-traffic-time">${entry.timestamp}</span>
-          <span class="bridge-traffic-dir ${dirClass}">${dirArrow}</span>
-          <span class="bridge-traffic-method">${entry.method}</span>
-          <span class="bridge-traffic-preview">${this.escapeHtml(truncated)}</span>
-        `;
+        entryDiv.append(
+          textSpan('bridge-traffic-time', clockTime(entry.t)),
+          textSpan(`bridge-traffic-dir ${dirClass}`, dirArrow),
+          textSpan('bridge-traffic-method', name),
+          textSpan('bridge-traffic-preview', truncated),
+        );
 
         const expandDiv = document.createElement('div');
         expandDiv.className = 'bridge-traffic-expanded';
@@ -1485,7 +1690,7 @@
         entryDiv.addEventListener('click', () => {
           // Lazy: compute full JSON only on first expand
           if (!expandDiv.textContent) {
-            expandDiv.textContent = JSON.stringify(entry.raw || entry.params, null, 2);
+            expandDiv.textContent = JSON.stringify(entry.raw, null, 2);
           }
           entryDiv.classList.toggle('expanded');
         });
@@ -1496,10 +1701,6 @@
         if (container.offsetParent !== null) {
           container.scrollTop = container.scrollHeight;
         }
-      }
-
-      escapeHtml(str) {
-        return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
       }
     }
 
@@ -1904,6 +2105,12 @@
         this.cspViolations = new Set();
         this.originReported = false;
 
+        // Widget document generation: incremented on every srcdoc load
+        this.widgetEpoch = 0;
+
+        // Latest ui/update-model-context from the widget: { params, t } or null
+        this.modelContextState = null;
+
         // Bridge diagnostics
         this.bridgeDiagnostics = new BridgeDiagnostics(this);
 
@@ -1918,6 +2125,21 @@
         this.maxHeight = 600;
         this.safeArea = { top: 0, bottom: 0, left: 0, right: 0 };
         this.view = 'default';
+
+        // The supported read surface for automated drivers (D-04). since()
+        // is the one a driver reads; pending() is for display and debugging.
+        const diag = this.bridgeDiagnostics;
+        const runtime = this;
+        this.automation = Object.freeze({
+          since(seq) { return diag.since(seq, true); },
+          entries(seq) { return diag.since(seq, false); },
+          pending() { return diag.pending(runtime.widgetEpoch); },
+          lastT() { return diag.lastT(runtime.widgetEpoch); },
+          lastSeq() { return diag.seq; },
+          epoch() { return runtime.widgetEpoch; },
+          now() { return Date.now(); },
+          modelContext() { return runtime.modelContextState; },
+        });
 
         this.init();
       }
@@ -2375,6 +2597,9 @@
                 '<div class="protocol-empty">Run a tool call to see protocol validation results</div>';
             } else if (target === 'bridge') {
               this.bridgeDiagnostics.clear();
+            } else if (target === 'model-context') {
+              // Clears the panel only; automation.modelContext() keeps the latest
+              this.renderModelContextEmpty();
             }
           });
         });
@@ -2479,12 +2704,53 @@
         }, 1500);
       }
 
+      /**
+       * Store the widget's latest ui/update-model-context params (D-12),
+       * replacing the previous context, and show them in the Model Context
+       * tab. Every value comes from the widget, so it is set as text.
+       */
+      setModelContext(params) {
+        const p = (params && typeof params === 'object') ? params : {};
+        this.modelContextState = { params: p, t: Date.now() };
+        const log = document.getElementById('model-context-log');
+        if (!log) return;
+        log.replaceChildren();
+        const updated = document.createElement('div');
+        updated.className = 'model-context-updated';
+        updated.textContent = 'updated at ' + clockTime(this.modelContextState.t);
+        log.appendChild(updated);
+        const blocks = Array.isArray(p.content) ? p.content : [];
+        for (const block of blocks) {
+          if (!block || block.type !== 'text') continue;
+          const text = document.createElement('div');
+          text.className = 'model-context-text';
+          text.textContent = String(block.text ?? '');
+          log.appendChild(text);
+        }
+        if (p.structuredContent !== undefined) {
+          const pre = document.createElement('pre');
+          pre.className = 'model-context-structured';
+          pre.textContent = JSON.stringify(p.structuredContent, null, 2);
+          log.appendChild(pre);
+        }
+      }
+
+      renderModelContextEmpty() {
+        const log = document.getElementById('model-context-log');
+        if (!log) return;
+        const empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.textContent = 'The context the widget gives the model will appear here';
+        log.replaceChildren(empty);
+      }
+
       // Post one JSON-RPC notification to the widget frame and log it.
       postToWidget(method, params) {
         const fr = document.getElementById('widget-frame');
         if (!fr || !fr.contentWindow) return;
-        fr.contentWindow.postMessage({ jsonrpc: '2.0', method, params }, '*');
-        this.bridgeDiagnostics.logOutgoing(method, params);
+        const msg = { jsonrpc: '2.0', method, params };
+        fr.contentWindow.postMessage(msg, '*');
+        this.bridgeDiagnostics.logOutgoingRaw(msg);
       }
 
       // Messages the widget wrapper sends to the host: CSP violations and the
@@ -2510,10 +2776,11 @@
       sendWidgetNotification(shortMethod, longMethod, params) {
         const fr = document.getElementById('widget-frame');
         if (!fr || !fr.contentWindow) return;
-        fr.contentWindow.postMessage({ jsonrpc: '2.0', method: shortMethod, params }, '*');
-        this.bridgeDiagnostics.logOutgoing(shortMethod, params);
-        fr.contentWindow.postMessage({ jsonrpc: '2.0', method: longMethod, params }, '*');
-        this.bridgeDiagnostics.logOutgoing(longMethod, params);
+        for (const method of [shortMethod, longMethod]) {
+          const msg = { jsonrpc: '2.0', method, params };
+          fr.contentWindow.postMessage(msg, '*');
+          this.bridgeDiagnostics.logOutgoingRaw(msg);
+        }
       }
 
       collectTabContent(tab) {
@@ -2522,9 +2789,9 @@
           const diag = this.bridgeDiagnostics;
           if (!diag || diag.log.length === 0) return '';
           const lines = diag.log.map(e => {
-            const dir = e.direction === 'outgoing' ? '->' : '<-';
-            const payload = JSON.stringify(e.raw || e.params, null, 2);
-            return `[${e.timestamp}] ${dir} ${e.method}\n${payload}`;
+            const dir = e.incoming ? '<-' : '->';
+            const payload = JSON.stringify(e.raw, null, 2);
+            return `[${clockTime(e.t)}] #${e.seq} ${dir} ${e.label} (epoch ${e.epoch})\n${payload}`;
           });
           // Prepend handshake state
           const hs = Object.entries(diag.handshakeState)
@@ -2556,6 +2823,11 @@
         }
 
         if (tab === 'events') return this.collectDomLog('#events-log', 'event-entry', 'Events Log');
+
+        if (tab === 'model-context') {
+          if (!this.modelContextState) return '';
+          return `Model Context (updated ${new Date(this.modelContextState.t).toISOString()}):\n${JSON.stringify(this.modelContextState.params, null, 2)}`;
+        }
 
         if (tab === 'protocol') {
           if (!this.protocolResults || this.protocolResults.length === 0) return '';
@@ -2717,19 +2989,19 @@
           // widgets only read tool data from hostContext at init time and
           // do not handle post-init notifications.
           const readyPromise = new Promise((resolve) => {
-            const handler = (event) => {
+            let handler = null;
+            const done = () => {
+              window.removeEventListener('message', handler);
+              resolve();
+            };
+            window.addEventListener('message', handler = (event) => {
               if (!fromWidget(event)) return;
               const msg = event.data;
               if (msg && msg.jsonrpc === '2.0' && msg.method === 'ui/notifications/initialized') {
-                window.removeEventListener('message', handler);
-                resolve();
+                done();
               }
-            };
-            window.addEventListener('message', handler);
-            setTimeout(() => {
-              window.removeEventListener('message', handler);
-              resolve();
-            }, 3000);
+            });
+            setTimeout(done, 3000);
           });
           await this.loadResourceWidget(widgetUri);
           await readyPromise;
@@ -2786,15 +3058,16 @@
 
           try {
             if (runtime.bridgeMode === 'wasm' && runtime._wasmClient) {
-              // WASM mode: direct tool call via WASM MCP client
+              // WASM mode: direct tool call via WASM MCP client. A tool-level
+              // error (isError) is a result for the widget, not a throw.
               const mcpResult = await runtime._wasmClient.call_tool(name, args || {});
               success = !mcpResult.isError;
               rawResult = mcpResult;
-              if (!success) {
-                throw new Error('Tool call failed');
-              }
-              // Normalize WASM result to CallToolResult shape
-              return { content: mcpResult.content || [], isError: false };
+              return {
+                content: mcpResult.content || [],
+                structuredContent: mcpResult.structuredContent,
+                isError: !!mcpResult.isError,
+              };
             } else {
               // Proxy mode: HTTP request to preview server
               const response = await runtime.apiFetch('/api/tools/call', {
@@ -2807,7 +3080,12 @@
                 throw new Error(`API error ${response.status}: ${text}`);
               }
               rawResult = await response.json();
-              success = !!rawResult.success;
+              if (!rawResult.success) {
+                // Transport or JSON-RPC failure: the error text is the server's
+                success = false;
+                throw new Error(rawResult.error || 'Tool call failed');
+              }
+              success = !rawResult.isError;
 
               if (success && rawResult.content) {
                 // Handle widget re-render if HTML is returned
@@ -2820,11 +3098,12 @@
                   runtime.loadWidget(widgetContent.text);
                 }
               }
-              if (!success) {
-                throw new Error(rawResult.error || 'Tool call failed');
-              }
-              // Return in CallToolResult shape for the compat shim
-              return { content: rawResult.content || [], isError: false };
+              // CallToolResult shape; isError carries the server's flag (gap 7)
+              return {
+                content: rawResult.content || [],
+                structuredContent: rawResult.structuredContent,
+                isError: !!rawResult.isError,
+              };
             }
           } catch (e) {
             rawResult = rawResult || { error: e.message };
@@ -2854,6 +3133,12 @@
           this.appBridge = null;
         }
 
+        // A new widget document begins: everything logged from here on, and
+        // every send of the bridge created below, carries this epoch.
+        this.widgetEpoch += 1;
+        const epoch = this.widgetEpoch;
+        this.bridgeDiagnostics.beginEpoch(epoch);
+
         // Set up AppBridge BEFORE setting srcdoc so it's already listening
         // when the widget's bridge script sends ui/initialize and tool calls.
         // iframe.contentWindow persists across srcdoc navigations.
@@ -2879,6 +3164,8 @@
           toolCallHandler: this.createToolCallHandler(),
           origin: '*',  // srcdoc iframes have origin "null" — use wildcard
           hostContext: hostCtx,
+          onSend: (m) => this.bridgeDiagnostics.logOutgoingRaw(m, epoch),
+          onModelContext: (p) => this.setModelContext(p),
         });
         this.appBridge.initialize();
 
@@ -3169,11 +3456,9 @@ ${html}
             safeArea: this.safeArea,
             view: this.view
           };
-          frame.contentWindow.postMessage({
-            type: 'openai/setGlobals',
-            globals
-          }, '*');
-          this.bridgeDiagnostics.logOutgoing('openai/setGlobals', globals);
+          const msg = { type: 'openai/setGlobals', globals };
+          frame.contentWindow.postMessage(msg, '*');
+          this.bridgeDiagnostics.logOutgoingRaw(msg);
         }
 
         // Also update AppBridge host context if active
@@ -3245,11 +3530,12 @@ ${html}
           `;
           container.appendChild(entry);
         } else {
-          entry.innerHTML = `
-            <span class="event-time">${time}</span>
-            <span class="event-type">${type}</span>
-            ${Object.keys(data).length > 0 ? ` - ${JSON.stringify(data)}` : ''}
-          `;
+          // Event data can carry widget-supplied values (tool names and
+          // arguments, CSP violations), so it is set as text.
+          entry.append(textSpan('event-time', time), ' ', textSpan('event-type', type));
+          if (Object.keys(data).length > 0) {
+            entry.append(` - ${JSON.stringify(data)}`);
+          }
           container.appendChild(entry);
         }
 
@@ -3262,23 +3548,29 @@ ${html}
           container.innerHTML = '';
         }
 
+        // The tool name and arguments come from the widget: text only.
         const entry = document.createElement('div');
         entry.className = `network-entry ${success ? 'success' : 'error'}`;
-        entry.innerHTML = `
-          <details>
-            <summary>
-              <span class="network-entry-tool">${toolName}</span>
-              <span class="network-entry-duration">${duration}ms</span>
-              <span class="network-entry-status ${success ? 'success' : 'error'}"></span>
-            </summary>
-            <div class="network-entry-body">
-              <div class="network-entry-label">Arguments</div>
-              <pre class="network-entry-pre">${JSON.stringify(args, null, 2)}</pre>
-              <div class="network-entry-label">Response</div>
-              <pre class="network-entry-pre">${JSON.stringify(result, null, 2)}</pre>
-            </div>
-          </details>
-        `;
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.append(
+          textSpan('network-entry-tool', String(toolName)),
+          textSpan('network-entry-duration', `${duration}ms`),
+          textSpan(`network-entry-status ${success ? 'success' : 'error'}`, ''),
+        );
+        const body = document.createElement('div');
+        body.className = 'network-entry-body';
+        for (const [label, value] of [['Arguments', args], ['Response', result]]) {
+          const heading = document.createElement('div');
+          heading.className = 'network-entry-label';
+          heading.textContent = label;
+          const pre = document.createElement('pre');
+          pre.className = 'network-entry-pre';
+          pre.textContent = JSON.stringify(value, null, 2);
+          body.append(heading, pre);
+        }
+        details.append(summary, body);
+        entry.appendChild(details);
         container.appendChild(entry);
         container.scrollTop = container.scrollHeight;
 

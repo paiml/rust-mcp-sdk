@@ -225,6 +225,69 @@ describe('PostMessageTransport ids and onSend', () => {
 });
 
 // =============================================================================
+// Sender authentication and document generations (reviews L93, L94)
+// =============================================================================
+
+describe('PostMessageTransport trust', () => {
+  it('foreign source message is ignored', async () => {
+    const host = makeFakeWindow();
+    const widget = makeFakeWindow();
+    const stranger = makeFakeWindow();
+    (globalThis as Record<string, unknown>).window = host;
+
+    const handler = vi.fn(async () => ({}));
+    const notifications = vi.fn();
+    const transport = new PostMessageTransport({ targetWindow: widget as unknown as Window, targetOrigin: '*' });
+    transport.onRequest(handler);
+    transport.onNotification(notifications);
+
+    deliver(host, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'forged' } }, stranger);
+    deliver(host, { jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }, stranger);
+    await flush();
+    expect(handler).not.toHaveBeenCalled();
+    expect(notifications).not.toHaveBeenCalled();
+    expect(widget.posted).toHaveLength(0);
+    expect(stranger.posted).toHaveLength(0);
+
+    // Positive control: the same request from the target window is answered.
+    deliver(host, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'real' } }, widget);
+    await flush();
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(widget.posted).toHaveLength(1);
+    expect(widget.posted[0].id).toBe(2);
+    transport.destroy();
+  });
+
+  it('destroyed transport never answers an in-flight request', async () => {
+    const host = makeFakeWindow();
+    const widget = makeFakeWindow();
+    (globalThis as Record<string, unknown>).window = host;
+
+    let release: (value: unknown) => void = () => undefined;
+    const slow = new Promise((resolve) => { release = resolve; });
+    let failLater: (reason: Error) => void = () => undefined;
+    const slowFailure = new Promise((_, reject) => { failLater = reject; });
+    const onSend = vi.fn();
+    const transport = new PostMessageTransport({ targetWindow: widget as unknown as Window, targetOrigin: '*', onSend });
+    transport.onRequest((method) => (method === 'tools/call' ? slow : slowFailure));
+
+    deliver(host, { jsonrpc: '2.0', id: 'in-flight', method: 'tools/call', params: {} }, widget);
+    deliver(host, { jsonrpc: '2.0', id: 'in-flight-2', method: 'ui/message', params: {} }, widget);
+    await flush();
+    expect(widget.posted).toHaveLength(0);
+
+    transport.destroy();
+    release({ content: [{ type: 'text', text: 'late' }] });
+    failLater(new Error('late failure'));
+    await flush();
+    await flush();
+
+    expect(widget.posted).toHaveLength(0);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+});
+
+// =============================================================================
 // Server error text reaches the widget (gap 7)
 // =============================================================================
 

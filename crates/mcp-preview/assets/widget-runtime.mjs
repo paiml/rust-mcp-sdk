@@ -925,6 +925,12 @@ var PostMessageTransport = class {
     this._messageHandler = null;
     this._notificationHandler = null;
     this._requestHandler = null;
+    /**
+     * Set by `destroy()`. A request handler that settles afterwards posts
+     * nothing, so a reply never reaches the next document loaded in the same
+     * frame (an iframe's window persists across `srcdoc` loads).
+     */
+    this._destroyed = false;
     this._targetWindow = options.targetWindow;
     this._targetOrigin = options.targetOrigin;
     this._timeout = options.timeout ?? 3e4;
@@ -1010,6 +1016,7 @@ var PostMessageTransport = class {
    * Clean up event listeners and reject all pending requests.
    */
   destroy() {
+    this._destroyed = true;
     if (this._messageHandler) {
       window.removeEventListener("message", this._messageHandler);
       this._messageHandler = null;
@@ -1036,6 +1043,9 @@ var PostMessageTransport = class {
     this._targetWindow.postMessage(message, this._targetOrigin);
   }
   _handleMessage(event) {
+    if (event.source !== this._targetWindow) {
+      return;
+    }
     if (this._targetOrigin !== "*" && event.origin !== this._targetOrigin && event.origin !== "null") {
       return;
     }
@@ -1083,8 +1093,14 @@ var PostMessageTransport = class {
       return;
     }
     this._requestHandler(request.method, request.params).then((result) => {
+      if (this._destroyed) {
+        return;
+      }
       this.respond(request.id, result);
     }).catch((err) => {
+      if (this._destroyed) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       this.respond(request.id, void 0, {
         code: -32e3,
