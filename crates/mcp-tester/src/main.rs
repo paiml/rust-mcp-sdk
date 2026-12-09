@@ -4,6 +4,11 @@ use colored::*;
 use std::time::Duration;
 
 mod app_validator;
+// The binary reaches the assertion helpers only through the scenario executor;
+// the library exports the full public surface. Same two-crate reason as the
+// allow on `era_diff` below: scoped to this module, never crate-wide.
+#[allow(dead_code)]
+mod assertions;
 mod diagnostics;
 // The dual-run pair (Phase 117): `conformance::ConformanceRunner::run_dual`
 // needs both, so the binary must declare them alongside the library barrel.
@@ -510,23 +515,7 @@ async fn dispatch_command(cli: &Cli, oauth_config: OAuthConfigTuple) -> Result<T
             url,
             file,
             detailed,
-        } => {
-            // Load (and, for a visual scenario, refuse) BEFORE any OAuth
-            // discovery or server connection: D-05 refuses before step 1.
-            let scenario = load_scenario_for_this_build(file)?;
-            let oauth = create_oauth_from_config(url, &oauth_config).await?;
-            run_scenario(
-                url,
-                scenario,
-                *detailed || cli.verbose > 0,
-                cli.timeout,
-                cli.insecure,
-                cli.api_key.as_deref(),
-                cli.transport.as_deref(),
-                oauth.clone(),
-            )
-            .await
-        },
+        } => run_scenario_command(cli, url, file, *detailed, &oauth_config).await,
         Commands::Apps {
             url,
             mode,
@@ -1328,6 +1317,31 @@ async fn run_apps_validation(
     }
 
     Ok(report)
+}
+
+/// The `scenario` subcommand: load (and, for a visual scenario, refuse) the
+/// file BEFORE any OAuth discovery or server connection, so D-05 refuses
+/// before step 1 without touching the network.
+async fn run_scenario_command(
+    cli: &Cli,
+    url: &str,
+    file: &str,
+    detailed: bool,
+    oauth_config: &OAuthConfigTuple,
+) -> Result<TestReport> {
+    let scenario = load_scenario_for_this_build(file)?;
+    let oauth = create_oauth_from_config(url, oauth_config).await?;
+    run_scenario(
+        url,
+        scenario,
+        detailed || cli.verbose > 0,
+        cli.timeout,
+        cli.insecure,
+        cli.api_key.as_deref(),
+        cli.transport.as_deref(),
+        oauth,
+    )
+    .await
 }
 
 /// Load a scenario file and refuse it when it has UI steps (D-05): this

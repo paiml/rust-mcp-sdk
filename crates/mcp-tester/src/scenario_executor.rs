@@ -1,13 +1,13 @@
 use anyhow::Result;
 use colored::*;
-use regex::Regex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
+use crate::assertions::{self, SubstitutionMode};
 use crate::scenario::{
-    no_browser_driver_refusal, Assertion, AssertionResult, Comparison, Operation, ScenarioResult,
+    no_browser_driver_refusal, Assertion, AssertionResult, Operation, PreviewCall, ScenarioResult,
     StepResult, TestScenario, TestStep,
 };
 use crate::tester::ServerTester;
@@ -17,6 +17,8 @@ pub struct ScenarioExecutor<'a> {
     tester: &'a mut ServerTester,
     variables: HashMap<String, Value>,
     verbose: bool,
+    /// Chosen once per scenario from `requires_ui()` (Execution rule E3)
+    mode: SubstitutionMode,
 }
 
 impl<'a> ScenarioExecutor<'a> {
@@ -25,7 +27,19 @@ impl<'a> ScenarioExecutor<'a> {
             tester,
             variables: HashMap::new(),
             verbose,
+            mode: SubstitutionMode::Legacy,
         }
+    }
+
+    /// Load a scenario's variables and pick its substitution mode: a scenario
+    /// with no UI step keeps the legacy semantics (Execution rule E3)
+    fn prepare(&mut self, scenario: &TestScenario) {
+        self.variables = scenario.variables.clone();
+        self.mode = if scenario.requires_ui() {
+            SubstitutionMode::Visual
+        } else {
+            SubstitutionMode::Legacy
+        };
     }
 
     /// Execute a test scenario
@@ -54,8 +68,8 @@ impl<'a> ScenarioExecutor<'a> {
             println!();
         }
 
-        // Initialize variables from scenario
-        self.variables = scenario.variables.clone();
+        // Initialize variables and the substitution mode from the scenario
+        self.prepare(&scenario);
 
         let mut step_results = Vec::new();
         let mut steps_completed = 0;
@@ -444,380 +458,107 @@ impl<'a> ScenarioExecutor<'a> {
 
     /// Substitute variables in operation parameters
     fn substitute_variables_in_operation(&self, operation: &Operation) -> Result<Operation> {
+        let text = |v: &str| assertions::substitute_str(v, &self.variables, self.mode);
+        let json = |v: &Value| assertions::substitute_json(v, &self.variables, self.mode);
         match operation {
             Operation::ToolCall { tool, arguments } => Ok(Operation::ToolCall {
-                tool: self.substitute_string(tool)?,
-                arguments: self.substitute_value(arguments)?,
+                tool: text(tool),
+                arguments: json(arguments),
             }),
-            Operation::ReadResource { uri } => Ok(Operation::ReadResource {
-                uri: self.substitute_string(uri)?,
-            }),
+            Operation::ReadResource { uri } => Ok(Operation::ReadResource { uri: text(uri) }),
             Operation::GetPrompt { name, arguments } => Ok(Operation::GetPrompt {
-                name: self.substitute_string(name)?,
-                arguments: self.substitute_value(arguments)?,
+                name: text(name),
+                arguments: json(arguments),
             }),
             Operation::Custom { method, params } => Ok(Operation::Custom {
-                method: self.substitute_string(method)?,
-                params: self.substitute_value(params)?,
+                method: text(method),
+                params: json(params),
             }),
             Operation::SetVariable { name, value } => Ok(Operation::SetVariable {
                 name: name.clone(),
-                value: self.substitute_value(value)?,
+                value: json(value),
             }),
+            ui if ui.is_ui() => Ok(self.substitute_variables_in_ui_operation(ui)),
             other => Ok(other.clone()),
         }
     }
 
-    /// Substitute variables in a string value
-    fn substitute_string(&self, s: &str) -> Result<String> {
-        let mut result = s.to_string();
-        let var_regex = Regex::new(r"\$\{([^}]+)\}").unwrap();
-
-        for cap in var_regex.captures_iter(s) {
-            let var_name = &cap[1];
-            if let Some(value) = self.variables.get(var_name) {
-                let value_str = match value {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
-                result = result.replace(&cap[0], &value_str);
-            }
+    /// Substitute variables in the JSON-carrying parts of a UI operation:
+    /// `ui_open` arguments, every `with` value and every `preview_script`
+    /// argument. `judge` and the rest pass through unchanged.
+    fn substitute_variables_in_ui_operation(&self, operation: &Operation) -> Operation {
+        let json = |v: &Value| assertions::substitute_json(v, &self.variables, self.mode);
+        let with = |w: &BTreeMap<String, Value>| -> BTreeMap<String, Value> {
+            w.iter().map(|(k, v)| (k.clone(), json(v))).collect()
+        };
+        match operation {
+            Operation::UiOpen {
+                tool,
+                arguments,
+                ready,
+            } => Operation::UiOpen {
+                tool: tool.clone(),
+                arguments: json(arguments),
+                ready: ready.clone(),
+            },
+            Operation::UiTap { target, with_ } => Operation::UiTap {
+                target: target.clone(),
+                with_: with(with_),
+            },
+            Operation::UiObserveStates {
+                target,
+                with_,
+                attr,
+            } => Operation::UiObserveStates {
+                target: target.clone(),
+                with_: with(with_),
+                attr: attr.clone(),
+            },
+            Operation::UiObserveAttr {
+                target,
+                with_,
+                attr,
+            } => Operation::UiObserveAttr {
+                target: target.clone(),
+                with_: with(with_),
+                attr: attr.clone(),
+            },
+            Operation::UiObserveText { target, with_ } => Operation::UiObserveText {
+                target: target.clone(),
+                with_: with(with_),
+            },
+            Operation::ModelTurn {
+                say,
+                preview_script,
+            } => Operation::ModelTurn {
+                say: say.clone(),
+                preview_script: preview_script
+                    .iter()
+                    .map(|call| PreviewCall {
+                        tool: call.tool.clone(),
+                        arguments: json(&call.arguments),
+                    })
+                    .collect(),
+            },
+            other => other.clone(),
         }
-
-        Ok(result)
     }
 
-    /// Substitute variables in a JSON value
-    fn substitute_value(&self, value: &Value) -> Result<Value> {
-        match value {
-            Value::String(s) => Ok(Value::String(self.substitute_string(s)?)),
-            Value::Object(map) => {
-                let mut new_map = serde_json::Map::new();
-                for (k, v) in map {
-                    new_map.insert(k.clone(), self.substitute_value(v)?);
-                }
-                Ok(Value::Object(new_map))
-            },
-            Value::Array(arr) => {
-                let mut new_arr = Vec::new();
-                for v in arr {
-                    new_arr.push(self.substitute_value(v)?);
-                }
-                Ok(Value::Array(new_arr))
-            },
-            other => Ok(other.clone()),
-        }
-    }
-
-    /// Run assertions against a response
+    /// Run assertions against a response. Expected values are interpolated
+    /// first in a visual scenario; a legacy scenario compares them literally.
     async fn run_assertions(
         &self,
         assertions: &[Assertion],
         response: &Value,
     ) -> Vec<AssertionResult> {
-        let mut results = Vec::new();
-
-        for assertion in assertions {
-            let result = self.evaluate_assertion(assertion, response);
-            results.push(result);
-        }
-
-        results
-    }
-
-    /// Evaluate a single assertion
-    fn evaluate_assertion(&self, assertion: &Assertion, response: &Value) -> AssertionResult {
-        match assertion {
-            Assertion::Equals {
-                path,
-                value,
-                ignore_case,
-            } => {
-                let actual = self.get_value_at_path(response, path);
-                let passed = if *ignore_case {
-                    // Case-insensitive comparison for strings
-                    match (&actual, value) {
-                        (Some(Value::String(a)), Value::String(b)) => {
-                            a.to_lowercase() == b.to_lowercase()
-                        },
-                        _ => actual.as_ref() == Some(&value),
-                    }
-                } else {
-                    actual.as_ref() == Some(&value)
-                };
-
-                AssertionResult {
-                    assertion: format!("Equals: {} == {:?}", path, value),
-                    passed,
-                    actual_value: actual.cloned(),
-                    expected_value: Some(value.clone()),
-                    message: if !passed {
-                        Some(format!("Expected {} to equal {:?}", path, value))
-                    } else {
-                        None
-                    },
-                }
-            },
-
-            Assertion::Contains {
-                path,
-                value,
-                ignore_case,
-            } => {
-                let actual = self.get_value_at_path(response, path);
-                let passed = match actual {
-                    Some(Value::String(s)) => {
-                        if *ignore_case {
-                            s.to_lowercase().contains(&value.to_lowercase())
-                        } else {
-                            s.contains(value)
-                        }
-                    },
-                    Some(Value::Array(arr)) => arr.iter().any(|v| {
-                        if let Value::String(s) = v {
-                            if *ignore_case {
-                                s.to_lowercase() == value.to_lowercase()
-                            } else {
-                                s == value
-                            }
-                        } else {
-                            false
-                        }
-                    }),
-                    _ => false,
-                };
-
-                AssertionResult {
-                    assertion: format!("Contains: {} contains '{}'", path, value),
-                    passed,
-                    actual_value: actual.cloned(),
-                    expected_value: Some(Value::String(value.clone())),
-                    message: if !passed {
-                        Some(format!("Expected {} to contain '{}'", path, value))
-                    } else {
-                        None
-                    },
-                }
-            },
-
-            Assertion::Matches { path, pattern } => {
-                let regex = match Regex::new(pattern) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        return AssertionResult {
-                            assertion: format!("Matches: {} ~ /{}/", path, pattern),
-                            passed: false,
-                            actual_value: None,
-                            expected_value: None,
-                            message: Some(format!("Invalid regex pattern: {}", e)),
-                        };
-                    },
-                };
-
-                let actual = self.get_value_at_path(response, path);
-                let passed = match actual {
-                    Some(Value::String(s)) => regex.is_match(s),
-                    _ => false,
-                };
-
-                AssertionResult {
-                    assertion: format!("Matches: {} ~ /{}/", path, pattern),
-                    passed,
-                    actual_value: actual.cloned(),
-                    expected_value: Some(Value::String(pattern.clone())),
-                    message: if !passed {
-                        Some(format!("Expected {} to match pattern /{}/", path, pattern))
-                    } else {
-                        None
-                    },
-                }
-            },
-
-            Assertion::Exists { path } => {
-                let actual = self.get_value_at_path(response, path);
-                let passed = actual.is_some() && actual != Some(&Value::Null);
-
-                AssertionResult {
-                    assertion: format!("Exists: {}", path),
-                    passed,
-                    actual_value: actual.cloned(),
-                    expected_value: None,
-                    message: if !passed {
-                        Some(format!("Expected {} to exist", path))
-                    } else {
-                        None
-                    },
-                }
-            },
-
-            Assertion::NotExists { path } => {
-                let actual = self.get_value_at_path(response, path);
-                let passed = actual.is_none() || actual == Some(&Value::Null);
-
-                AssertionResult {
-                    assertion: format!("NotExists: {}", path),
-                    passed,
-                    actual_value: actual.cloned(),
-                    expected_value: None,
-                    message: if !passed {
-                        Some(format!("Expected {} to not exist", path))
-                    } else {
-                        None
-                    },
-                }
-            },
-
-            Assertion::Success => {
-                let has_error = response
-                    .get("error")
-                    .and_then(|e| if e.is_null() { None } else { Some(e) })
-                    .is_some();
-                AssertionResult {
-                    assertion: "Success".to_string(),
-                    passed: !has_error,
-                    actual_value: response.get("error").cloned(),
-                    expected_value: None,
-                    message: if has_error {
-                        Some("Expected successful response without error".to_string())
-                    } else {
-                        None
-                    },
-                }
-            },
-
-            Assertion::Failure => {
-                let has_error = response
-                    .get("error")
-                    .and_then(|e| if e.is_null() { None } else { Some(e) })
-                    .is_some();
-                AssertionResult {
-                    assertion: "Failure".to_string(),
-                    passed: has_error,
-                    actual_value: response.get("error").cloned(),
-                    expected_value: None,
-                    message: if !has_error {
-                        Some("Expected failure response with error".to_string())
-                    } else {
-                        None
-                    },
-                }
-            },
-
-            Assertion::ArrayLength { path, comparison } => {
-                let actual = self.get_value_at_path(response, path);
-                let length = match actual {
-                    Some(Value::Array(arr)) => Some(arr.len() as f64),
-                    _ => None,
-                };
-
-                let passed = if let Some(len) = length {
-                    self.evaluate_comparison(len, comparison)
-                } else {
-                    false
-                };
-
-                AssertionResult {
-                    assertion: format!("ArrayLength: {} {:?}", path, comparison),
-                    passed,
-                    actual_value: length.map(|l| json!(l)),
-                    expected_value: None,
-                    message: if !passed {
-                        Some(format!("Array length assertion failed for {}", path))
-                    } else {
-                        None
-                    },
-                }
-            },
-
-            Assertion::Numeric { path, comparison } => {
-                let actual = self.get_value_at_path(response, path);
-                let number = match actual {
-                    Some(Value::Number(n)) => n.as_f64(),
-                    _ => None,
-                };
-
-                let passed = if let Some(num) = number {
-                    self.evaluate_comparison(num, comparison)
-                } else {
-                    false
-                };
-
-                AssertionResult {
-                    assertion: format!("Numeric: {} {:?}", path, comparison),
-                    passed,
-                    actual_value: actual.cloned(),
-                    expected_value: None,
-                    message: if !passed {
-                        Some(format!("Numeric assertion failed for {}", path))
-                    } else {
-                        None
-                    },
-                }
-            },
-
-            Assertion::JsonPath {
-                expression,
-                expected,
-            } => {
-                // Note: Full JSONPath support would require an external crate
-                // For now, we'll treat it as a simple path
-                let actual = self.get_value_at_path(response, expression);
-                let passed = match expected {
-                    Some(exp) => actual.as_ref() == Some(&exp),
-                    None => actual.is_some(),
-                };
-
-                AssertionResult {
-                    assertion: format!("JsonPath: {}", expression),
-                    passed,
-                    actual_value: actual.cloned(),
-                    expected_value: expected.clone(),
-                    message: if !passed {
-                        Some(format!("JSONPath assertion failed for {}", expression))
-                    } else {
-                        None
-                    },
-                }
-            },
-        }
-    }
-
-    /// Get value at a path in the JSON response
-    fn get_value_at_path<'b>(&self, value: &'b Value, path: &str) -> Option<&'b Value> {
-        let parts: Vec<&str> = path.split('.').collect();
-        let mut current = value;
-
-        for part in parts {
-            // Handle array indices like "items[0]"
-            if let Some(bracket_pos) = part.find('[') {
-                let field = &part[..bracket_pos];
-                let index_str = &part[bracket_pos + 1..part.len() - 1];
-
-                current = current.get(field)?;
-                if let Ok(index) = index_str.parse::<usize>() {
-                    current = current.get(index)?;
-                } else {
-                    return None;
-                }
-            } else {
-                current = current.get(part)?;
-            }
-        }
-
-        Some(current)
-    }
-
-    /// Evaluate a numeric comparison
-    fn evaluate_comparison(&self, value: f64, comparison: &Comparison) -> bool {
-        match comparison {
-            Comparison::Equals(v) => (value - v).abs() < f64::EPSILON,
-            Comparison::NotEquals(v) => (value - v).abs() >= f64::EPSILON,
-            Comparison::GreaterThan(v) => value > *v,
-            Comparison::GreaterThanOrEqual(v) => value >= *v,
-            Comparison::LessThan(v) => value < *v,
-            Comparison::LessThanOrEqual(v) => value <= *v,
-            Comparison::Between { min, max } => value >= *min && value <= *max,
-        }
+        assertions
+            .iter()
+            .map(|assertion| {
+                let assertion =
+                    assertions::interpolate_assertion(assertion, &self.variables, self.mode);
+                assertions::evaluate_assertion(&assertion, response)
+            })
+            .collect()
     }
 
     /// Print a summary of the scenario execution
@@ -917,5 +658,109 @@ mod tests {
             .await
             .expect_err("a driverless build must refuse a visual scenario");
         assert_eq!(Some(err.to_string()), w6_w8().ui_refusal_message());
+    }
+
+    /// A one-step scenario with `variables`; `visual` adds a UI cleanup step so
+    /// that `requires_ui()` is true while step 0 stays the same
+    fn scenario_with(variables: Value, step: Value, visual: bool) -> TestScenario {
+        let mut doc = json!({
+            "name": "frozen",
+            "variables": variables,
+            "steps": [step],
+        });
+        if visual {
+            doc["cleanup"] =
+                json!([{ "name": "ask", "operation": { "type": "judge", "question": "ok?" } }]);
+        }
+        serde_json::from_value(doc).expect("test scenario")
+    }
+
+    fn substituted_arguments(scenario: &TestScenario) -> Value {
+        let mut tester = offline_tester();
+        let mut executor = ScenarioExecutor::new(&mut tester, false);
+        executor.prepare(scenario);
+        match executor
+            .substitute_variables_in_operation(&scenario.steps[0].operation)
+            .unwrap()
+        {
+            Operation::ToolCall { arguments, .. } => arguments,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    async fn assertions_pass(scenario: &TestScenario, response: &Value) -> bool {
+        let mut tester = offline_tester();
+        let mut executor = ScenarioExecutor::new(&mut tester, false);
+        executor.prepare(scenario);
+        executor
+            .run_assertions(&scenario.steps[0].assertions, response)
+            .await
+            .iter()
+            .all(|r| r.passed)
+    }
+
+    fn tool_step(arg: &str) -> Value {
+        json!({ "name": "call", "operation": { "type": "tool_call", "tool": "t", "arguments": { "n": arg } } })
+    }
+
+    #[test]
+    fn legacy_frozen_typed_arg_stays_string() {
+        let legacy = scenario_with(json!({"count": 3}), tool_step("${count}"), false);
+        assert!(!legacy.requires_ui());
+        assert_eq!(substituted_arguments(&legacy), json!({"n": "3"}));
+
+        let visual = scenario_with(json!({"count": 3}), tool_step("${count}"), true);
+        assert!(visual.requires_ui());
+        assert_eq!(substituted_arguments(&visual), json!({"n": 3}));
+    }
+
+    #[tokio::test]
+    async fn legacy_frozen_assertion_literal_not_interpolated() {
+        let step = json!({
+            "name": "call",
+            "operation": { "type": "list_tools" },
+            "assertions": [{ "type": "contains", "path": "text", "value": "${x}" }],
+        });
+        let response = json!({ "text": "literal ${x} here" });
+        let legacy = scenario_with(json!({"x": "hello"}), step.clone(), false);
+        assert!(
+            assertions_pass(&legacy, &response).await,
+            "legacy compares `${{x}}` literally"
+        );
+        let visual = scenario_with(json!({"x": "hello"}), step, true);
+        assert!(
+            !assertions_pass(&visual, &response).await,
+            "visual interpolates `${{x}}` to `hello`"
+        );
+    }
+
+    #[test]
+    fn legacy_frozen_dotted_token_left_literal() {
+        let legacy = scenario_with(json!({"a": {"b": 1}}), tool_step("${a.b}"), false);
+        assert_eq!(substituted_arguments(&legacy), json!({"n": "${a.b}"}));
+
+        let visual = scenario_with(json!({"a": {"b": 1}}), tool_step("${a.b}"), true);
+        assert_eq!(substituted_arguments(&visual), json!({"n": 1}));
+    }
+
+    #[test]
+    fn visual_schema_ui_arguments_substituted() {
+        let mut scenario = w6_w8();
+        scenario
+            .variables
+            .insert("second_card".into(), json!({"value": "ep-2"}));
+        let mut tester = offline_tester();
+        let mut executor = ScenarioExecutor::new(&mut tester, false);
+        executor.prepare(&scenario);
+        let model_turn = &scenario.steps[9].operation;
+        match executor
+            .substitute_variables_in_operation(model_turn)
+            .unwrap()
+        {
+            Operation::ModelTurn { preview_script, .. } => {
+                assert_eq!(preview_script[0].arguments, json!({"id": "ep-2"}));
+            },
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

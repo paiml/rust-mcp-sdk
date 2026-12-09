@@ -47,6 +47,7 @@
 
 // Re-export key modules
 pub mod app_validator;
+pub mod assertions;
 pub mod conformance;
 pub mod diagnostics;
 pub mod era_diff;

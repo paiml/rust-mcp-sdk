@@ -194,3 +194,70 @@ proptest! {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Phase 130 (D-02): public assertion helpers used by visual scenarios.
+// ---------------------------------------------------------------------------
+
+mod visual_assertions {
+    use mcp_tester::assertions::{
+        get_value_at_path, substitute_json, substitute_str, SubstitutionMode,
+    };
+    use proptest::prelude::*;
+    use serde_json::{json, Value};
+    use std::collections::HashMap;
+
+    proptest! {
+        /// For any vector and any in-range index, `a.{i}` is `v[i]`.
+        #[test]
+        fn visual_path_numeric_segment_indexes_arrays(
+            v in proptest::collection::vec(any::<i64>(), 1..32),
+            seed in any::<usize>(),
+        ) {
+            let i = seed % v.len();
+            let doc = json!({ "a": v.clone() });
+            let path = format!("a.{i}");
+            prop_assert_eq!(get_value_at_path(&doc, &path), Some(&Value::from(v[i])));
+        }
+
+        /// A whole `${v}` token keeps the variable's JSON type in visual mode.
+        #[test]
+        fn visual_subst_whole_token_keeps_type(n in any::<i64>()) {
+            let vars: HashMap<String, Value> = [("v".to_string(), Value::from(n))].into();
+            prop_assert_eq!(
+                substitute_json(&json!("${v}"), &vars, SubstitutionMode::Visual),
+                Value::from(n)
+            );
+        }
+
+        /// An unknown token is left literal in both modes.
+        #[test]
+        fn visual_subst_unknown_token_left_literal(
+            name in "[a-z_][a-z0-9_]{0,10}(\\.[a-z0-9_]{1,6})?",
+        ) {
+            let vars: HashMap<String, Value> = HashMap::new();
+            let token = format!("${{{name}}}");
+            for mode in [SubstitutionMode::Legacy, SubstitutionMode::Visual] {
+                prop_assert_eq!(substitute_str(&token, &vars, mode), token.clone());
+                prop_assert_eq!(
+                    substitute_json(&json!(token.clone()), &vars, mode),
+                    json!(token.clone())
+                );
+            }
+        }
+
+        /// `get_value_at_path` returns, without panicking, for any path at all.
+        #[test]
+        fn visual_path_any_string_never_panics(
+            path in prop_oneof![".{0,40}", "[a-z0-9.\\[\\]]{0,40}"],
+        ) {
+            let doc = json!({
+                "a": [1, {"b": [2, 3]}],
+                "": [4],
+                "0": {"x": "y"},
+                "items": [{"id": 1}],
+            });
+            let _ = get_value_at_path(&doc, &path);
+        }
+    }
+}
