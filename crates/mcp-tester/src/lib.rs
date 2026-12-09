@@ -59,6 +59,7 @@ pub mod scenario_executor;
 pub mod scenario_generator;
 pub mod tester;
 pub mod validators;
+pub mod visual_core;
 
 // OAuth support -- re-exported from core SDK
 pub use app_validator::{AppValidationMode, AppValidator};

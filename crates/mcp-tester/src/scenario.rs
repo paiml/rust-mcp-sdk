@@ -6,6 +6,8 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::visual_core::StepStatus;
+
 /// Represents a test scenario file that defines a sequence of MCP operations
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TestScenario {
@@ -375,6 +377,19 @@ pub struct StepResult {
     pub response: Option<Value>,
     pub assertion_results: Vec<AssertionResult>,
     pub error: Option<String>,
+    /// The D-03 status. Set by `execute_reported`; legacy `execute` leaves
+    /// it unset so its output is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<StepStatus>,
+    /// The step's `intent`, copied from the scenario
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
+    /// The step's `hosts`, copied from the scenario
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    /// Evidence files for this step, relative to the run directory (D-15)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<String>,
 }
 
 /// Result of evaluating an assertion
@@ -453,7 +468,7 @@ impl TestScenario {
     }
 
     /// The three step lists in execution order, with their section names
-    fn sections(&self) -> [(&'static str, &[TestStep]); 3] {
+    pub(crate) fn sections(&self) -> [(&'static str, &[TestStep]); 3] {
         [
             ("setup", self.setup.as_slice()),
             ("steps", self.steps.as_slice()),

@@ -26,10 +26,19 @@ mod era_diff;
 mod era_observations;
 mod report;
 mod scenario;
+// The visual execution surface (`execute_reported`, `with_ui_driver`,
+// `with_artifacts`) and the visual_core seam are library entry points: the
+// cargo-pmcp runner drives them, while this binary only reaches the legacy
+// `execute` path and refuses visual files (D-05). Same two-crate reason as the
+// allows on `assertions` and `era_diff`: scoped to these modules, never
+// crate-wide.
+#[allow(dead_code)]
 mod scenario_executor;
 mod scenario_generator;
 mod tester;
 mod validators;
+#[allow(dead_code)]
+mod visual_core;
 
 mod conformance;
 

@@ -1,0 +1,633 @@
+//! The always-compiled half of visual scenario execution (Phase 130).
+//!
+//! This module defines the browser-driver seam ([`UiDriver`]), the per-step
+//! status vocabulary ([`StepStatus`], D-03), the shared bridge-log schema
+//! ([`LogEntry`], [`BridgeLogSlice`]), the run report ([`ScenarioRunReport`],
+//! D-14) and every decision the visual runner makes that can be a pure
+//! function: selector resolution and the exactly-one rule, which steps run on
+//! preview, the bridge observation shape and the exit code (D-16).
+//!
+//! It names no browser crate (D-05): a Chrome driver implements [`UiDriver`]
+//! elsewhere, behind a cargo feature, and this crate's default build compiles
+//! the seam without it. Futures are boxed ([`UiFuture`]) so that the trait is
+//! object safe without an `async-trait` dependency.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+use crate::scenario::{Operation, ScenarioResult};
+
+/// The boxed future every [`UiDriver`] method returns.
+pub type UiFuture<'a, T> = Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send + 'a>>;
+
+/// Where a tap landed, in CSS pixels of the widget frame.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TapPoint {
+    /// Horizontal position
+    pub x: f64,
+    /// Vertical position
+    pub y: f64,
+}
+
+/// The JSON-RPC shape of one bridge-log entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    /// Carries an `id` and a `method`
+    Request,
+    /// Carries an `id` and a `result` or `error`
+    Response,
+    /// Carries a `method` and no `id`
+    Notification,
+}
+
+/// One message that crossed the host/widget bridge.
+///
+/// This is the ONE bridge-log schema shared by mcp-tester (this module), the
+/// mcp-preview host page's automation API and the Chrome driver. Decisions
+/// read `method`, never `label`, which is display text only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogEntry {
+    /// Monotonically increasing per page, never reused
+    pub seq: u64,
+    /// Page-clock time in milliseconds
+    pub t: u64,
+    /// Widget document generation; the host increments it on every `srcdoc` load
+    pub epoch: u64,
+    /// True for widget-to-host traffic
+    pub incoming: bool,
+    /// Request, response or notification
+    pub kind: EntryKind,
+    /// The JSON-RPC id, or `None`
+    #[serde(default)]
+    pub id: Option<Value>,
+    /// The protocol method; on a response, the method of the request it
+    /// answers when the host knows it
+    #[serde(default)]
+    pub method: Option<String>,
+    /// Display text only; no decision reads it
+    #[serde(default)]
+    pub label: Option<String>,
+    /// The message itself
+    #[serde(default)]
+    pub raw: Value,
+}
+
+/// A read of the bridge log from some `seq` onward.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BridgeLogSlice {
+    /// Entries at or after the requested `seq`, in `seq` order
+    pub entries: Vec<LogEntry>,
+    /// Entries at or after the requested `seq` that the host evicted from its
+    /// capped buffer
+    #[serde(default)]
+    pub dropped: u64,
+    /// The `seq` the next entry will carry
+    pub next_seq: u64,
+}
+
+/// The browser primitives a visual scenario needs.
+///
+/// Implementations live outside this crate's default build (D-05). Every
+/// method returns a boxed future so that the trait is object safe; the
+/// executor borrows a driver as `&mut dyn UiDriver`.
+pub trait UiDriver: Send {
+    /// Call `tool` so that its widget renders, then wait, IN THE NEW widget
+    /// document, until exactly one element matches `ready_css`. When the
+    /// timeout ends, fail with a [`SelectorError`] of kind
+    /// [`SelectorErrorKind::NotFound`] or [`SelectorErrorKind::Ambiguous`].
+    fn open<'a>(
+        &'a mut self,
+        tool: &'a str,
+        arguments: &'a Value,
+        ready_css: &'a str,
+    ) -> UiFuture<'a, ()>;
+
+    /// How many elements of the widget document match `css`. Fails with a
+    /// [`SelectorError`] of kind [`SelectorErrorKind::Syntax`] when the
+    /// browser rejects the CSS.
+    fn count<'a>(&'a mut self, css: &'a str) -> UiFuture<'a, usize>;
+
+    /// Tap the one element matching `css`, then settle (D-04).
+    fn tap<'a>(&'a mut self, css: &'a str) -> UiFuture<'a, TapPoint>;
+
+    /// Every value `attr` took on the element since the step began.
+    fn states<'a>(&'a mut self, css: &'a str, attr: &'a str) -> UiFuture<'a, Vec<Value>>;
+
+    /// The current value of `attr` on the element (`null` when absent).
+    fn attr<'a>(&'a mut self, css: &'a str, attr: &'a str) -> UiFuture<'a, Value>;
+
+    /// The trimmed text content of the element.
+    fn text<'a>(&'a mut self, css: &'a str) -> UiFuture<'a, String>;
+
+    /// The bridge log from `since_seq` onward, across every epoch.
+    fn bridge_log(&mut self, since_seq: u64) -> UiFuture<'_, BridgeLogSlice>;
+
+    /// A host-initiated tool call (what a model would do), then settle.
+    fn host_call<'a>(&'a mut self, tool: &'a str, arguments: &'a Value) -> UiFuture<'a, ()>;
+
+    /// True once [`UiDriver::open`] has rendered a widget.
+    fn has_frame(&mut self) -> UiFuture<'_, bool>;
+
+    /// Mark the start of a step: returns the bridge log's current `next_seq`.
+    fn begin_step(&mut self) -> UiFuture<'_, u64>;
+
+    /// Write evidence for a step into `dir` (screenshot, DOM, the bridge-log
+    /// slice since `since_seq`, and the target's state history when
+    /// `target_css` is given). Returns the paths written.
+    fn capture_evidence<'a>(
+        &'a mut self,
+        dir: &'a Path,
+        target_css: Option<&'a str>,
+        since_seq: u64,
+    ) -> UiFuture<'a, Vec<PathBuf>>;
+}
+
+/// The status of one reported step (D-03, D-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    /// Executed, and every assertion held
+    Pass,
+    /// Executed, and an operation failed or an assertion did not hold
+    Fail,
+    /// A selector did not resolve to exactly one element ("fix the test")
+    SelectorError,
+    /// Not run on preview: a `judge`, or a step whose `hosts` excludes preview
+    RealHostOnly,
+    /// Not run, because an earlier step in the same scenario halted it
+    Blocked,
+}
+
+impl StepStatus {
+    /// True for the statuses of a step that actually ran
+    pub fn is_executed(self) -> bool {
+        matches!(self, Self::Pass | Self::Fail | Self::SelectorError)
+    }
+}
+
+/// What is wrong with a selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectorErrorKind {
+    /// The name is not a key of `selectors`
+    Undefined,
+    /// A `{key}` placeholder was left unfilled by the step's `with`
+    Unresolved,
+    /// The browser rejected the CSS
+    Syntax,
+    /// No element matched
+    NotFound,
+    /// More than one element matched (the count)
+    Ambiguous(usize),
+}
+
+/// The ONE typed path every selector problem takes to `selector_error`.
+///
+/// Drivers return it inside an `anyhow::Error`; the executor recognises it by
+/// `downcast_ref::<SelectorError>()`. A driver that only knows the CSS may
+/// leave `name` empty, and the executor fills in the selector's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectorError {
+    /// The selector's name in `selectors`
+    pub name: String,
+    /// The CSS it resolved to (the raw template when unresolved)
+    pub css: String,
+    /// What is wrong
+    pub kind: SelectorErrorKind,
+}
+
+impl SelectorError {
+    /// Build a selector error.
+    pub fn new(name: impl Into<String>, css: impl Into<String>, kind: SelectorErrorKind) -> Self {
+        Self {
+            name: name.into(),
+            css: css.into(),
+            kind,
+        }
+    }
+}
+
+impl fmt::Display for SelectorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, css) = (&self.name, &self.css);
+        match self.kind {
+            SelectorErrorKind::NotFound => write!(
+                f,
+                "selector `{name}` = {css} matched 0 elements, expected exactly 1"
+            ),
+            SelectorErrorKind::Ambiguous(n) => write!(
+                f,
+                "selector `{name}` = {css} matched {n} elements, expected exactly 1"
+            ),
+            SelectorErrorKind::Undefined => {
+                write!(f, "selector `{name}` is not defined in `selectors`")
+            },
+            SelectorErrorKind::Unresolved => write!(
+                f,
+                "selector `{name}` = {css} has an unfilled placeholder; give it a value in the \
+                 step's `with`"
+            ),
+            SelectorErrorKind::Syntax => {
+                write!(f, "selector `{name}` = {css} is not valid CSS")
+            },
+        }
+    }
+}
+
+impl std::error::Error for SelectorError {}
+
+/// The text a `with` value contributes to a selector: numbers without quotes,
+/// strings raw, anything else as JSON.
+fn placeholder_text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// A placeholder name: one or more ASCII letters, digits, `_` or `-`.
+fn is_placeholder_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Fill every `{key}` of `template` in ONE pass, so a filled value is never
+/// itself scanned for placeholders. Returns the text and whether any
+/// placeholder had no value.
+fn fill_placeholders(template: &str, with_: &BTreeMap<String, Value>) -> (String, bool) {
+    let mut out = String::with_capacity(template.len());
+    let mut unresolved = false;
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('}') {
+            Some(close) if is_placeholder_name(&after[..close]) => {
+                match with_.get(&after[..close]) {
+                    Some(value) => out.push_str(&placeholder_text(value)),
+                    None => {
+                        unresolved = true;
+                        out.push_str(&rest[open..open + close + 2]);
+                    },
+                }
+                rest = &after[close + 1..];
+            },
+            _ => {
+                out.push('{');
+                rest = after;
+            },
+        }
+    }
+    out.push_str(rest);
+    (out, unresolved)
+}
+
+/// Resolve a named selector to CSS, filling `{key}` placeholders from `with_`.
+///
+/// An unknown name is [`SelectorErrorKind::Undefined`]; a placeholder with no
+/// value is [`SelectorErrorKind::Unresolved`].
+pub fn resolve_selector(
+    selectors: &BTreeMap<String, String>,
+    name: &str,
+    with_: &BTreeMap<String, Value>,
+) -> Result<String, SelectorError> {
+    let template = selectors
+        .get(name)
+        .ok_or_else(|| SelectorError::new(name, "", SelectorErrorKind::Undefined))?;
+    let (css, unresolved) = fill_placeholders(template, with_);
+    if unresolved {
+        return Err(SelectorError::new(name, css, SelectorErrorKind::Unresolved));
+    }
+    Ok(css)
+}
+
+/// The exactly-one rule (D-03): Ok only when `count == 1`.
+pub fn classify_match_count(name: &str, css: &str, count: usize) -> Result<(), SelectorError> {
+    match count {
+        1 => Ok(()),
+        0 => Err(SelectorError::new(name, css, SelectorErrorKind::NotFound)),
+        n => Err(SelectorError::new(
+            name,
+            css,
+            SelectorErrorKind::Ambiguous(n),
+        )),
+    }
+}
+
+/// True when a step runs on the preview host: never for `judge` (D-03, D-06);
+/// otherwise when `hosts` is empty or names `preview`.
+pub fn step_runs_on_preview(hosts: &[String], op: &Operation) -> bool {
+    !matches!(op, Operation::Judge { .. })
+        && (hosts.is_empty() || hosts.iter().any(|h| h == "preview"))
+}
+
+/// A widget-sent request or notification for `method` (never a response, and
+/// never matched on `label`).
+fn is_widget_message(entry: &LogEntry, method: &str) -> bool {
+    entry.incoming && entry.kind != EntryKind::Response && entry.method.as_deref() == Some(method)
+}
+
+/// The `ui_observe_bridge` output over every incoming widget message of the
+/// page (all epochs): `{origin, method, count, messages,
+/// tool_calls_after_last}`. `tool_calls_after_last` counts incoming
+/// `tools/call` after the last matching message, and is null when none
+/// matched.
+pub fn bridge_observation(entries: &[LogEntry], method: &str) -> Value {
+    let mut ordered: Vec<&LogEntry> = entries.iter().collect();
+    ordered.sort_by_key(|e| e.seq);
+    let messages: Vec<Value> = ordered
+        .iter()
+        .filter(|e| is_widget_message(e, method))
+        .map(|e| e.raw.clone())
+        .collect();
+    let after = ordered
+        .iter()
+        .rposition(|e| is_widget_message(e, method))
+        .map(|last| {
+            ordered[last + 1..]
+                .iter()
+                .filter(|e| is_widget_message(e, "tools/call"))
+                .count()
+        });
+    json!({
+        "origin": "widget",
+        "method": method,
+        "count": messages.len(),
+        "messages": messages,
+        "tool_calls_after_last": after,
+    })
+}
+
+/// Step counts for one run (D-14). `executed` is `pass + fail + selector_error`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunTotals {
+    /// Steps that passed
+    pub pass: usize,
+    /// Steps that failed
+    pub fail: usize,
+    /// Steps whose selector did not match exactly one element
+    pub selector_error: usize,
+    /// Steps not run because an earlier step halted the scenario
+    pub blocked: usize,
+    /// Steps that only a real host can run
+    pub real_host_only: usize,
+    /// Steps that actually ran
+    pub executed: usize,
+}
+
+impl RunTotals {
+    /// Count one step status.
+    pub fn record(&mut self, status: StepStatus) {
+        match status {
+            StepStatus::Pass => self.pass += 1,
+            StepStatus::Fail => self.fail += 1,
+            StepStatus::SelectorError => self.selector_error += 1,
+            StepStatus::Blocked => self.blocked += 1,
+            StepStatus::RealHostOnly => self.real_host_only += 1,
+        }
+        if status.is_executed() {
+            self.executed += 1;
+        }
+    }
+}
+
+/// The process exit code (D-16): 2 for a selector error or a parse error
+/// ("fix the test"), else 1 for any fail or blocked step ("fix the app"),
+/// else 0. `real_host_only` never changes it.
+pub fn exit_code(totals: &RunTotals, parse_error: bool) -> i32 {
+    if parse_error || totals.selector_error > 0 {
+        2
+    } else if totals.fail > 0 || totals.blocked > 0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// The one report shape for a run, JSON steps and UI steps alike (D-14).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScenarioRunReport {
+    /// Always `"1"` for this shape
+    pub schema_version: String,
+    /// Identifies the run (also the evidence directory name)
+    pub run_id: String,
+    /// Where evidence was written, when anywhere
+    pub run_dir: Option<String>,
+    /// One result per scenario, in run order
+    pub scenarios: Vec<ScenarioResult>,
+    /// Step counts over every scenario
+    pub totals: RunTotals,
+    /// The D-16 exit code
+    pub exit_code: i32,
+    /// Run-level warnings (for example a failure with no widget frame)
+    pub warnings: Vec<String>,
+}
+
+/// The status of a step result; a result without one (from legacy
+/// `execute`) counts by its `success` flag.
+fn status_of(step: &crate::scenario::StepResult) -> StepStatus {
+    step.status.unwrap_or(if step.success {
+        StepStatus::Pass
+    } else {
+        StepStatus::Fail
+    })
+}
+
+impl ScenarioRunReport {
+    /// Build the report, computing totals from the step statuses and the exit
+    /// code from the totals.
+    pub fn from_results(
+        run_id: impl Into<String>,
+        run_dir: Option<String>,
+        scenarios: Vec<ScenarioResult>,
+        warnings: Vec<String>,
+        parse_error: bool,
+    ) -> Self {
+        let mut totals = RunTotals::default();
+        scenarios
+            .iter()
+            .flat_map(|s| s.step_results.iter())
+            .for_each(|step| totals.record(status_of(step)));
+        Self {
+            schema_version: "1".to_string(),
+            run_id: run_id.into(),
+            run_dir,
+            scenarios,
+            totals,
+            exit_code: exit_code(&totals, parse_error),
+            warnings,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn selectors() -> BTreeMap<String, String> {
+        [
+            ("card", "[data-testid=\"card\"]:nth-of-type({n})"),
+            ("named", "[data-name=\"{who}\"]"),
+            ("plain", "#x"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+    }
+
+    fn with(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn visual_core_resolve_fills_number_without_quotes() {
+        let css = resolve_selector(&selectors(), "card", &with(&[("n", json!(2))])).unwrap();
+        assert_eq!(css, "[data-testid=\"card\"]:nth-of-type(2)");
+    }
+
+    #[test]
+    fn visual_core_resolve_fills_string_raw() {
+        let css =
+            resolve_selector(&selectors(), "named", &with(&[("who", json!("ep-2"))])).unwrap();
+        assert_eq!(css, "[data-name=\"ep-2\"]");
+    }
+
+    #[test]
+    fn visual_core_resolve_unknown_and_unfilled() {
+        let undefined = resolve_selector(&selectors(), "nope", &BTreeMap::new()).unwrap_err();
+        assert_eq!(undefined.kind, SelectorErrorKind::Undefined);
+        let unresolved = resolve_selector(&selectors(), "card", &BTreeMap::new()).unwrap_err();
+        assert_eq!(unresolved.kind, SelectorErrorKind::Unresolved);
+        assert!(unresolved.to_string().contains("unfilled placeholder"));
+    }
+
+    #[test]
+    fn visual_core_value_is_not_rescanned() {
+        let css = resolve_selector(&selectors(), "named", &with(&[("who", json!("{n}"))])).unwrap();
+        assert_eq!(css, "[data-name=\"{n}\"]");
+    }
+
+    #[test]
+    fn visual_core_match_count_messages() {
+        assert!(classify_match_count("t", "#t", 1).is_ok());
+        let none = classify_match_count("t", "#t", 0).unwrap_err();
+        assert_eq!(
+            none.to_string(),
+            "selector `t` = #t matched 0 elements, expected exactly 1"
+        );
+        let many = classify_match_count("t", "#t", 3).unwrap_err();
+        assert_eq!(many.kind, SelectorErrorKind::Ambiguous(3));
+        assert!(many
+            .to_string()
+            .contains("matched 3 elements, expected exactly 1"));
+    }
+
+    #[test]
+    fn visual_core_judge_never_runs_on_preview() {
+        let judge = Operation::Judge {
+            question: "ok?".into(),
+        };
+        assert!(!step_runs_on_preview(&[], &judge));
+        assert!(!step_runs_on_preview(&["preview".into()], &judge));
+        assert!(step_runs_on_preview(&[], &Operation::ListTools));
+        assert!(step_runs_on_preview(
+            &["preview".into()],
+            &Operation::ListTools
+        ));
+        assert!(!step_runs_on_preview(
+            &["chatgpt".into()],
+            &Operation::ListTools
+        ));
+    }
+
+    fn entry(seq: u64, incoming: bool, kind: EntryKind, method: &str) -> LogEntry {
+        LogEntry {
+            seq,
+            t: seq * 10,
+            epoch: 1,
+            incoming,
+            kind,
+            id: Some(json!(seq)),
+            method: Some(method.to_string()),
+            label: Some("display only".to_string()),
+            raw: json!({ "method": method, "seq": seq }),
+        }
+    }
+
+    #[test]
+    fn visual_core_bridge_observation_counts_widget_messages_only() {
+        let entries = vec![
+            entry(1, true, EntryKind::Request, "tools/call"),
+            entry(2, false, EntryKind::Response, "tools/call"),
+            entry(3, true, EntryKind::Request, "ui/update-model-context"),
+            entry(4, false, EntryKind::Request, "tools/call"),
+            entry(5, true, EntryKind::Request, "tools/call"),
+        ];
+        let obs = bridge_observation(&entries, "tools/call");
+        assert_eq!(obs["count"], 2);
+        assert_eq!(obs["tool_calls_after_last"], 0);
+        let ctx = bridge_observation(&entries, "ui/update-model-context");
+        assert_eq!(ctx["count"], 1);
+        assert_eq!(ctx["tool_calls_after_last"], 1);
+        let none = bridge_observation(&entries, "ui/message");
+        assert_eq!(none["count"], 0);
+        assert!(none["tool_calls_after_last"].is_null());
+    }
+
+    #[test]
+    fn visual_core_bridge_observation_ignores_label() {
+        let mut e = entry(1, true, EntryKind::Request, "ui/open-link");
+        e.label = Some("tools/call".to_string());
+        assert_eq!(bridge_observation(&[e], "tools/call")["count"], 0);
+    }
+
+    #[test]
+    fn visual_core_exit_codes() {
+        let mut t = RunTotals::default();
+        assert_eq!(exit_code(&t, false), 0);
+        assert_eq!(exit_code(&t, true), 2);
+        t.real_host_only = 4;
+        assert_eq!(exit_code(&t, false), 0);
+        t.blocked = 1;
+        assert_eq!(exit_code(&t, false), 1);
+        t.selector_error = 1;
+        assert_eq!(exit_code(&t, false), 2);
+    }
+
+    #[test]
+    fn visual_core_step_status_serializes_snake_case() {
+        assert_eq!(
+            serde_json::to_value(StepStatus::SelectorError).unwrap(),
+            json!("selector_error")
+        );
+        assert_eq!(
+            serde_json::to_value(StepStatus::RealHostOnly).unwrap(),
+            json!("real_host_only")
+        );
+    }
+
+    #[test]
+    fn visual_core_log_entry_shared_schema_round_trips() {
+        let wire = json!({
+            "seq": 3, "t": 120, "epoch": 2, "incoming": true, "kind": "request",
+            "id": "m-1", "method": "tools/call", "label": "save", "raw": {"id": "m-1"}
+        });
+        let parsed: LogEntry = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(parsed.kind, EntryKind::Request);
+        assert_eq!(parsed.id, Some(json!("m-1")));
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), wire);
+        let slice: BridgeLogSlice =
+            serde_json::from_value(json!({"entries": [], "next_seq": 4})).unwrap();
+        assert_eq!(slice.dropped, 0);
+    }
+}
