@@ -59,6 +59,8 @@ pub mod scenario_executor;
 pub mod scenario_generator;
 pub mod tester;
 pub mod validators;
+#[cfg(feature = "visual")]
+pub mod visual;
 pub mod visual_core;
 
 // OAuth support -- re-exported from core SDK
