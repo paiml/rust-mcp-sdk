@@ -438,6 +438,11 @@ enum Commands {
         #[arg(long, default_value = "standard")]
         mode: String,
 
+        /// Load widgets without the iframe sandbox, for legacy widgets that read window.parent.
+        /// By default widgets run sandboxed (allow-scripts, opaque origin), as on real hosts.
+        #[arg(long)]
+        unsandboxed_widget: bool,
+
         /// Authentication flags for the target MCP server
         #[command(flatten)]
         auth_flags: AuthFlags,
@@ -720,6 +725,7 @@ fn dispatch_trait_based(command: Commands, global_flags: &GlobalFlags) -> Option
             locale,
             widgets_dir,
             mode,
+            unsandboxed_widget,
             auth_flags,
         } => execute_preview(
             url,
@@ -730,6 +736,7 @@ fn dispatch_trait_based(command: Commands, global_flags: &GlobalFlags) -> Option
             locale,
             widgets_dir,
             mode,
+            unsandboxed_widget,
             auth_flags,
             global_flags,
         ),
@@ -1035,6 +1042,7 @@ fn execute_preview(
     locale: String,
     widgets_dir: Option<String>,
     mode: String,
+    unsandboxed_widget: bool,
     auth_flags: commands::flags::AuthFlags,
     global_flags: &GlobalFlags,
 ) -> Result<()> {
@@ -1048,6 +1056,7 @@ fn execute_preview(
         locale,
         widgets_dir,
         mode,
+        unsandboxed_widget,
         &auth_flags,
         global_flags,
     ))

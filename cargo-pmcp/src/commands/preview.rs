@@ -15,6 +15,7 @@ pub async fn execute(
     locale: String,
     widgets_dir: Option<String>,
     mode: String,
+    unsandboxed_widget: bool,
     auth_flags: &AuthFlags,
     global_flags: &crate::commands::GlobalFlags,
 ) -> Result<()> {
@@ -58,8 +59,15 @@ pub async fn execute(
         mode: preview_mode,
         auth_header,
         oauth_config,
-        widget_sandbox: true,
+        widget_sandbox: !unsandboxed_widget,
     };
+
+    if unsandboxed_widget {
+        eprintln!(
+            "{} widgets run UNSANDBOXED (--unsandboxed-widget): they share the preview page's origin and can read window.parent, which Claude and ChatGPT never allow, so a widget that passes here can still fail on a real host",
+            "warning:".yellow().bold()
+        );
+    }
 
     // Open browser if requested
     if open {
