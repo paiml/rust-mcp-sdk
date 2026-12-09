@@ -1,0 +1,99 @@
+<style>
+  .shortlist { display: grid; gap: 12px; max-width: 520px; }
+  .card { border: 1px solid #d0d7de; border-radius: 10px; padding: 12px 14px; }
+  .card h3 { margin: 0 0 2px; font-size: 15px; }
+  .card .show { margin: 0 0 10px; color: #57606a; font-size: 13px; }
+  .save-toggle { border: 1px solid #8c959f; border-radius: 16px; padding: 4px 14px; background: #fff; cursor: pointer; }
+  .save-toggle[data-state="saving"] { opacity: .6; cursor: progress; }
+  .save-toggle[data-state="saved"] { background: #1a7f37; border-color: #1a7f37; color: #fff; }
+  .status { margin: 8px 0 0; font-size: 13px; color: #1a7f37; min-height: 1em; }
+  .status[data-kind="error"] { color: #cf222e; }
+</style>
+<section class="shortlist" data-testid="shortlist" aria-label="Shortlist"></section>
+<script>
+  // Fixture widget for the visual_shortlist example (ported from spikes 019-021).
+  // Stable hooks: data-testid + data-state.
+  const root = document.querySelector('[data-testid="shortlist"]');
+  let ctxSeq = 0;
+
+  function label(state) {
+    return state === 'saved' ? 'Saved' : state === 'saving' ? 'Saving…' : 'Save';
+  }
+
+  function setState(btn, state) {
+    btn.dataset.state = state;
+    btn.setAttribute('aria-pressed', String(state === 'saved'));
+    btn.disabled = state === 'saving';
+    btn.textContent = label(state);
+  }
+
+  function render(episodes) {
+    root.innerHTML = '';
+    for (const ep of episodes) {
+      const card = document.createElement('article');
+      card.className = 'card';
+      card.dataset.testid = 'card';
+      card.dataset.episodeId = ep.id;
+      card.innerHTML = `
+        <h3 data-testid="card-title"></h3>
+        <p class="show" data-testid="card-show"></p>
+        <button class="save-toggle" data-testid="save-toggle" type="button"></button>
+        <p class="status" data-testid="card-status" role="status"></p>`;
+      card.querySelector('[data-testid="card-title"]').textContent = ep.title;
+      card.querySelector('[data-testid="card-show"]').textContent = ep.show;
+      const btn = card.querySelector('[data-testid="save-toggle"]');
+      setState(btn, ep.saved ? 'saved' : 'unsaved');
+      btn.addEventListener('click', (ev) => onTap(ev, card, btn, ep));
+      root.appendChild(card);
+    }
+    root.dataset.rendered = String(episodes.length);
+  }
+
+  async function onTap(ev, card, btn, ep) {
+    btn.dataset.lastTapTrusted = String(ev.isTrusted);
+    if (btn.dataset.state !== 'unsaved') return;
+    const status = card.querySelector('[data-testid="card-status"]');
+    setState(btn, 'saving');
+    status.textContent = '';
+    try {
+      // A write the WIDGET calls itself (W6 step 3).
+      const res = await window.mcpBridge.callTool('save_episode', { id: ep.id });
+      if (!res || res.success === false || res.isError) {
+        throw new Error((res && res.error) || 'save failed');
+      }
+      setState(btn, 'saved');
+      status.dataset.kind = 'ok';
+      status.textContent = 'Saved to your queue.';
+      updateModelContext(ep);
+    } catch (e) {
+      setState(btn, 'unsaved');
+      status.dataset.kind = 'error';
+      status.textContent = 'Could not save: ' + e.message;
+    }
+  }
+
+  // W7 mechanism: tell the model what just happened, without a tool call.
+  function updateModelContext(ep) {
+    window.parent.postMessage({
+      jsonrpc: '2.0',
+      // STRING id on purpose: JSON-RPC allows string ids, and the proving scenario
+      // checks that mcp-preview answers them (spike 020 GAP 6, fixed in Phase 130).
+      id: 'ctx-' + (++ctxSeq),
+      method: 'ui/update-model-context',
+      params: {
+        content: [{ type: 'text', text: `The user just saved the episode "${ep.title}" (${ep.id}) to their queue.` }],
+        structuredContent: { lastSaved: { id: ep.id, title: ep.title } },
+      },
+    }, '*');
+  }
+
+  // Tool results arrive as JSON-RPC notifications from the host (short or long form).
+  window.addEventListener('message', (e) => {
+    const m = e.data;
+    if (!m || m.jsonrpc !== '2.0') return;
+    if (m.method === 'ui/toolResult' || m.method === 'ui/notifications/tool-result') {
+      const eps = m.params && m.params.structuredContent && m.params.structuredContent.episodes;
+      if (Array.isArray(eps)) render(eps);
+    }
+  });
+</script>

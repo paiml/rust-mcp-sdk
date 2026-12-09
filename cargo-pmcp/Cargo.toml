@@ -230,6 +230,13 @@ serial_test = "4"
 assert_cmd = "2"
 predicates = "3"
 apollo-compiler = "1"
+# The `visual_shortlist` example and `tests/visual_fixture.rs` (Phase 130, D-20) mount
+# an MCP App fixture server that needs pmcp's MCP-Apps and schema-generation
+# features. They are dev-only so they never reach the shipped binary. PATH-ONLY on
+# purpose (no `version` key): cargo strips a version-less dev-dependency from the
+# published manifest, so this never becomes a second pmcp pin to bump.
+pmcp = { path = "..", features = ["mcp-apps", "streamable-http", "schema-generation"] }
+schemars = "1"
 
 [features]
 default = []
