@@ -5,7 +5,7 @@ All notable changes to the `cargo-pmcp` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
-## [0.30.0] - Unreleased
+## [0.30.0] - 2026-12-08
 
 Checks what a published ChatGPT plugin needs from each widget. Requires
 `mcp-tester` 0.8.1 and `mcp-preview` 0.3.2.
@@ -34,6 +34,8 @@ Checks what a published ChatGPT plugin needs from each widget. Requires
 - The preview no longer expects the tool-descriptor keys
   (`openai/outputTemplate`, ...) on `resources/read` contents. They belong on
   `tools/list`; the contents get the domain and CSP checks instead.
+- `cargo pmcp new --kind workbook-server` scaffolds `pmcp-server-toolkit`
+  0.4.2, the release that ships the rusqlite 0.41 move.
 
 ## [0.29.1] - 2026-12-08
 
