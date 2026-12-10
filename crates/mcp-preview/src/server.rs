@@ -382,4 +382,39 @@ mod tests {
     fn preview_config_defaults_to_sandboxed() {
         assert!(PreviewConfig::default().widget_sandbox);
     }
+
+    #[test]
+    fn host_is_loopback_authority_table() {
+        for p in [1u16, 80, 8765, 65535] {
+            for name in ["127.0.0.1", "localhost", "LocalHost", "LOCALHOST", "[::1]"] {
+                let host = format!("{name}:{p}");
+                assert!(host_is_loopback_authority(&host, p), "{host} on {p}");
+            }
+
+            let next = u32::from(p) + 1;
+            let mut refused = vec![
+                format!("evil.example:{p}"),
+                format!("127.0.0.1.evil.example:{p}"),
+                format!("localhost.evil.example:{p}"),
+                format!("127.0.0.2:{p}"),
+                format!("0.0.0.0:{p}"),
+                format!("127.0.0.1:{next}"),
+                format!("127.0.0.1:{p}0"),
+                String::new(),
+                format!("localhost:{p} "),
+                format!("user@localhost:{p}"),
+            ];
+            if p != 80 {
+                refused.extend(["[::1]", "127.0.0.1", "localhost"].map(String::from));
+            }
+            for host in refused {
+                assert!(!host_is_loopback_authority(&host, p), "{host:?} on {p}");
+            }
+        }
+
+        // The default port: a browser omits it, so the bare names pass.
+        for name in ["127.0.0.1", "localhost", "[::1]"] {
+            assert!(host_is_loopback_authority(name, 80), "{name} on 80");
+        }
+    }
 }

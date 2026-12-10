@@ -247,3 +247,93 @@ async fn preview_api_refuses_rebound_host() {
     .await;
     assert_eq!(ok, 200, "positive control: a loopback request was refused");
 }
+
+/// Every guarded route, each with the method its handler is mounted on.
+const GUARDED: [(&str, &str); 6] = [
+    ("GET", "/"),
+    ("GET", "/api/config"),
+    ("POST", "/api/tools/call"),
+    ("POST", "/api/mcp"),
+    ("GET", "/api/auth/status"),
+    ("GET", "/ws"),
+];
+
+/// CR-01: the Host rule does not depend on an Origin header. A foreign Host
+/// with no Origin is refused on every guarded route; the same requests with
+/// this preview's loopback Host reach their handlers (whatever those answer:
+/// an empty tool call is a 4xx from the JSON extractor, `/ws` without upgrade
+/// headers a 4xx from the WebSocket extractor), never the guard's 403.
+#[tokio::test]
+async fn preview_api_refuses_foreign_host_without_origin() {
+    let addr = boot(true).await;
+    let port = addr.port();
+    let evil = format!("evil.example:{port}");
+    let loopback = format!("127.0.0.1:{port}");
+
+    for (method, path) in GUARDED {
+        let foreign = raw_status(addr, method, path, &evil, None).await;
+        assert_eq!(
+            foreign, 403,
+            "{method} {path} with Host {evil} and no Origin"
+        );
+
+        let own = raw_status(addr, method, path, &loopback, None).await;
+        assert_ne!(own, 403, "{method} {path} with Host {loopback} was refused");
+    }
+}
+
+/// A loopback name on any port but the bound one is refused, and so is a
+/// bare name (the bound port is never 80, so the default-port form is not
+/// this preview).
+#[tokio::test]
+async fn preview_api_refuses_wrong_port() {
+    let addr = boot(true).await;
+    let port = addr.port();
+    let other = if port == u16::MAX { port - 1 } else { port + 1 };
+    assert_ne!(port, 80, "the test assumes a non-default bound port");
+
+    for host in [
+        format!("127.0.0.1:{other}"),
+        format!("localhost:{other}"),
+        "localhost".to_string(),
+    ] {
+        let status = raw_status(addr, "GET", "/api/config", &host, None).await;
+        assert_eq!(status, 403, "GET /api/config with Host {host}");
+    }
+
+    // Positive control: the bound port is served.
+    let own = raw_status(
+        addr,
+        "GET",
+        "/api/config",
+        &format!("localhost:{port}"),
+        None,
+    )
+    .await;
+    assert_eq!(own, 200, "positive control: localhost:{port} was refused");
+}
+
+/// Every loopback spelling of this preview is served, without an Origin and
+/// with the matching same-origin `Origin`.
+#[tokio::test]
+async fn preview_api_accepts_loopback_authorities() {
+    let addr = boot(true).await;
+    let port = addr.port();
+
+    for host in [
+        format!("127.0.0.1:{port}"),
+        format!("localhost:{port}"),
+        format!("LOCALHOST:{port}"),
+        format!("[::1]:{port}"),
+    ] {
+        let bare = raw_status(addr, "GET", "/api/config", &host, None).await;
+        assert_eq!(bare, 200, "GET /api/config with Host {host} and no Origin");
+
+        let origin = format!("http://{host}");
+        let same = raw_status(addr, "GET", "/api/config", &host, Some(&origin)).await;
+        assert_eq!(
+            same, 200,
+            "GET /api/config with Host {host} and Origin {origin}"
+        );
+    }
+}
