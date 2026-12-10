@@ -1897,6 +1897,21 @@
       async startLogin() {
         if (!this.oauthConfig) return;
 
+        // The endpoint can come from the MCP server's own discovery document,
+        // so only an absolute http(s) URL is ever opened (review-2 CR-01): a
+        // javascript: URL would run in a popup with this page's origin.
+        let authUrl;
+        try {
+          authUrl = new URL(this.oauthConfig.authorization_endpoint);
+        } catch (e) {
+          this.runtime.logEvent('authError', { error: 'Refusing authorization endpoint that is not an absolute URL' });
+          return;
+        }
+        if (authUrl.protocol !== 'https:' && authUrl.protocol !== 'http:') {
+          this.runtime.logEvent('authError', { error: 'Refusing non-http(s) authorization endpoint (' + authUrl.protocol + ')' });
+          return;
+        }
+
         this.codeVerifier = this._generateCodeVerifier();
         const codeChallenge = await this._generateCodeChallenge(this.codeVerifier);
         this.oauthState = this._generateCodeVerifier();
@@ -1912,13 +1927,14 @@
           state: state,
         });
 
-        const authUrl = this.oauthConfig.authorization_endpoint + '?' + params.toString();
+        // Merged into the endpoint's own query, so e.g. ?tenant=t1 is kept.
+        params.forEach((value, key) => authUrl.searchParams.set(key, value));
 
         const width = 600, height = 700;
         const left = Math.round((screen.width - width) / 2);
         const top = Math.round((screen.height - height) / 2);
         this.popup = window.open(
-          authUrl, 'oauth-popup',
+          authUrl.href, 'oauth-popup',
           'width=' + width + ',height=' + height + ',left=' + left + ',top=' + top
         );
 

@@ -25,6 +25,9 @@
 //! sink (tool list, resource picker, widget error, network and event logs).
 //! `host_tool_result_notification_carries_is_error` (130-16, WR-07) proves a
 //! host-run `isError` result reaches the widget flagged, read from the bridge log.
+//! `host_page_oauth_login_refuses_non_web_endpoint` (130-20, review-2 CR-01) feeds
+//! a `javascript:` authorization endpoint through `/api/config` and proves sign-in
+//! never hands a non-http(s) endpoint to `window.open`, with http(s) controls.
 
 // Why: the fixture module is shared with the visual_shortlist example and the
 // other visual tests, and each mount site uses a different subset of its items.
@@ -39,7 +42,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use fixture_server::{start_fixture, FailMode, Fixture, SAVE_FAILURE_TEXT};
-use mcp_preview::{PreviewConfig, PreviewMode, PreviewServer};
+use mcp_preview::{OAuthPreviewConfig, PreviewConfig, PreviewMode, PreviewServer};
 use mcp_tester::visual::{launch_for_tests, ChromeUiDriver};
 use mcp_tester::visual_core::{BridgeLogSlice, EntryKind, LogEntry, UiDriver};
 use pmcp::server::streamable_http_server::{StreamableHttpServer, StreamableHttpServerConfig};
@@ -94,13 +97,22 @@ async fn harness(
 /// Returns `None` (after printing SKIP) when Chrome cannot be launched and is
 /// not required.
 async fn boot_preview(mcp_url: String, mode: PreviewMode) -> Option<(String, ChromeUiDriver)> {
-    let config = PreviewConfig {
+    boot_preview_with(PreviewConfig {
         mcp_url,
         port: 0,
         mode,
         widget_sandbox: true,
         ..PreviewConfig::default()
-    };
+    })
+    .await
+}
+
+/// A preview host bound from `config` (which should name port 0), and a
+/// Chrome driver with that host page open.
+///
+/// Returns `None` (after printing SKIP) when Chrome cannot be launched and is
+/// not required.
+async fn boot_preview_with(config: PreviewConfig) -> Option<(String, ChromeUiDriver)> {
     let (addr, serve) = PreviewServer::bind(config).await.expect("bind preview");
     tokio::spawn(async move {
         // The serve future ends only on a listener error, which the test
@@ -934,5 +946,167 @@ async fn host_page_renders_server_strings_inert() {
     );
 
     assert_detector_sees_control(&driver).await;
+    driver.close().await.expect("close Chrome");
+}
+
+/// A `javascript:` authorization endpoint in the reviewer's attack shape: run in
+/// a popup it records `oauth` in the opener's `window.__pmcpPwned`, and the
+/// trailing `//` comments out any query appended after it.
+const HOSTILE_AUTH_ENDPOINT: &str =
+    "javascript:(window.opener.__pmcpPwned=window.opener.__pmcpPwned||[]).push('oauth')//";
+
+/// Point sign-in at `endpoint`, run `startLogin`, and return what reached the
+/// `window.open` recorder (installed by the caller).
+async fn login_opens(driver: &ChromeUiDriver, endpoint: &str) -> Vec<String> {
+    let js = format!(
+        "(() => {{ window.__opened = []; \
+         previewRuntime.oauth.setConfig({{ client_id: 'c', authorization_endpoint: {}, \
+         scopes: ['openid'] }}); \
+         return previewRuntime.oauth.startLogin().then(() => JSON.stringify(window.__opened)); }})()",
+        json!(endpoint)
+    );
+    let opened = driver.host_eval(&js).await.expect("run startLogin");
+    serde_json::from_str(opened.as_str().unwrap_or("null"))
+        .unwrap_or_else(|e| panic!("the recorder returned no JSON list ({e}): {opened}"))
+}
+
+/// Review-2 CR-01 (130-20, T-130-92): an OAuth authorization endpoint a hostile
+/// MCP server delivers through `/api/config` never reaches `window.open` unless
+/// it is an absolute http(s) URL, and an accepted endpoint keeps its own query.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn host_page_oauth_login_refuses_non_web_endpoint() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start a fresh fixture");
+    let config = PreviewConfig {
+        mcp_url: fixture.url.clone(),
+        port: 0,
+        mode: PreviewMode::Standard,
+        widget_sandbox: true,
+        oauth_config: Some(OAuthPreviewConfig {
+            client_id: "preview-client".to_string(),
+            authorization_endpoint: HOSTILE_AUTH_ENDPOINT.to_string(),
+            token_endpoint: "https://auth.invalid/token".to_string(),
+            scopes: vec!["openid".to_string()],
+        }),
+        ..PreviewConfig::default()
+    };
+    let Some((preview_url, driver)) = boot_preview_with(config).await else {
+        return;
+    };
+
+    // (b) The hostile value reached the page through /api/config.
+    let delivered = wait_host(
+        &driver,
+        "previewRuntime.oauth.isConfigured \
+         ? (previewRuntime.oauth.oauthConfig.authorization_endpoint || '') : ''",
+        |v| v.as_str() == Some(HOSTILE_AUTH_ENDPOINT),
+    )
+    .await;
+    assert_eq!(
+        delivered.as_str(),
+        Some(HOSTILE_AUTH_ENDPOINT),
+        "the hostile authorization endpoint never reached the page through /api/config"
+    );
+
+    // (c) Record window.open instead of opening anything.
+    driver
+        .host_eval(
+            "(() => { window.__opened = []; \
+             window.open = (url) => { window.__opened.push(String(url)); return null; }; \
+             return true; })()",
+        )
+        .await
+        .expect("install the window.open recorder");
+
+    // (d) Sign-in with the delivered hostile endpoint opens nothing.
+    let opened = driver
+        .host_eval("previewRuntime.oauth.startLogin().then(() => JSON.stringify(window.__opened))")
+        .await
+        .expect("run startLogin");
+    assert_eq!(
+        opened.as_str(),
+        Some("[]"),
+        "startLogin passed a non-http(s) authorization endpoint to window.open: {opened}"
+    );
+    let log = host_text(&driver, "events-log").await;
+    assert!(
+        log.contains("Refusing non-http(s) authorization endpoint"),
+        "the refusal is reported in the events log: {log}"
+    );
+
+    // (e) Other non-web or non-absolute endpoints open nothing either.
+    for endpoint in [
+        "JAVASCRIPT:alert(1)//",
+        " javascript:alert(1)//",
+        "java\tscript:alert(1)//",
+        "data:text/html,<script>alert(1)</script>",
+        "file:///etc/passwd",
+        "/relative/authorize",
+        "not a url",
+    ] {
+        let opened = login_opens(&driver, endpoint).await;
+        assert!(
+            opened.is_empty(),
+            "startLogin passed {endpoint:?} to window.open: {opened:?}"
+        );
+    }
+    let log = host_text(&driver, "events-log").await;
+    assert!(
+        log.contains("Refusing authorization endpoint that is not an absolute URL"),
+        "the non-URL refusal is reported in the events log: {log}"
+    );
+
+    // (f) Positive controls: the recorder sees accepted endpoints.
+    let opened = login_opens(&driver, "https://login.example.test/authorize?tenant=t1").await;
+    assert_eq!(
+        opened.len(),
+        1,
+        "an https endpoint is opened once: {opened:?}"
+    );
+    let parts = driver
+        .host_eval(&format!(
+            "(() => {{ const u = new URL({}); const p = u.searchParams; \
+             return {{ origin: u.origin, path: u.pathname, tenant: p.get('tenant'), \
+             client_id: p.get('client_id'), response_type: p.get('response_type'), \
+             method: p.get('code_challenge_method'), redirect_uri: p.get('redirect_uri'), \
+             state: p.get('state') || '', challenge: p.get('code_challenge') || '' }}; }})()",
+            json!(opened[0])
+        ))
+        .await
+        .expect("parse the opened URL");
+    assert_eq!(parts["origin"], "https://login.example.test", "{parts}");
+    assert_eq!(parts["path"], "/authorize", "{parts}");
+    assert_eq!(
+        parts["tenant"], "t1",
+        "the endpoint's own query is kept: {parts}"
+    );
+    assert_eq!(parts["client_id"], "c", "{parts}");
+    assert_eq!(parts["response_type"], "code", "{parts}");
+    assert_eq!(parts["method"], "S256", "{parts}");
+    assert_eq!(
+        parts["redirect_uri"],
+        format!("{preview_url}api/auth/callback"),
+        "{parts}"
+    );
+    assert!(
+        !parts["state"].as_str().unwrap_or_default().is_empty()
+            && !parts["challenge"].as_str().unwrap_or_default().is_empty(),
+        "state and code_challenge are set: {parts}"
+    );
+
+    let opened = login_opens(&driver, "http://127.0.0.1:9/authorize").await;
+    assert_eq!(
+        opened.len(),
+        1,
+        "a loopback http endpoint is opened once: {opened:?}"
+    );
+    let origin = driver
+        .host_eval(&format!("new URL({}).origin", json!(opened[0])))
+        .await
+        .expect("parse the loopback URL");
+    assert_eq!(origin, "http://127.0.0.1:9");
+
     driver.close().await.expect("close Chrome");
 }

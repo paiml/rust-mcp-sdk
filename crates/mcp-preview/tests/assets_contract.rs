@@ -561,3 +561,51 @@ fn assets_transport_destroy_and_source_guard() {
         "PostMessageTransport does not check the sending window"
     );
 }
+
+/// Review-2 CR-01 (130-20, T-130-92): the host page's only navigation sink for
+/// server-fed values is `window.open` inside `startLogin`, and `startLogin`
+/// parses the authorization endpoint with `new URL` and checks it is http(s)
+/// before anything is opened. The query is merged through `searchParams`, never
+/// joined onto the endpoint string.
+#[test]
+fn assets_oauth_login_opens_web_endpoints_only() {
+    assert_is_host_page();
+    let login = host_slice("async startLogin()", "async _handleCallback(");
+    assert!(
+        host_count("window.open(") >= 1,
+        "positive control: the host page has no window.open( at all"
+    );
+    assert_eq!(
+        host_count("window.open("),
+        login.matches("window.open(").count(),
+        "every window.open( in the host page must be inside startLogin"
+    );
+    for needle in [
+        "new URL(",
+        "'https:'",
+        "'http:'",
+        "Refusing non-http(s) authorization endpoint",
+        "Refusing authorization endpoint that is not an absolute URL",
+        "searchParams",
+        ".href",
+    ] {
+        assert!(login.contains(needle), "startLogin lacks `{needle}`");
+    }
+    let scheme_check = login.find("'https:'").expect("checked above");
+    let open = login.find("window.open(").expect("counted above");
+    assert!(
+        scheme_check < open,
+        "the http(s) check must come before window.open in startLogin"
+    );
+    assert!(
+        !login.contains("authorization_endpoint + "),
+        "startLogin joins the endpoint string to a query with `+`"
+    );
+    assert!(
+        host_count("window.location.origin") >= 1,
+        "positive control: the host page never names window.location.origin"
+    );
+    for sink in ["location.href =", "location.assign(", "location.replace("] {
+        assert_eq!(host_count(sink), 0, "the host page navigates with `{sink}`");
+    }
+}
