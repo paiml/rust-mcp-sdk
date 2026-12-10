@@ -615,8 +615,10 @@ cargo pmcp test run http://localhost:3000 --scenarios scenarios/
 cargo pmcp test run http://localhost:3000 --scenarios scenarios/shortlist.visual.yaml --format json
 ```
 
-- The server URL is positional. `--scenarios` takes one file or a directory.
-  A file runs on the visual path when its name ends `.visual.yaml` or
+- The server URL is positional. `--scenarios` takes one file, which is always
+  run whatever its extension, or a directory, which contributes its `.yaml`
+  and `.yml` files (other files beside them, such as a `package.json` or a
+  saved report, are ignored). A file runs on the visual path when its name ends `.visual.yaml` or
   `.visual.yml`, or when any of its steps is a UI operation.
 - `--format json` prints one report on stdout (every other line goes to stderr).
   The report has `schema_version`, `run_id`, `run_dir`, `scenarios` (each with
@@ -627,6 +629,9 @@ cargo pmcp test run http://localhost:3000 --scenarios scenarios/shortlist.visual
   fail or hit a selector error; `--artifacts always` writes it for every UI step.
   Evidence goes under `{target-dir}/pmcp-visual/{run-id}/`, one directory per
   step, holding `widget.png`, `widget.html`, `bridge.json` and `states.json`.
+  A `ui_open` whose `ready` selector failed also gets evidence, as long as a
+  widget document loaded. If one part cannot be captured (say the screenshot),
+  the others are still written and the failure is noted in `bridge.json`.
 - `--unsandboxed-widget` turns off the widget iframe's `sandbox="allow-scripts"`.
   It is for diagnosis only; see [Sandbox caveats](#sandbox-caveats).
 - `--chrome-no-sandbox` (or `PMCP_CHROME_NO_SANDBOX=1`) launches Chrome with
@@ -675,6 +680,13 @@ The eight UI operation types, and the response each gives its assertions:
 
 "Settled" has one definition: every widget request has been answered, and the
 bridge has been quiet for 150 ms, measured from the action.
+
+**Which widget a step acts on.** A host call (`ui_open`, or a `model_turn`'s
+`preview_script` calls) checks the `ready` selector only when it loads a new
+widget document; a call that loads none (a tool with no widget, or an error
+result) leaves the current widget in use. Later steps act on the live widget
+document without re-checking `ready`, so a widget may move to a view where the
+`ready` element is gone.
 
 **Selectors.** A top-level `selectors` map names each CSS selector once. Steps
 refer to the name. A selector may carry `{n}`-style parameters that a step fills
@@ -784,9 +796,14 @@ never counts as a pass.
 
 | Code | Meaning | What to fix |
 |---|---|---|
-| `0` | Every executed step passed (`real_host_only` steps do not change it) | Nothing |
+| `0` | Every executed step passed, and at least one step executed (`real_host_only` steps do not change it) | Nothing |
 | `1` | A step failed or was blocked | The app: it did not do what the scenario says |
-| `2` | A selector error, or a scenario that does not parse | The test or its setup |
+| `2` | A selector error, a scenario that does not parse, a runner setup failure, or nothing ran (no scenario file, or no step executed on preview) | The test or its setup |
+
+A run that tests nothing never passes: a mistyped `--scenarios` path, an empty
+directory, or a file whose every step is `real_host_only` exits `2`. In a legacy
+scenario (no UI steps), a failing step marked `continue_on_failure` is reported
+in `totals.tolerated` and does not change the code.
 
 ### Test hooks
 
@@ -809,7 +826,9 @@ so it has an opaque origin (`null`):
 
 - no `localStorage`, `sessionStorage`, IndexedDB or cookies;
 - forms do not submit;
-- no reaching into `window.parent`; talk to the host only through the bridge.
+- no reaching into `window.parent`; talk to the host only through the bridge;
+- the host opens only `http` and `https` links (`App.openLink`), as real hosts
+  do; any other URL is refused with an error.
 
 A widget that passes only with `--unsandboxed-widget` will fail in a real host.
 Use that flag to diagnose such a widget, never as the normal way to run.
@@ -829,6 +848,7 @@ reads it through the host page, never the widget):
 | `epoch()` | The widget document generation, incremented on every load |
 | `now()` | The host page's clock |
 | `modelContext()` | The latest `ui/update-model-context` as `{params, t}`, or `null` |
+| `hostCallsDone()` | How many host tool runs have finished; a driver waits for it to advance after clicking run |
 
 The bridge log records both directions (widget requests and host responses),
 each entry carrying `seq`, `t` and `epoch`.

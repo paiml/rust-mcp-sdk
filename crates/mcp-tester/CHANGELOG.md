@@ -22,8 +22,10 @@ variables (`${first_title.text}`), and the cascade rule, under which a failing
 setup or main step (`fail` or `selector_error`) blocks every later setup and main
 step, while cleanup still runs. In a visual scenario `stop_on_failure: false`, or
 `continue_on_failure: true` on a step, is a validation error, because the
-cascade governs there. The two fixes under **Fixed** are the only changes a
-legacy scenario can see.
+cascade governs there. The only changes a legacy scenario can see are the
+fixes under **Fixed**, plus a `real_host_only` record for a step whose `hosts`
+list excludes `preview` (see **Changed (breaking)**), which a 0.8.x scenario
+cannot contain because `hosts` is new in 0.9.0.
 
 ### Changed (breaking)
 
@@ -42,8 +44,22 @@ legacy scenario can see.
   (`&mut dyn UiDriver`), which is `Send` but not `Sync`.
 - Without a browser driver, a scenario that names any UI operation is refused
   before its first setup step runs, with a message naming the first UI step.
-- `execute` skips steps that only a real host can run: every `judge` step, and
-  any step whose `hosts` list excludes `preview`.
+- `execute` does not run a step that only a real host can run (every `judge`
+  step, and any setup, main or cleanup step whose `hosts` list excludes
+  `preview`); it records it as a `real_host_only` result with no response. Such
+  a step never fails or halts the scenario and is not counted in
+  `steps_completed`. Under `--verbose` it is labelled `REAL HOST ONLY`, the
+  summary adds a `Real host only: N step(s) not run on preview` line, and the
+  `mcp-tester` binary reports it as skipped.
+- `RunTotals` gained the public field `tolerated` (struct literals must add
+  it; it deserializes as `0` when absent). A failing legacy step whose
+  `continue_on_failure` let its scenario pass is counted there, not in `fail`,
+  so the report's `exit_code` agrees with `ScenarioResult.success`: a
+  successful scenario never comes with exit `1`.
+- `exit_code` returns `2` when no step executed (`totals.executed == 0`),
+  whatever else is set, including a run whose every step is
+  `real_host_only`: a run that tests nothing never passes. `real_host_only`
+  steps still never change the exit once a step has run.
 
 ### Added
 
@@ -64,6 +80,27 @@ legacy scenario can see.
   `substitute_str`, `substitute_json`, `interpolate_assertion`,
   `SubstitutionMode`), previously private methods of `ScenarioExecutor`, now a
   public module.
+- `RunTotals::of_scenario` (one scenario's totals, applying the tolerated
+  rule), `RunTotals::merge`, and `visual_core::status_of` (a step's status; a
+  result with none, from legacy `execute`, counts by its `success` flag).
+- How the `visual` driver (`ChromeUiDriver`) works with mcp-preview:
+  - It learns from mcp-preview's `hostCallsDone()` when a host-run tool
+    (`ui_open`, `model_turn`) has finished, so it requires mcp-preview 0.4.0 or
+    later; a host page without `hostCallsDone()` is refused with a message
+    saying so.
+  - A host call that loads no new widget document (a tool with no widget, or
+    an error result) leaves the current widget in use. Before, the step failed
+    after 10 s and every later UI step failed with it. A `ui_open` of such a
+    tool fails at once with a selector error.
+  - The `ui_open` `ready` selector is checked only when a widget document
+    loads: in `ui_open`, and in a host call that loads a new document. Later
+    steps act on the live widget document without re-checking it, so a widget
+    that moves to a view without the `ready` element keeps working.
+  - Evidence (screenshot, DOM, bridge log, state) is captured whenever a widget
+    document exists, including after a failed `ui_open`. A failed screenshot no
+    longer discards the DOM, bridge-log and state files; every part that could
+    be captured is written, and the failures are recorded in `bridge.json`'s
+    `note`.
 
 ### Fixed
 
@@ -71,6 +108,10 @@ legacy scenario can see.
   element's `name`, as the bracket form `items[0].name` already did. On an
   object, a key spelled `"0"` still wins.
 - A malformed bracket path such as `a[` returns no value instead of panicking.
+- The failure printer no longer panics when a long string has a multibyte
+  character at byte 100 (for example rendered widget text). It truncates
+  after 100 characters on a char boundary and reports the length in
+  characters; ASCII output is unchanged.
 - The `scenario` subcommand's `--detailed` flag no longer carries a `verbose`
   alias. It collided with the global `-v/--verbose`, and clap's debug
   assertions aborted every debug build of `mcp-tester scenario` on it. The

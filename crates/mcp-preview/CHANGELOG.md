@@ -56,8 +56,9 @@ back, start the preview with `cargo pmcp preview --unsandboxed-widget` (or set
   returns the real address and the serve future, and writes nothing to stdout,
   so an automated runner can own its output.
 - An automation API on the host page (`previewRuntime.automation`) with
-  `since(seq)`, `entries(seq)`, `lastSeq()`, `epoch()`, `now()` and
-  `hostCallsDone()`, for test drivers that read the bridge log. `since` is
+  `since(seq)`, `entries(seq)`, `pending()`, `lastT()`, `lastSeq()`,
+  `epoch()`, `now()`, `modelContext()` and `hostCallsDone()`, for test drivers
+  that read the bridge log. `since` is
   exclusive: it returns entries with `seq` greater than the cursor.
   `entries(seq)` returns the same slice without message bodies.
   `hostCallsDone()` counts the host tool runs that have finished (the run

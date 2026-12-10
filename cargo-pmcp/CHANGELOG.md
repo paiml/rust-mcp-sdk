@@ -18,7 +18,10 @@ feature, and `mcp-preview` 0.4.0.
   (`ui_open`, `ui_tap`, `ui_observe_*`, `model_turn`, `judge`) runs through
   mcp-preview, booted in-process on `127.0.0.1:0`, and one Chrome per run, with
   a fresh page per scenario. Other scenarios run as before.
-  - `--scenarios` accepts a file or a directory.
+  - `--scenarios` accepts a file or a directory. A directory contributes its
+    `.yaml` and `.yml` files (so a stray `package.json` or saved report beside
+    them is ignored); a file named explicitly is always run, whatever its
+    extension.
   - `--format json` prints exactly one scenario report on stdout (every other
     line goes to stderr) and runs every file on the visual path.
   - `--headed` shows the browser window (headless by default).
@@ -29,10 +32,12 @@ feature, and `mcp-preview` 0.4.0.
     widgets that read `window.parent`.
   - `--chrome-no-sandbox` (or `PMCP_CHROME_NO_SANDBOX`) launches Chrome without
     its process sandbox, for CI runners that cannot use it.
-  - Visual runs exit `0` when no step failed (real-host-only steps do not count
-    against it), `1` when a step failed or was blocked ("fix the app"), and `2`
-    on a selector error, a parse error or a runner setup failure ("fix the
-    test").
+  - Visual runs exit `0` when no step failed and at least one step executed
+    (real-host-only steps do not count against it), `1` when a step failed or
+    was blocked ("fix the app"), and `2` on a selector error, a parse error or
+    a runner setup failure ("fix the test"), or when nothing ran (no scenario
+    file, or no step executed on preview), because a run that tests nothing
+    must not pass.
 - **`cargo pmcp test generate --visual`** writes a visual scenario skeleton
   from a running server: one `ui_open` per widget-linked tool, a `selectors`
   block seeded from the widget's `data-testid` hooks, and `FILL IN` wherever
@@ -55,6 +60,20 @@ feature, and `mcp-preview` 0.4.0.
 - **`cargo pmcp test upload` skips visual scenarios.** The pmcp.run runner has
   no browser, so each visual file is listed as skipped with its reason, and
   the command fails if nothing is left to upload.
+- **`cargo pmcp test run` exits `2` when it finds no scenario to run** (a
+  missing `--scenarios` path or an empty directory), on every route, with
+  and without `--format json`. Before, it printed "All tests passed!" and
+  exited `0`.
+- **An explicitly named `.json` scenario is now run.** Before, the legacy route
+  silently skipped it and reported success.
+- **A failing legacy step with `continue_on_failure` no longer makes a
+  `--format json` or mixed-directory run exit `1`.** The report counts it in
+  `totals.tolerated`, the pretty summary prints `N failing steps tolerated
+  (continue_on_failure)`, and the exit agrees with the scenario's `success`.
+- **Legacy scenarios report host-only steps.** A step whose `hosts` list
+  excludes `preview` is shown as `REAL HOST ONLY` under `--verbose` and
+  counted in a `Real host only: N` summary line, instead of being dropped
+  without a word (through mcp-tester 0.9.0).
 
 ## [0.30.0] - 2026-12-08
 

@@ -135,7 +135,9 @@ A failure halts the scenario, and the steps after it are `blocked`, so one
 broken tap does not show up as four unrelated failures.
 
 The exit code says what to fix: `0` all executed steps passed, `1` the app is
-wrong, `2` the test is wrong.
+wrong, `2` the test is wrong. A run in which nothing executed (no scenario file
+was found, or every step needs a real host) also exits `2`, because a run that
+tests nothing must not pass.
 
 ## Three controls
 
