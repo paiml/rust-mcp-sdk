@@ -24,8 +24,9 @@ step, while cleanup still runs. In a visual scenario `stop_on_failure: false`, o
 `continue_on_failure: true` on a step, is a validation error, because the
 cascade governs there. The only changes a legacy scenario can see are the
 fixes under **Fixed**, plus a `real_host_only` record for a step whose `hosts`
-list excludes `preview` (see **Changed (breaking)**), which a 0.8.x scenario
-cannot contain because `hosts` is new in 0.9.0.
+list excludes `preview` (and, through `run_scenario`, the `NothingRan` error
+when every main step is such a step). A 0.8.x scenario cannot contain such a
+step, because `hosts` is new in 0.9.0; see **Changed (breaking)**.
 
 ### Changed (breaking)
 
@@ -60,6 +61,17 @@ cannot contain because `hosts` is new in 0.9.0.
   whatever else is set, including a run whose every step is
   `real_host_only`: a run that tests nothing never passes. `real_host_only`
   steps still never change the exit once a step has run.
+- `run_scenario` and `run_scenario_with_transport` return an error,
+  `NothingRan`, when a scenario passes without running any main step on
+  preview (every main step is a `judge` or names `hosts` without `preview`;
+  setup and cleanup steps do not count). They print `⚠ Scenario ran nothing:
+  every main step needs a real host` instead of "Scenario passed!". Before,
+  they printed "Scenario passed!" and returned `Ok`. The error travels inside
+  `anyhow::Error`; recover it with `downcast_ref::<NothingRan>()`. A failed
+  scenario still returns "Scenario execution failed", and
+  `ScenarioExecutor::execute` is unchanged.
+- Both functions now print `N step(s) need a real host and were not run`
+  whenever a step was not run, with or without detailed output.
 
 ### Added
 
@@ -83,6 +95,12 @@ cannot contain because `hosts` is new in 0.9.0.
 - `RunTotals::of_scenario` (one scenario's totals, applying the tolerated
   rule), `RunTotals::merge`, and `visual_core::status_of` (a step's status; a
   result with none, from legacy `execute`, counts by its `success` flag).
+- `NothingRan`, at the crate root (`mcp_tester::NothingRan`), with the public
+  fields `scenario` (the scenario's name) and `host_only` (how many steps need
+  a real host); it implements `Display` and `std::error::Error`. And
+  `scenario_executor::runs_no_main_step` (also re-exported as
+  `mcp_tester::runs_no_main_step`), true when no main step of a scenario runs
+  on preview.
 - How the `visual` driver (`ChromeUiDriver`) works with mcp-preview:
   - It learns from mcp-preview's `hostCallsDone()` when a host-run tool
     (`ui_open`, `model_turn`) has finished, so it requires mcp-preview 0.4.0 or
@@ -92,6 +110,12 @@ cannot contain because `hosts` is new in 0.9.0.
     an error result) leaves the current widget in use. Before, the step failed
     after 10 s and every later UI step failed with it. A `ui_open` of such a
     tool fails at once with a selector error.
+  - A host call or `ui_open` that fails before the host reports the run
+    finished (an unknown tool name, a run button that stays disabled, a run
+    the host never reports finished) also leaves the current widget in use,
+    so later and cleanup steps act on it at once and the failed step gets its
+    evidence. Before, each later step waited the full 10 s timeout and the
+    failed step had none.
   - The `ui_open` `ready` selector is checked only when a widget document
     loads: in `ui_open`, and in a host call that loads a new document. Later
     steps act on the live widget document without re-checking it, so a widget

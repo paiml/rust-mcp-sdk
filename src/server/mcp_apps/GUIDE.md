@@ -684,7 +684,10 @@ bridge has been quiet for 150 ms, measured from the action.
 **Which widget a step acts on.** A host call (`ui_open`, or a `model_turn`'s
 `preview_script` calls) checks the `ready` selector only when it loads a new
 widget document; a call that loads none (a tool with no widget, or an error
-result) leaves the current widget in use. Later steps act on the live widget
+result) leaves the current widget in use. A host call that fails (an unknown
+tool, a run button that stays disabled, a run the host never finishes) also
+leaves the current widget in use, so later and cleanup steps still reach it and
+the failed step keeps its evidence. Later steps act on the live widget
 document without re-checking `ready`, so a widget may move to a view where the
 `ready` element is gone.
 
@@ -801,7 +804,15 @@ never counts as a pass.
 | `2` | A selector error, a scenario that does not parse, a runner setup failure, or nothing ran (no scenario file, or no step executed on preview) | The test or its setup |
 
 A run that tests nothing never passes: a mistyped `--scenarios` path, an empty
-directory, or a file whose every step is `real_host_only` exits `2`. In a legacy
+directory, or a file whose every step is `real_host_only` exits `2`. The rule
+holds on both routes. On the legacy route (scenarios without UI steps, run
+without `--format json`), a run in which no scenario ran a main step on preview
+exits `2`; a scenario that ran no main step in a run where others did is
+reported and does not change the code. Whenever a step was not run because it
+needs a real host, the run says how many, with or without `--verbose`: the
+legacy route prints `N step(s) need a real host and were not run`, and the
+report route's pretty summary prints `N steps need a real host` after its
+totals line (the JSON report carries `totals.real_host_only`). In a legacy
 scenario (no UI steps), a failing step marked `continue_on_failure` is reported
 in `totals.tolerated` and does not change the code.
 

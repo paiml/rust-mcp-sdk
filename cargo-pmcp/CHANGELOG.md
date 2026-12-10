@@ -70,10 +70,28 @@ feature, and `mcp-preview` 0.4.0.
   `--format json` or mixed-directory run exit `1`.** The report counts it in
   `totals.tolerated`, the pretty summary prints `N failing steps tolerated
   (continue_on_failure)`, and the exit agrees with the scenario's `success`.
-- **Legacy scenarios report host-only steps.** A step whose `hosts` list
-  excludes `preview` is shown as `REAL HOST ONLY` under `--verbose` and
-  counted in a `Real host only: N` summary line, instead of being dropped
-  without a word (through mcp-tester 0.9.0).
+- **Legacy scenarios report host-only steps, and a legacy run that ran
+  nothing exits `2`.** A step whose `hosts` list excludes `preview` is no
+  longer dropped without a word (through mcp-tester 0.9.0): a run with such a
+  step prints `N step(s) need a real host and were not run`, with or without
+  `--verbose`;
+  the per-step `REAL HOST ONLY` label and the `Real host only: N` summary line
+  stay verbose-only. A legacy run (scenarios without UI steps, without
+  `--format json`) in which no scenario ran a main step on preview prints
+  `Nothing ran on preview: every main step needs a real host` and exits `2`;
+  it never prints "All tests passed!". Before, such a run printed "All tests
+  passed!" and exited `0`. A scenario that ran no main step in a run where
+  others did is reported (`N scenario(s) ran no main step on preview`) and
+  does not change the exit, as on the report route.
+- **`cargo pmcp preview` refuses a non-web OAuth endpoint from discovery.** An
+  `authorization_endpoint` or `token_endpoint` taken from the MCP server's
+  OIDC discovery document is accepted only when it is an `http` or `https`
+  URL; anything else is refused with an error naming the field (`refusing
+  OAuth authorization_endpoint ... from OIDC discovery: only http and https
+  URLs are accepted`). The browser sign-in is then unavailable and the
+  CLI-acquired token is used. Before, a server answering discovery with a
+  `javascript:` endpoint could run script in the preview's sign-in popup.
+  Accepted endpoints are passed through unchanged.
 
 ## [0.30.0] - 2026-12-08
 
