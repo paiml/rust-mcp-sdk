@@ -511,6 +511,58 @@ async fn visual_run_control_c_overbroad_selector() {
     );
 }
 
+/// WR-04 (130-18): a `ui_open` whose `ready` matches every card fails as a
+/// selector error, and the step still gets its evidence, including a DOM
+/// snapshot the author can fix the selector from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_failed_open_writes_evidence() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let yaml = format!(
+        "name: ambiguous ready\n{SELECTORS}  cards: '[data-testid=\"card\"]'\nsetup:\n  - name: open\n    operation: {{ type: ui_open, tool: show_shortlist, arguments: {{}}, ready: cards }}\nsteps:\n  - name: title 1\n    operation: {{ type: ui_observe_text, target: title, with: {{ n: 1 }} }}\n"
+    );
+    // Not `run_json`: the evidence lives under the target dir, which must
+    // outlive the run so the test can read widget.html.
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(dir.path(), "ambiguous-ready.visual.yaml", &yaml);
+    let run = run_cli(
+        run_args(&fixture, &file, &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    if skipped_without_chrome(&run) {
+        return;
+    }
+    let report = single_report(&run);
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    let open = report["scenarios"][0]["step_results"]
+        .as_array()
+        .expect("step_results")
+        .iter()
+        .find(|s| s["step_name"] == "open")
+        .expect("the open step is reported");
+    assert_eq!(open["status"], "selector_error", "{open:#}");
+    let artifacts: Vec<&str> = open["artifacts"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let html = artifacts
+        .iter()
+        .find(|a| a.ends_with("widget.html"))
+        .unwrap_or_else(|| panic!("no widget.html among the artifacts: {open:#}"));
+    let run_dir = PathBuf::from(report["run_dir"].as_str().expect("run_dir"));
+    let dom = std::fs::read_to_string(run_dir.join(html)).expect("read widget.html");
+    assert!(dom.contains("data-testid=\"card\""), "{dom}");
+    let no_frame = "failed before any widget frame existed";
+    assert!(!run.stderr.contains(no_frame), "{}", describe(&run));
+    assert!(
+        !report["warnings"].to_string().contains(no_frame),
+        "{report:#}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn visual_run_warns_on_non_testid_selector() {
     let fixture = start_fixture(0, SAVE_DELAY_MS)

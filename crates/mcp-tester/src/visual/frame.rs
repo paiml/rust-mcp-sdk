@@ -268,15 +268,41 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
-/// The first child document that is not stale, for evidence and diagnostics.
+/// True in a widget document that is not stale and carries the recorder.
+const LIVE_PROBE: &str = "!window.__pmcpStale && typeof window.__pmcpStates === 'function'";
+
+/// True when `ctx` is a live widget document: not stale and recorded. An
+/// evaluation error (a destroyed context, say) is false.
+pub async fn context_is_live(page: &Page, ctx: ExecutionContextId) -> bool {
+    matches!(eval_in(page, ctx, LIVE_PROBE).await, Ok(Value::Bool(true)))
+}
+
+/// The first child document that is not stale: the current widget document.
 pub async fn live_context(page: &Page) -> anyhow::Result<Option<ExecutionContextId>> {
     for ctx in child_contexts(page).await? {
-        let probe = "!window.__pmcpStale && typeof window.__pmcpStates === 'function'";
-        if matches!(eval_in(page, ctx, probe).await, Ok(Value::Bool(true))) {
+        if context_is_live(page, ctx).await {
             return Ok(Some(ctx));
         }
     }
     Ok(None)
+}
+
+/// Poll [`live_context`] until a live widget document exists; `None` when
+/// the timeout ends without one.
+pub async fn wait_live_context(
+    page: &Page,
+    timeout: Duration,
+) -> anyhow::Result<Option<ExecutionContextId>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(ctx) = live_context(page).await? {
+            return Ok(Some(ctx));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 /// Tap the first element matching `css` in the widget context `ctx` with a

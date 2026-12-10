@@ -39,9 +39,9 @@ use crate::visual_core::{
 
 use self::browser::ProfileDir;
 use self::frame::{
-    attr_history, click_at, eval_host, eval_in, host_center, host_progress, live_context,
-    log_since, mark, mark_widgets_stale, settle, tap_in_widget, unmark_widgets_stale, wait_host,
-    wait_host_call_done, widget_context,
+    attr_history, click_at, context_is_live, eval_host, eval_in, host_center, host_progress,
+    live_context, log_since, mark, mark_widgets_stale, settle, tap_in_widget, unmark_widgets_stale,
+    wait_host, wait_host_call_done, wait_live_context, widget_context,
 };
 
 /// The state recorder installed in every document before its scripts run
@@ -306,7 +306,7 @@ impl ChromeUiDriver {
                 self.widget_ctx = Some(ctx);
                 self.ready_css = Some(ready.to_string());
             },
-            None => self.widget_ctx = live_context(page).await?,
+            None => self.widget_ctx = wait_live_context(page, self.timeout).await?,
         }
         Ok(())
     }
@@ -322,20 +322,32 @@ impl ChromeUiDriver {
             .await
     }
 
-    /// The host page and the current widget document's context.
-    async fn widget(&self) -> anyhow::Result<(Page, ExecutionContextId)> {
+    /// The host page and the live widget document's context (WR-05).
+    ///
+    /// Uses the cached context while it is live, else re-resolves to the live
+    /// (not stale) widget document. It never evaluates the `ready` selector:
+    /// `ready` is checked only by `open` and by a host call that loads a new
+    /// document, so a widget that changes view keeps working.
+    async fn widget(&mut self) -> anyhow::Result<(Page, ExecutionContextId)> {
         let page = self.page()?;
-        let ready = self
-            .ready_css
-            .as_deref()
-            .ok_or_else(|| anyhow!("no widget is open; run ui_open first"))?;
-        let ctx = widget_context(&page, ready, self.timeout).await?;
+        if self.ready_css.is_none() && self.widget_ctx.is_none() {
+            bail!("no widget is open; run ui_open first");
+        }
+        if let Some(ctx) = self.widget_ctx {
+            if context_is_live(&page, ctx).await {
+                return Ok((page, ctx));
+            }
+        }
+        let ctx = wait_live_context(&page, self.timeout)
+            .await?
+            .ok_or_else(|| anyhow!("no live widget document in the host page"))?;
+        self.widget_ctx = Some(ctx);
         Ok((page, ctx))
     }
 
     /// Evaluate `js` against the first element matching `css` (bound as
     /// `el`); a `null` result means no element matched.
-    async fn on_element(&self, css: &str, js: &str) -> anyhow::Result<Value> {
+    async fn on_element(&mut self, css: &str, js: &str) -> anyhow::Result<Value> {
         let (page, ctx) = self.widget().await?;
         let sel = serde_json::to_string(css)?;
         let v = eval_in(
@@ -352,7 +364,7 @@ impl ChromeUiDriver {
         Ok(v)
     }
 
-    async fn tap_inner(&self, css: &str) -> anyhow::Result<TapPoint> {
+    async fn tap_inner(&mut self, css: &str) -> anyhow::Result<TapPoint> {
         let (page, ctx) = self.widget().await?;
         let before = mark(&page).await?;
         let point = tap_in_widget(&page, ctx, css).await?;
@@ -360,12 +372,12 @@ impl ChromeUiDriver {
         Ok(point)
     }
 
-    async fn states_inner(&self, css: &str, attr: &str) -> anyhow::Result<Vec<Value>> {
+    async fn states_inner(&mut self, css: &str, attr: &str) -> anyhow::Result<Vec<Value>> {
         let (page, ctx) = self.widget().await?;
         attr_history(&page, ctx, css, attr).await
     }
 
-    async fn attr_inner(&self, css: &str, attr: &str) -> anyhow::Result<Value> {
+    async fn attr_inner(&mut self, css: &str, attr: &str) -> anyhow::Result<Value> {
         let name = serde_json::to_string(attr)?;
         let v = self
             .on_element(css, &format!("{{value: el.getAttribute({name})}}"))
@@ -373,7 +385,7 @@ impl ChromeUiDriver {
         Ok(v.get("value").cloned().unwrap_or(Value::Null))
     }
 
-    async fn text_inner(&self, css: &str) -> anyhow::Result<String> {
+    async fn text_inner(&mut self, css: &str) -> anyhow::Result<String> {
         let v = self
             .on_element(css, "(el.textContent || '').trim()")
             .await?;
@@ -382,6 +394,15 @@ impl ChromeUiDriver {
 
     async fn bridge_log_inner(&self, since_seq: u64) -> anyhow::Result<BridgeLogSlice> {
         log_since(&self.page()?, since_seq).await
+    }
+
+    /// True when a page is open and holds a live widget document, whether or
+    /// not `open` matched its `ready` (WR-04, D-15).
+    async fn has_frame_inner(&self) -> anyhow::Result<bool> {
+        let Some(page) = self.page.as_ref() else {
+            return Ok(false);
+        };
+        Ok(matches!(live_context(page).await, Ok(Some(_))))
     }
 
     async fn begin_step_inner(&self) -> anyhow::Result<u64> {
@@ -419,7 +440,7 @@ impl ChromeUiDriver {
         Ok(written)
     }
 
-    async fn count_inner(&self, css: &str) -> anyhow::Result<usize> {
+    async fn count_inner(&mut self, css: &str) -> anyhow::Result<usize> {
         let (page, ctx) = self.widget().await?;
         let sel = serde_json::to_string(css)?;
         let v = eval_in(
@@ -568,8 +589,7 @@ impl UiDriver for ChromeUiDriver {
     }
 
     fn has_frame(&mut self) -> UiFuture<'_, bool> {
-        let open = self.ready_css.is_some();
-        Box::pin(async move { Ok(open) })
+        Box::pin(self.has_frame_inner())
     }
 
     fn begin_step(&mut self) -> UiFuture<'_, u64> {
@@ -692,6 +712,37 @@ document.getElementById('execute-btn').addEventListener('click', () => {{
             .downcast_ref::<SelectorError>()
             .expect("a SelectorError");
         assert_eq!(sel.kind, SelectorErrorKind::Ambiguous(2), "{err}");
+        d.close().await.unwrap();
+    }
+
+    /// WR-04 (130-18): an `open` whose `ready` matched several elements still
+    /// leaves a widget document, so the failing step gets its evidence.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chrome_driver_failed_open_still_has_frame() {
+        let Some(mut d) = launch_for_tests().await else {
+            return;
+        };
+        d.timeout = Duration::from_millis(1500);
+        d.open_host(&stub_host(CARDS_WIDGET, 0)).await.unwrap();
+        let ready = "[data-testid=\"card\"]";
+        let err = d
+            .open("show", &serde_json::json!({}), ready)
+            .await
+            .unwrap_err();
+        let sel = err
+            .downcast_ref::<SelectorError>()
+            .expect("a SelectorError");
+        assert_eq!(sel.kind, SelectorErrorKind::Ambiguous(3), "{err}");
+        assert!(
+            d.has_frame().await.unwrap(),
+            "a failed open left a widget document"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        d.capture_evidence(dir.path(), Some(ready), 0)
+            .await
+            .unwrap();
+        let html = std::fs::read_to_string(dir.path().join("widget.html")).unwrap();
+        assert!(html.contains("data-testid=\"card\""), "{html}");
         d.close().await.unwrap();
     }
 }

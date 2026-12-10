@@ -102,6 +102,13 @@ pub trait UiDriver: Send {
     /// document, until exactly one element matches `ready_css`. When the
     /// timeout ends, fail with a [`SelectorError`] of kind
     /// [`SelectorErrorKind::NotFound`] or [`SelectorErrorKind::Ambiguous`].
+    /// When the host finished the call without loading a new widget
+    /// document, fail at once with kind [`SelectorErrorKind::NotFound`].
+    ///
+    /// `ready_css` is checked only here and in a [`UiDriver::host_call`] that
+    /// loads a new document: every later operation acts on the live widget
+    /// document without re-checking it, so a widget that changes view keeps
+    /// working.
     fn open<'a>(
         &'a mut self,
         tool: &'a str,
@@ -130,9 +137,16 @@ pub trait UiDriver: Send {
     fn bridge_log(&mut self, since_seq: u64) -> UiFuture<'_, BridgeLogSlice>;
 
     /// A host-initiated tool call (what a model would do), then settle.
+    ///
+    /// When the call loads a new widget document, the `ready` of the last
+    /// successful [`UiDriver::open`] must match exactly once in it; when it
+    /// loads none (a tool with no widget, an error result), the current
+    /// widget stays in use and later operations keep working.
     fn host_call<'a>(&'a mut self, tool: &'a str, arguments: &'a Value) -> UiFuture<'a, ()>;
 
-    /// True once [`UiDriver::open`] has rendered a widget.
+    /// True whenever a widget document exists in the host, including after
+    /// an [`UiDriver::open`] whose `ready` matched zero or several elements,
+    /// so a failing `open` still gets its evidence (D-15).
     fn has_frame(&mut self) -> UiFuture<'_, bool>;
 
     /// Mark the start of a step: returns the cursor to pass to

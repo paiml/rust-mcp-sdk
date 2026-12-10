@@ -37,6 +37,8 @@ const WIDGET: &str = r#"<!doctype html><html><body>
   <div data-testid="phase" data-phase="idle">Phase</div>
   <button data-testid="phase-btn">Advance</button>
   <span data-testid="label" title="hello">   Label text  </span>
+  <button data-testid="view">View</button>
+  <button data-testid="dup">Duplicate</button>
 </main>
 <script>
 let n = 0;
@@ -63,6 +65,16 @@ $('never').addEventListener('click', () => { request('ui/never-answered', {}); }
 $('burst').addEventListener('click', () => {
   const b = $('burst');
   b.dataset.state = 'a'; b.dataset.state = 'b'; b.dataset.state = 'c';
+});
+$('view').addEventListener('click', (ev) => {
+  if (!ev.isTrusted) return;
+  document.querySelector('main').dataset.testid = 'confirmation';
+});
+$('dup').addEventListener('click', (ev) => {
+  if (!ev.isTrusted) return;
+  const extra = document.createElement('section');
+  extra.dataset.testid = 'shortlist';
+  document.body.appendChild(extra);
 });
 $('phase-btn').addEventListener('click', () => {
   $('phase').dataset.phase = 'busy';
@@ -373,6 +385,41 @@ async fn chrome_driver_host_call_with_new_document_rechecks_ready() {
         d.states(TOGGLE, "data-state").await.unwrap(),
         vec![json!("unsaved")],
         "the driver is still reading the replaced document"
+    );
+    d.close().await.unwrap();
+}
+
+/// WR-05 (130-18): steps after `open` act on the live widget document and
+/// never re-check `ready`, so a widget that drops (`view`) or duplicates
+/// (`dup`) its ready element keeps working.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chrome_driver_later_ops_do_not_require_ready() {
+    let label = "[data-testid=\"label\"]";
+    let cards = "[data-testid=\"card\"]";
+    let Some(mut d) = opened(false).await else {
+        return;
+    };
+    d.tap("[data-testid=\"view\"]").await.unwrap();
+    let started = Instant::now();
+    assert_eq!(d.text(label).await.unwrap(), "Label text");
+    assert_eq!(d.count(cards).await.unwrap(), 3);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "steps after a view change took {:?}",
+        started.elapsed()
+    );
+    d.close().await.unwrap();
+
+    let Some(mut d) = opened(false).await else {
+        return;
+    };
+    d.tap("[data-testid=\"dup\"]").await.unwrap();
+    let started = Instant::now();
+    assert_eq!(d.count(cards).await.unwrap(), 3);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "a step after a duplicated ready element took {:?}",
+        started.elapsed()
     );
     d.close().await.unwrap();
 }
