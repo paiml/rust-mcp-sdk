@@ -3624,12 +3624,15 @@ ${html}
         this.logEvent('cspViolation', v);
       }
 
-      /** Push a single pass/fail row with an escaped detail line. */
+      /**
+       * Push a single pass/fail row with a detail line. The raw text is stored:
+       * renderProtocolTab sets it with textContent, so escaping here would show
+       * entities like &lt; to the developer.
+       */
       pushProtocolResult(checkName, pass, detail) {
-        const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
         this.protocolResults.push({
-          checkName: esc(checkName), pass, actual: [], expected: [], extra: [], missing: [],
-          extras: { detail: { pass, detail: esc(detail) } },
+          checkName, pass, actual: [], expected: [], extra: [], missing: [],
+          extras: { detail: { pass, detail } },
         });
         this.renderProtocolTab();
       }
@@ -3654,43 +3657,11 @@ ${html}
           return;
         }
 
-        container.innerHTML = this.protocolResults.map((r, i) => {
-          const modeClass = this.mode === 'chatgpt' ? 'chatgpt-mode' : 'standard-mode';
-          const statusIcon = r.pass ? 'PASS' : 'FAIL';
-          const statusClass = r.pass ? 'pass' : 'fail';
-
-          let detailsHtml = '';
-          if (r.expected.length > 0 || r.actual.length > 0) {
-            detailsHtml += `<div class="protocol-diff-label">Expected keys</div>`;
-            detailsHtml += `<div class="protocol-keys-list">${r.expected.length > 0 ? r.expected.join(', ') : '(none)'}</div>`;
-            detailsHtml += `<div class="protocol-diff-label">Actual keys</div>`;
-            detailsHtml += `<div class="protocol-keys-list">${r.actual.length > 0 ? r.actual.join(', ') : '(none)'}</div>`;
-          }
-          if (r.missing.length > 0) {
-            detailsHtml += `<div class="protocol-diff"><span class="protocol-diff-missing">Missing: ${r.missing.join(', ')}</span></div>`;
-          }
-          if (r.extra.length > 0) {
-            detailsHtml += `<div class="protocol-diff"><span class="protocol-diff-extra">Extra: ${r.extra.join(', ')}</span></div>`;
-          }
-
-          // Extras (e.g., structuredContent check, mimeType check)
-          if (r.extras) {
-            for (const [label, value] of Object.entries(r.extras)) {
-              const extraPass = value.pass;
-              detailsHtml += `<div class="protocol-diff"><span class="${extraPass ? 'protocol-diff-extra' : 'protocol-diff-missing'}">${label}: ${value.detail}</span></div>`;
-            }
-          }
-
-          return `
-            <div class="protocol-check ${statusClass} ${r.pass ? '' : modeClass}" data-index="${i}">
-              <div class="protocol-check-header">
-                <span class="protocol-check-name">${r.checkName}</span>
-                <span class="protocol-check-status ${statusClass}">${statusIcon}</span>
-              </div>
-              <div class="protocol-check-details">${detailsHtml}</div>
-            </div>
-          `;
-        }).join('');
+        // Check names, key lists, mimeTypes and details come from the MCP
+        // server or the widget, so every dynamic piece is set as text (CR-02).
+        const modeClass = this.mode === 'chatgpt' ? 'chatgpt-mode' : 'standard-mode';
+        container.replaceChildren(...this.protocolResults.map((r, i) =>
+          this.protocolCheckRow(r, i, modeClass)));
 
         // Add click-to-expand handlers
         container.querySelectorAll('.protocol-check-header').forEach(header => {
@@ -3698,6 +3669,60 @@ ${html}
             header.parentElement.classList.toggle('expanded');
           });
         });
+      }
+
+      /** One Protocol-tab row, built with the DOM: no value is parsed as HTML. */
+      protocolCheckRow(r, i, modeClass) {
+        const statusClass = r.pass ? 'pass' : 'fail';
+        const row = document.createElement('div');
+        row.className = `protocol-check ${statusClass}`;
+        if (!r.pass) row.classList.add(modeClass);
+        row.dataset.index = String(i);
+
+        const header = document.createElement('div');
+        header.className = 'protocol-check-header';
+        header.append(
+          textSpan('protocol-check-name', String(r.checkName)),
+          textSpan(`protocol-check-status ${statusClass}`, r.pass ? 'PASS' : 'FAIL'),
+        );
+
+        const details = document.createElement('div');
+        details.className = 'protocol-check-details';
+        const textDiv = (className, text) => {
+          const el = document.createElement('div');
+          el.className = className;
+          el.textContent = text;
+          return el;
+        };
+        const diff = (spanClass, text) => {
+          const el = document.createElement('div');
+          el.className = 'protocol-diff';
+          el.appendChild(textSpan(spanClass, text));
+          return el;
+        };
+        const keys = (list) => (list.length > 0 ? list.join(', ') : '(none)');
+        if (r.expected.length > 0 || r.actual.length > 0) {
+          details.append(
+            textDiv('protocol-diff-label', 'Expected keys'),
+            textDiv('protocol-keys-list', keys(r.expected)),
+            textDiv('protocol-diff-label', 'Actual keys'),
+            textDiv('protocol-keys-list', keys(r.actual)),
+          );
+        }
+        if (r.missing.length > 0) {
+          details.appendChild(diff('protocol-diff-missing', `Missing: ${r.missing.join(', ')}`));
+        }
+        if (r.extra.length > 0) {
+          details.appendChild(diff('protocol-diff-extra', `Extra: ${r.extra.join(', ')}`));
+        }
+        // Extras (e.g., structuredContent check, mimeType check)
+        for (const [label, value] of Object.entries(r.extras || {})) {
+          const cls = value.pass ? 'protocol-diff-extra' : 'protocol-diff-missing';
+          details.appendChild(diff(cls, `${label}: ${value.detail}`));
+        }
+
+        row.append(header, details);
+        return row;
       }
 
       updateNetworkBadge() {

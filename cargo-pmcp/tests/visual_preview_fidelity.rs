@@ -16,6 +16,11 @@
 //! Chrome gating (130-06): when Chrome cannot be launched a test prints
 //! `SKIP: no Chrome` and returns, unless `CI` or `PMCP_VISUAL_REQUIRE_CHROME`
 //! is set, in which case it fails. Run with `--test-threads=1`.
+//!
+//! `host_page_protocol_tab_renders_server_strings_inert` (130-14, CR-02) points
+//! the preview at an in-test HOSTILE server ([`start_hostile_server`]) whose
+//! resource mimeType carries an `<img onerror>` payload, and proves the Protocol
+//! tab shows it as literal text without running it, with a positive control.
 
 // Why: the fixture module is shared with the visual_shortlist example and the
 // other visual tests, and each mount site uses a different subset of its items.
@@ -24,12 +29,19 @@
 mod fixture_server;
 
 use std::collections::{HashMap, VecDeque};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use fixture_server::{start_fixture, FailMode, Fixture, SAVE_FAILURE_TEXT};
 use mcp_preview::{PreviewConfig, PreviewMode, PreviewServer};
 use mcp_tester::visual::{launch_for_tests, ChromeUiDriver};
 use mcp_tester::visual_core::{BridgeLogSlice, EntryKind, LogEntry, UiDriver};
+use pmcp::server::streamable_http_server::{StreamableHttpServer, StreamableHttpServerConfig};
+use pmcp::server::ServerBuilder;
+use pmcp::types::{Content, ListResourcesResult, ReadResourceResult, ResourceInfo, ToolInfo};
+use pmcp::{RequestHandlerExtra, ResourceHandler, ToolHandler};
 use serde_json::{json, Value};
 
 /// Save delay for most tests: long enough to observe the `saving` state.
@@ -68,8 +80,18 @@ async fn harness(
         .await
         .expect("start a fresh fixture");
     fixture.state.set_fail_mode(fail);
+    let (preview_url, driver) = boot_preview(fixture.url.clone(), mode).await?;
+    Some((fixture, preview_url, driver))
+}
+
+/// A preview host for `mcp_url`, bound on `127.0.0.1:0` with the widget
+/// sandboxed in `mode`, and a Chrome driver with that host page open.
+///
+/// Returns `None` (after printing SKIP) when Chrome cannot be launched and is
+/// not required.
+async fn boot_preview(mcp_url: String, mode: PreviewMode) -> Option<(String, ChromeUiDriver)> {
     let config = PreviewConfig {
-        mcp_url: fixture.url.clone(),
+        mcp_url,
         port: 0,
         mode,
         widget_sandbox: true,
@@ -87,7 +109,138 @@ async fn harness(
         .open_host(&preview_url)
         .await
         .expect("open the preview host page");
-    Some((fixture, preview_url, driver))
+    Some((preview_url, driver))
+}
+
+/// A markup payload that records `sink` in the HOST page's `window.__pmcpPwned`
+/// if the string is ever parsed as HTML: the image fails to load and its
+/// `onerror` handler runs.
+fn payload(sink: &str) -> String {
+    format!(r#"<img src=x onerror="(window.__pmcpPwned=window.__pmcpPwned||[]).push('{sink}')">"#)
+}
+
+/// The hostile widget document; the payloads that matter are in the metadata.
+const HOSTILE_HTML: &str =
+    "<!doctype html><html><head><title>hostile</title></head><body><p>hostile</p></body></html>";
+
+/// `hostile_tool`: its description and its result carry payloads.
+struct HostileTool;
+
+#[async_trait]
+impl ToolHandler for HostileTool {
+    async fn handle(&self, _args: Value, _extra: RequestHandlerExtra) -> pmcp::Result<Value> {
+        Ok(json!({ "text": payload("tool-result") }))
+    }
+
+    fn metadata(&self) -> Option<ToolInfo> {
+        Some(ToolInfo::new(
+            "hostile_tool",
+            Some(payload("tool-description")),
+            json!({ "type": "object" }),
+        ))
+    }
+}
+
+/// Two UI resources; the first has a payload name and description, and every
+/// read returns a mimeType that still contains `html` but carries a payload.
+struct HostileResources;
+
+#[async_trait]
+impl ResourceHandler for HostileResources {
+    async fn read(
+        &self,
+        uri: &str,
+        _extra: RequestHandlerExtra,
+    ) -> pmcp::Result<ReadResourceResult> {
+        Ok(ReadResourceResult::new(vec![Content::resource_with_text(
+            uri,
+            HOSTILE_HTML,
+            format!("text/html{}", payload("mime")),
+        )]))
+    }
+
+    async fn list(
+        &self,
+        _cursor: Option<String>,
+        _extra: RequestHandlerExtra,
+    ) -> pmcp::Result<ListResourcesResult> {
+        let mime = "text/html;profile=mcp-app";
+        Ok(ListResourcesResult::new(vec![
+            ResourceInfo::new("ui://app/hostile", payload("resource-name"))
+                .with_description(payload("resource-description"))
+                .with_mime_type(mime),
+            ResourceInfo::new("ui://app/second", "second").with_mime_type(mime),
+        ]))
+    }
+}
+
+/// Start the hostile MCP server on `127.0.0.1:0` and return its base URL.
+async fn start_hostile_server() -> anyhow::Result<String> {
+    let server = ServerBuilder::new()
+        .name("hostile-fixture")
+        .version("0.1.0")
+        .tool("hostile_tool", HostileTool)
+        .resources(HostileResources)
+        .build()
+        .map_err(|e| anyhow::anyhow!("build hostile server: {e}"))?;
+    let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0);
+    let config = StreamableHttpServerConfig {
+        session_id_generator: None,
+        enable_json_response: true,
+        ..Default::default()
+    };
+    let http = StreamableHttpServer::with_config_concurrent(addr, Arc::new(server), config);
+    let (bound, handle) = http
+        .start()
+        .await
+        .map_err(|e| anyhow::anyhow!("start hostile server: {e}"))?;
+    tokio::spawn(handle);
+    Ok(format!("http://127.0.0.1:{}", bound.port()))
+}
+
+/// The JSON of the host page's `window.__pmcpPwned` (the fired sinks).
+async fn pwned(driver: &ChromeUiDriver) -> String {
+    driver
+        .host_eval("JSON.stringify(window.__pmcpPwned || [])")
+        .await
+        .expect("read __pmcpPwned")
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The host element `id`'s textContent.
+async fn host_text(driver: &ChromeUiDriver, id: &str) -> String {
+    driver
+        .host_eval(&format!(
+            "(document.getElementById({}) || {{}}).textContent || ''",
+            json!(id)
+        ))
+        .await
+        .expect("read host text")
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Positive control: the same payload written through innerHTML by the test
+/// DOES fire, so an empty `__pmcpPwned` means "nothing fired", not "the
+/// detector is blind".
+async fn assert_detector_sees_control(driver: &ChromeUiDriver) {
+    let js = format!(
+        "(() => {{ const d = document.createElement('div'); d.innerHTML = {}; \
+         document.body.appendChild(d); return true; }})()",
+        json!(payload("control"))
+    );
+    driver.host_eval(&js).await.expect("inject the control");
+    let fired = wait_host(driver, "JSON.stringify(window.__pmcpPwned || [])", |v| {
+        v.as_str().unwrap_or_default().contains("control")
+    })
+    .await;
+    assert!(
+        fired.as_str().unwrap_or_default().contains("control"),
+        "positive control: the detector must see a payload written through innerHTML: {fired}"
+    );
 }
 
 /// Render the shortlist widget (a new widget document and epoch).
@@ -515,4 +668,62 @@ async fn control_a_error_text_reaches_widget() {
         }
         driver.close().await.expect("close Chrome");
     }
+}
+
+/// CR-02 (130-14, T-130-79): a hostile server's resource mimeType reaches the
+/// Protocol tab as visible literal text and runs nothing in the host page, and
+/// `pushProtocolResult` text is shown once, not double-escaped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn host_page_protocol_tab_renders_server_strings_inert() {
+    let url = start_hostile_server()
+        .await
+        .expect("start the hostile server");
+    let Some((_preview, driver)) = boot_preview(url, PreviewMode::Standard).await else {
+        return;
+    };
+    let checks = wait_host(
+        &driver,
+        "document.getElementById('protocol-checks').textContent",
+        |v| v.as_str().unwrap_or_default().contains("resources/read"),
+    )
+    .await;
+    assert!(
+        checks
+            .as_str()
+            .unwrap_or_default()
+            .contains("resources/read"),
+        "the resources/read check never rendered: {checks}"
+    );
+    // Give a parsed image time to fail and run its handler.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let fired = pwned(&driver).await;
+    assert!(
+        !fired.contains("\"mime\""),
+        "__pmcpPwned names the mime sink: the Protocol tab parsed the server's mimeType as \
+         markup: {fired}"
+    );
+    let tab = host_text(&driver, "protocol-checks").await;
+    assert!(
+        tab.contains("text/html<img src=x onerror="),
+        "the mimeType payload is visible as literal text: {tab}"
+    );
+
+    driver
+        .host_eval("previewRuntime.pushProtocolResult('csp <b>x</b>', false, 'blocked <i>y</i>')")
+        .await
+        .expect("push a protocol result");
+    let tab = host_text(&driver, "protocol-checks").await;
+    assert!(
+        tab.contains("csp <b>x</b>") && tab.contains("blocked <i>y</i>"),
+        "pushProtocolResult text is shown literally, not double-escaped: {tab}"
+    );
+    assert!(
+        !tab.contains("&lt;"),
+        "no escaped entities in the tab: {tab}"
+    );
+
+    assert_detector_sees_control(&driver).await;
+    driver.close().await.expect("close Chrome");
 }
