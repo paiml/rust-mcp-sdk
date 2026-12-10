@@ -596,6 +596,243 @@ Run `cargo pmcp preview` and check the Protocol tab. All checks should show PASS
 - Check MIME type is `text/html;profile=mcp-app` (not `text/html+mcp`)
 - Check widget is self-contained (no external script imports — CSP blocks them)
 
+## Visual testing
+
+A visual scenario tests the widget the way a user meets it: in a browser, inside
+a host. `cargo pmcp test run` opens your widget in mcp-preview, drives it in a
+real Chrome over the DevTools Protocol, and checks what it draws, what states it
+passes through and what it sends over the bridge. The server must already be
+running; the runner starts mcp-preview and Chrome itself.
+
+A visual scenario is an ordinary mcp-tester scenario with UI operations in it, so
+one file can mix `tool_call` steps and UI steps, and both report in one shape.
+
+### Running it
+
+```bash
+cargo run &                                   # your server, e.g. on :3000
+cargo pmcp test run http://localhost:3000 --scenarios scenarios/
+cargo pmcp test run http://localhost:3000 --scenarios scenarios/shortlist.visual.yaml --format json
+```
+
+- The server URL is positional. `--scenarios` takes one file or a directory.
+  A file runs on the visual path when its name ends `.visual.yaml` or
+  `.visual.yml`, or when any of its steps is a UI operation.
+- `--format json` prints one report on stdout (every other line goes to stderr).
+  The report has `schema_version`, `run_id`, `run_dir`, `scenarios` (each with
+  `step_results`, whose `status`, `intent`, `hosts`, `response`,
+  `assertion_results` and `artifacts` are per step), `totals` and `exit_code`.
+- `--headed` shows the browser window. Runs are headless by default.
+- `--artifacts on-failure` (the default) writes evidence only for steps that
+  fail or hit a selector error; `--artifacts always` writes it for every UI step.
+  Evidence goes under `{target-dir}/pmcp-visual/{run-id}/`, one directory per
+  step, holding `widget.png`, `widget.html`, `bridge.json` and `states.json`.
+- `--unsandboxed-widget` turns off the widget iframe's `sandbox="allow-scripts"`.
+  It is for diagnosis only; see [Sandbox caveats](#sandbox-caveats).
+- `--chrome-no-sandbox` (or `PMCP_CHROME_NO_SANDBOX=1`) launches Chrome with
+  `--no-sandbox`, turning off Chrome's process sandbox. It is a CI escape hatch
+  for runners that cannot use the sandbox; a workstation never needs it.
+- Chrome is found automatically. Set `CHROME=/path/to/chrome` to choose one.
+
+`cargo pmcp test upload` skips visual scenarios: the pmcp.run runner has no
+browser.
+
+### Writing scenarios
+
+Write the test in prose first, then turn it into steps. The rules:
+
+- **One prose sentence becomes one step.** Keep the sentence as the step's
+  `intent`, so the report reads in the author's words.
+- **"Tap X"** becomes `ui_tap`.
+- **"Note the states of X"** becomes `ui_observe_states` with an `equals`
+  assertion on `states`.
+- **"Note whether X reads ..."** becomes `ui_observe_text` with an `equals`
+  assertion on `text`.
+- **"This is a write the widget calls itself"** becomes
+  `ui_observe_bridge` for `tools/call`, with `hosts: [preview]`.
+- **"Did the host show a confirmation prompt"** becomes `judge`, with
+  `hosts: [chatgpt, claude]`.
+- **"Say ..."** becomes `model_turn`. Give it a `preview_script` when the
+  sentence implies a tool call, and an empty one when it should not.
+- **"Did the model answer from context"** becomes `judge`. Its deterministic half
+  is `ui_observe_bridge` for `ui/update-model-context`, asserting
+  `tool_calls_after_last` equals `0`.
+- **"When X is drawn again, does it show saved"** becomes `ui_observe_states`
+  with an `equals` assertion on `current`.
+
+The eight UI operation types, and the response each gives its assertions:
+
+| `type` | Fields | Response |
+|---|---|---|
+| `ui_open` | `tool`, `arguments`, `ready` | `{tool, rendered}`: calls the tool, renders its widget, waits until the `ready` selector matches exactly one element |
+| `ui_tap` | `target`, `with` | `{tapped, x, y}`: clicks the one element `target` resolves to, then waits for the bridge to settle |
+| `ui_observe_states` | `target`, `with`, `attr` | `{states, current}`: every value the attribute took, recorded in the page as it changed (never polled) |
+| `ui_observe_attr` | `target`, `with`, `attr` | `{value}`: the attribute's current value |
+| `ui_observe_text` | `target`, `with` | `{text}`: the element's text |
+| `ui_observe_bridge` | `method` | `{origin, method, count, messages, tool_calls_after_last}`: the widget's bridge messages for one method |
+| `model_turn` | `say`, `preview_script` | `{said, simulated, reply, tool_calls}`: preview replays `preview_script` as host tool calls; no model is called |
+| `judge` | `question` | none: a question only a real host or a person can answer |
+
+"Settled" has one definition: every widget request has been answered, and the
+bridge has been quiet for 150 ms, measured from the action.
+
+**Selectors.** A top-level `selectors` map names each CSS selector once. Steps
+refer to the name. A selector may carry `{n}`-style parameters that a step fills
+from its `with`:
+
+```yaml
+selectors:
+  toggle: '[data-testid="card"]:nth-of-type({n}) [data-testid="save-toggle"]'
+steps:
+  - name: tap save on the first card
+    operation: { type: ui_tap, target: toggle, with: { n: 1 } }
+```
+
+Every selector must match **exactly one** element when a step uses it. Zero or
+several is a `selector_error`, never a tap on "the first match": a hook that
+repeats needs `:nth-of-type({n})` or a parent scope.
+
+**Hosts.** `hosts` on a step lists where it runs; empty means everywhere. A step
+runs on preview when its `hosts` is empty or contains `preview`, and it is not a
+`judge`. Otherwise it is reported `real_host_only`.
+
+**Variables.** `store_result: name` keeps a step's response, and
+`${name.path}` reads it later, in arguments and in assertion values. A value that
+is exactly one `${...}` token keeps its JSON type.
+
+**Example.** The prose "Tap the save toggle on the first card. Note the toggle's
+states. Say 'save the second one'." becomes, abridged from the shortlist example
+(`cargo-pmcp/examples/fixtures/visual/shortlist-w6-w8.visual.yaml`):
+
+```yaml
+name: Shortlist save flows
+selectors:
+  shortlist: '[data-testid="shortlist"][data-rendered]'
+  card: '[data-testid="card"]:nth-of-type({n})'
+  toggle: '[data-testid="card"]:nth-of-type({n}) [data-testid="save-toggle"]'
+setup:
+  - name: Show the shortlist
+    operation: { type: ui_open, tool: show_shortlist, arguments: {}, ready: shortlist }
+steps:
+  - name: W6.1 tap save on the first card
+    intent: Tap the save toggle on the first card of the shortlist.
+    operation: { type: ui_tap, target: toggle, with: { n: 1 } }
+  - name: W6.2 toggle states
+    intent: Note the toggle's states, such as unsaved, saving and saved.
+    operation: { type: ui_observe_states, target: toggle, with: { n: 1 }, attr: data-state }
+    assertions:
+      - { type: equals, path: states, value: [unsaved, saving, saved] }
+  - name: W8.0a what "the second one" resolves to
+    hosts: [preview]
+    operation: { type: ui_observe_attr, target: card, with: { n: 2 }, attr: data-episode-id }
+    store_result: second_card
+  - name: W8.0 say save the second one
+    intent: Say "save the second one".
+    operation:
+      type: model_turn
+      say: save the second one
+      preview_script:
+        - { tool: save_episode, arguments: { id: "${second_card.value}" } }
+  - name: W8.2 confirmation prompt
+    intent: Was there a confirmation prompt? This is a write the model calls.
+    hosts: [chatgpt, claude]
+    operation: { type: judge, question: "Was there a confirmation prompt before the model's save_episode call ran?" }
+```
+
+A scripted `model_turn` proves the app's half of a chat flow only. It is not
+evidence about what a model would do.
+
+### Generating a skeleton
+
+```bash
+cargo pmcp test generate --visual http://localhost:3000 --output scenarios/app.visual.yaml
+```
+
+`generate --visual` connects to the running server and writes one `ui_open` step
+per widget-linked tool, plus a `selectors` block seeded from every `data-testid`
+hook in the widget HTML (both `data-testid="..."` attributes and
+`dataset.testid = '...'` assignments). Without `--output` it writes
+`scenarios/generated.visual.yaml` (or `scenarios/{server}/generated.visual.yaml`
+with `--server`). No model is involved.
+
+Everything it cannot know is the literal text `FILL IN`: each step's `intent`,
+each required tool argument, and each widget's ready selector. Every `ui_open`
+names a `{tool}_ready` selector whose value is a `FILL IN` placeholder, with a
+comment listing hooks that occur once in the widget HTML as candidates. An
+unfilled placeholder is not valid CSS, so the step reports `selector_error` and
+the run exits 2 until you fill it in. Every seeded selector carries a comment
+that it may match more than one element. A widget that could not be read keeps
+its step, with the read error in a comment and a warning on stderr.
+
+### Statuses and the cascade
+
+| Status | Meaning |
+|---|---|
+| `pass` | The step ran and every assertion held |
+| `fail` | The step ran, and an operation failed or an assertion did not hold |
+| `selector_error` | A selector did not resolve to exactly one element, or is not valid CSS |
+| `real_host_only` | Not run on preview: a `judge`, or a step whose `hosts` excludes `preview` |
+| `blocked` | Not run, because an earlier step in the same scenario halted it |
+
+A visual scenario halts at its first `fail` or `selector_error`, and every later
+step is reported `blocked` rather than as a string of consequential failures. So
+`stop_on_failure: false`, or `continue_on_failure: true` on a step, is a
+validation error in a scenario with UI steps. `real_host_only` never halts and
+never counts as a pass.
+
+### Exit codes
+
+| Code | Meaning | What to fix |
+|---|---|---|
+| `0` | Every executed step passed (`real_host_only` steps do not change it) | Nothing |
+| `1` | A step failed or was blocked | The app: it did not do what the scenario says |
+| `2` | A selector error, or a scenario that does not parse | The test or its setup |
+
+### Test hooks
+
+Selectors are plain CSS, so the widget needs stable hooks:
+
+- `data-testid` on every element a step taps or reads.
+- `data-state` on anything with transient states (for example `idle`,
+  `loading`, `done`, `error`), so `ui_observe_states` can record them.
+- `role="status"` on status text.
+
+The runner warns about every selector that does not use `data-testid`. The
+`cargo pmcp app new` hello widget shows the convention: `hello-root`,
+`name-input`, `greet-button`, and `result` with `role="status"` and a
+`data-state` that moves through `idle`, `loading`, `done` and `error`.
+
+### Sandbox caveats
+
+The widget runs in an iframe with `sandbox="allow-scripts"`, as in a real host,
+so it has an opaque origin (`null`):
+
+- no `localStorage`, `sessionStorage`, IndexedDB or cookies;
+- forms do not submit;
+- no reaching into `window.parent`; talk to the host only through the bridge.
+
+A widget that passes only with `--unsandboxed-widget` will fail in a real host.
+Use that flag to diagnose such a widget, never as the normal way to run.
+
+### Automation API
+
+mcp-preview exposes `window.previewRuntime.automation` for drivers (the runner
+reads it through the host page, never the widget):
+
+| Method | Returns |
+|---|---|
+| `since(seq)` | `{entries, dropped, next_seq}`: bridge log entries with `seq` greater than `seq`, raw messages included |
+| `entries(seq)` | The same, without the raw messages |
+| `pending()` | Widget requests in the current document that no host response has answered yet |
+| `lastT()` | Timestamp of the last bridge entry in the current document |
+| `lastSeq()` | The newest entry's `seq`; pass it to `since` (which is exclusive) |
+| `epoch()` | The widget document generation, incremented on every load |
+| `now()` | The host page's clock |
+| `modelContext()` | The latest `ui/update-model-context` as `{params, t}`, or `null` |
+
+The bridge log records both directions (widget requests and host responses),
+each entry carrying `seq`, `t` and `epoch`.
+
 ## Reference implementations
 
 - **Open Images** (`built-in/sql-api/servers/open-images/`) — multi-widget server with image grid, relationship viewer, tree browser
