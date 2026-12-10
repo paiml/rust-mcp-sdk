@@ -24,9 +24,22 @@ back, start the preview with `cargo pmcp preview --unsandboxed-widget` (or set
   use `..PreviewConfig::default()`.
 - **CORS is limited to `/assets` and `/wasm`.** The preview no longer sends
   permissive CORS headers on its other routes.
-- **`/api/*` refuses cross-origin requests with `403`.** A cross-origin page, or
-  the sandboxed widget itself (`Origin: null`), cannot drive the preview's API;
-  only the host page can.
+- **The host page, `/api/*`, `/api/auth/*`, `/api/mcp` and `/ws` answer only
+  requests addressed to this preview's own loopback address, with the port it
+  bound.** The request's `Host` must be `127.0.0.1`, `localhost` or `[::1]` with
+  that port; anything else gets `403`, whether or not the request carries an
+  `Origin`. A request that does carry an `Origin` must also come from that same
+  address, or it gets `403` as a cross-origin request. So a page on another
+  site, including one whose DNS name was rebound to 127.0.0.1 (DNS rebinding),
+  cannot drive the API or reach the authorization the proxy forwards to the MCP
+  server, and neither can the sandboxed widget itself (`Origin: null`). One
+  consequence: a preview reached through a port forward on a different port, or
+  under another host name, is now refused. Open it at the loopback address and
+  port it printed.
+- **`ui/openLink` from a widget opens only `http` and `https` URLs**, as real
+  hosts do. Any other URL (`javascript:`, `data:`, `file:`, `blob:`, `mailto:`,
+  or a relative URL) is refused with a JSON-RPC error, and nothing is opened.
+  The host opens the normalized URL, not the widget's raw string.
 - **`ToolCallResult` is `#[non_exhaustive]` and gains `is_error`**, serialized as
   `isError` and omitted when false. The type lives in the crate-private `proxy`
   module, so it was never constructible from outside the crate; the visible
@@ -43,9 +56,13 @@ back, start the preview with `cargo pmcp preview --unsandboxed-widget` (or set
   returns the real address and the serve future, and writes nothing to stdout,
   so an automated runner can own its output.
 - An automation API on the host page (`previewRuntime.automation`) with
-  `since(seq)`, `lastSeq()`, `epoch()` and `now()`, for test drivers that read
-  the bridge log. `since` is exclusive: it returns entries with `seq` greater
-  than the cursor.
+  `since(seq)`, `entries(seq)`, `lastSeq()`, `epoch()`, `now()` and
+  `hostCallsDone()`, for test drivers that read the bridge log. `since` is
+  exclusive: it returns entries with `seq` greater than the cursor.
+  `entries(seq)` returns the same slice without message bodies.
+  `hostCallsDone()` counts the host tool runs that have finished (the run
+  button, a scenario's `ui_open` or `model_turn`), so a driver knows when a
+  host call is done, whether or not it loaded a new widget.
 - A **Model Context** tab showing the latest `ui/update-model-context` state the
   widget sent, with its timestamp.
 - Host responses to the widget are logged alongside requests, each entry with
@@ -62,3 +79,14 @@ back, start the preview with `cargo pmcp preview --unsandboxed-widget` (or set
 
 - A server's error text now reaches the widget, both from a JSON-RPC error and
   from an `isError` result. Before, the server's own text was lost.
+- Strings from the MCP server under test are rendered as text in the host page:
+  tool and resource names and descriptions, a resource's `mimeType` and `_meta`
+  keys in the Protocol tab, tool results and error text in the network and event
+  logs, and OAuth error text. Before, several Dev Tools and picker views inserted
+  them as HTML, so a hostile server could run script in the host page despite
+  the widget sandbox.
+- A tool the host runs itself (the run button, a scenario's `ui_open` or
+  `model_turn`) now passes `isError: true` in its
+  `ui/notifications/tool-result` when the server flagged the result, as the
+  widget-initiated path already did. The key is omitted when the result is not
+  an error.

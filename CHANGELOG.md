@@ -18,9 +18,11 @@ crates (see each crate's own changelog):
 - `mcp-preview` 0.4.0 (breaking): widgets load in a `sandbox="allow-scripts"`
   iframe by default and are reached only by `postMessage`;
   `PreviewConfig.widget_sandbox` and `--unsandboxed-widget` restore the old
-  behaviour. CORS is limited to `/assets` and `/wasm`, and cross-origin
-  `/api/*` requests get a 403. The bridge log is readable through a frozen
-  `previewRuntime.automation` API, a Model Context tab shows the widget's
+  behaviour. CORS is limited to `/assets` and `/wasm`; `/api/*` answers only
+  requests addressed to the preview's own loopback address and port, and
+  cross-origin requests get a 403; server-supplied strings render as text in
+  the host page; `ui/openLink` opens http(s) only. The bridge log is readable
+  through a frozen `previewRuntime.automation` API, a Model Context tab shows the widget's
   latest context, and `isError` results reach the widget.
 - `mcp-tester` 0.9.0 (breaking): eight UI operations in the scenario format,
   the `visual` feature with a Chrome DevTools Protocol driver,
@@ -28,7 +30,8 @@ crates (see each crate's own changelog):
   without UI steps keep their 0.8.x semantics; the default binary refuses a
   visual scenario before step 1.
 - `cargo-pmcp` 0.31.0: `cargo pmcp test run` runs visual scenarios end to end
-  (`--format json`, `--headed`, `--artifacts`, exit codes 0/1/2),
+  (`--format json`, `--headed`, `--artifacts`, exit codes 0/1/2, with 2 when
+  nothing ran),
   `cargo pmcp test generate --visual` writes a scenario skeleton, `app new`
   emits test hooks and an `AGENTS.md`, and `test upload` skips visual
   scenarios.
