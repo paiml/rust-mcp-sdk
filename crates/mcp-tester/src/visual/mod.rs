@@ -10,7 +10,9 @@
 //! - the run button `#execute-btn`, disabled until the host is ready;
 //! - `window.previewRuntime.automation`, of which the driver uses only
 //!   `since(seq)` (evidence, with message bodies), `entries(seq)` (the settle
-//!   poll, without them), `epoch()`, `now()` and `lastSeq()`.
+//!   poll, without them), `epoch()`, `now()`, `lastSeq()` and
+//!   `hostCallsDone()` (host tool runs finished, read to know a host call is
+//!   done even when it loaded no widget).
 //!
 //! The widget is reached through its frame's execution context and tapped
 //! with CDP mouse events at computed coordinates (D-01). State history comes
@@ -37,8 +39,9 @@ use crate::visual_core::{
 
 use self::browser::ProfileDir;
 use self::frame::{
-    attr_history, click_at, eval_host, eval_in, host_center, live_context, log_since, mark,
-    mark_widgets_stale, settle, tap_in_widget, wait_host, widget_context,
+    attr_history, click_at, eval_host, eval_in, host_center, host_progress, live_context,
+    log_since, mark, mark_widgets_stale, settle, tap_in_widget, unmark_widgets_stale, wait_host,
+    wait_host_call_done, widget_context,
 };
 
 /// The state recorder installed in every document before its scripts run
@@ -123,8 +126,16 @@ pub struct ChromeUiDriver {
     profile: Option<ProfileDir>,
     page: Option<Page>,
     ready_css: Option<String>,
+    widget_ctx: Option<ExecutionContextId>,
     timeout: Duration,
     settle_timeout: Duration,
+}
+
+/// Which step runs a host tool: `open` needs the call to load a widget.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallKind {
+    Open,
+    Host,
 }
 
 impl ChromeUiDriver {
@@ -137,6 +148,7 @@ impl ChromeUiDriver {
             profile: Some(launched.profile),
             page: None,
             ready_css: None,
+            widget_ctx: None,
             timeout: DEFAULT_TIMEOUT,
             settle_timeout: SETTLE_TIMEOUT,
         })
@@ -160,6 +172,7 @@ impl ChromeUiDriver {
     /// is installed before any document loads.
     pub async fn open_host(&mut self, url: &str) -> anyhow::Result<()> {
         self.ready_css = None;
+        self.widget_ctx = None;
         self.page = None;
         let browser = self.browser()?;
         let page = browser.new_page("about:blank").await?;
@@ -251,28 +264,62 @@ impl ChromeUiDriver {
         click_at(page, run).await
     }
 
-    /// Run `tool` through the host, wait for the NEW widget document to
-    /// match `ready` exactly once (when given), then settle.
+    /// Run `tool` through the host and wait for the host to report the run
+    /// finished (`hostCallsDone()`), then settle (D-04).
+    ///
+    /// When the host loaded a new widget document (`epoch()` advanced), the
+    /// new document must match `ready` exactly once (when given) and becomes
+    /// the cached widget. When it loaded none, the previous widget is current
+    /// again; `open` (`CallKind::Open`) then fails at once with a `NotFound`
+    /// selector error for its `ready`, while a host call carries on.
     async fn call_and_settle(
         &mut self,
         tool: &str,
         args: &Value,
         ready: Option<&str>,
+        kind: CallKind,
     ) -> anyhow::Result<()> {
         let page = self.page()?;
+        let start = host_progress(&page).await?;
         mark_widgets_stale(&page).await;
         let before = mark(&page).await?;
         self.run_host_tool(&page, tool, args).await?;
-        if let Some(ready) = ready {
-            widget_context(&page, ready, self.timeout).await?;
-            self.ready_css = Some(ready.to_string());
+        let done = wait_host_call_done(&page, start.calls_done, self.timeout).await?;
+        if done.epoch == start.epoch {
+            unmark_widgets_stale(&page).await;
+            if kind == CallKind::Open {
+                let css = ready.unwrap_or_default();
+                return Err(SelectorError::new("", css, SelectorErrorKind::NotFound).into());
+            }
+        } else {
+            self.adopt_new_document(&page, ready).await?;
         }
         settle(&page, before, self.settle_timeout).await
     }
 
+    /// Cache the new widget document: the one matching `ready` exactly once,
+    /// or the first live one when no `ready` is known.
+    async fn adopt_new_document(&mut self, page: &Page, ready: Option<&str>) -> anyhow::Result<()> {
+        match ready {
+            Some(ready) => {
+                let ctx = widget_context(page, ready, self.timeout).await?;
+                self.widget_ctx = Some(ctx);
+                self.ready_css = Some(ready.to_string());
+            },
+            None => self.widget_ctx = live_context(page).await?,
+        }
+        Ok(())
+    }
+
+    async fn open_inner(&mut self, tool: &str, args: &Value, ready: &str) -> anyhow::Result<()> {
+        self.call_and_settle(tool, args, Some(ready), CallKind::Open)
+            .await
+    }
+
     async fn host_call_inner(&mut self, tool: &str, args: &Value) -> anyhow::Result<()> {
         let ready = self.ready_css.clone();
-        self.call_and_settle(tool, args, ready.as_deref()).await
+        self.call_and_settle(tool, args, ready.as_deref(), CallKind::Host)
+            .await
     }
 
     /// The host page and the current widget document's context.
@@ -489,7 +536,7 @@ impl UiDriver for ChromeUiDriver {
         arguments: &'a Value,
         ready_css: &'a str,
     ) -> UiFuture<'a, ()> {
-        Box::pin(self.call_and_settle(tool, arguments, Some(ready_css)))
+        Box::pin(self.open_inner(tool, arguments, ready_css))
     }
 
     fn count<'a>(&'a mut self, css: &'a str) -> UiFuture<'a, usize> {
@@ -563,11 +610,12 @@ mod tests {
 <button id="execute-btn" disabled>Run</button>
 <iframe id="widget-frame" style="width:600px;height:400px"></iframe>
 <script>
-let selected = null, epoch = 0;
+let selected = null, epoch = 0, calls = 0;
 window.previewRuntime = {{ automation: Object.freeze({{
   since: (s) => ({{ entries: [], dropped: 0, next_seq: 1 }}),
   entries: (s) => ({{ entries: [], dropped: 0, next_seq: 1 }}),
   epoch: () => epoch, now: () => Date.now(), lastSeq: () => 0,
+  hostCallsDone: () => calls,
 }}) }};
 setTimeout(() => {{
   const item = document.createElement('div');
@@ -581,6 +629,7 @@ document.getElementById('execute-btn').addEventListener('click', () => {{
   f.setAttribute('sandbox', 'allow-scripts');
   epoch += 1;
   f.srcdoc = {widget_js};
+  calls += 1;
 }});
 </script></body></html>"#
         );

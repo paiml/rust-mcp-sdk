@@ -78,6 +78,73 @@ pub async fn mark_widgets_stale(page: &Page) {
     }
 }
 
+/// Clear the stale mark in every child document: after a host call that
+/// loaded no new document, the previous widget is the current one again.
+pub async fn unmark_widgets_stale(page: &Page) {
+    if let Ok(contexts) = child_contexts(page).await {
+        for ctx in contexts {
+            let _ = eval_in(page, ctx, "(window.__pmcpStale = false)").await;
+        }
+    }
+}
+
+/// What the host has done: tool runs finished and widget documents loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostProgress {
+    /// `automation.hostCallsDone()`: host tool runs finished
+    pub calls_done: u64,
+    /// `automation.epoch()`: widget documents loaded
+    pub epoch: u64,
+}
+
+const NO_HOST_CALLS_DONE: &str =
+    "the host page's automation API has no hostCallsDone(); mcp-preview 0.4.0 or later is required";
+
+/// Read [`HostProgress`] from the host page.
+pub async fn host_progress(page: &Page) -> anyhow::Result<HostProgress> {
+    let v = eval_host(
+        page,
+        "(() => { const a = window.previewRuntime && window.previewRuntime.automation; \
+         if (!a) return null; \
+         return {calls: typeof a.hostCallsDone === 'function' ? a.hostCallsDone() : null, \
+                 epoch: a.epoch()}; })()",
+    )
+    .await?;
+    if v.is_null() {
+        return Err(anyhow!(NO_AUTOMATION));
+    }
+    let calls_done = v["calls"]
+        .as_u64()
+        .ok_or_else(|| anyhow!(NO_HOST_CALLS_DONE))?;
+    Ok(HostProgress {
+        calls_done,
+        epoch: v["epoch"].as_u64().unwrap_or(0),
+    })
+}
+
+/// Wait until the host has finished a tool run begun after `before`
+/// (`hostCallsDone()` greater than `before`), and return its progress then.
+pub async fn wait_host_call_done(
+    page: &Page,
+    before: u64,
+    timeout: Duration,
+) -> anyhow::Result<HostProgress> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let progress = host_progress(page).await?;
+        if progress.calls_done > before {
+            return Ok(progress);
+        }
+        if Instant::now() >= deadline {
+            return Err(anyhow!(
+                "preview host did not finish running the tool within {} ms",
+                timeout.as_millis()
+            ));
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
 /// The JS probe counting `css` matches in a live (not stale) document:
 /// `null` when stale, `-1` when the browser rejects the CSS.
 fn ready_probe(css: &str) -> anyhow::Result<String> {

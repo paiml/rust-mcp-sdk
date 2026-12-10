@@ -4,8 +4,10 @@
 //! contract: `.tool-item[data-name=...]`, `#args-editor`, `#execute-btn`, a
 //! sandboxed `#widget-frame` and `window.previewRuntime.automation` with
 //! `since(seq)` and `entries(seq)` (the same slice without message bodies),
-//! each `-> { entries, dropped, next_seq }`, plus `epoch()`, `now()` and
-//! `lastSeq()`, logging entries in the shared schema.
+//! each `-> { entries, dropped, next_seq }`, plus `epoch()`, `now()`,
+//! `lastSeq()` and `hostCallsDone()` (tool runs the host has finished),
+//! logging entries in the shared schema. Its tools are `show` and `refresh`,
+//! which load the widget into the frame, and `noop`, which loads nothing.
 //!
 //! Run serialized: `cargo test -p mcp-tester --features visual --test
 //! visual_chrome_driver -- --test-threads=1`. A missing Chrome skips with a
@@ -81,7 +83,7 @@ fn stub_host_html(evict: bool) -> String {
 <script>
 const EVICT = {evict};
 const WIDGET = {widget};
-let selected = null, epoch = 0, seq = 0, droppedThrough = 0;
+let selected = null, epoch = 0, seq = 0, droppedThrough = 0, calls = 0;
 const log = [];
 const requestMethods = new Map();
 const frame = document.getElementById('widget-frame');
@@ -128,8 +130,9 @@ window.previewRuntime = {{ automation: Object.freeze({{
   epoch: () => epoch,
   now: () => Date.now(),
   lastSeq: () => seq,
+  hostCallsDone: () => calls,
 }}) }};
-for (const name of ['show', 'refresh']) {{
+for (const name of ['show', 'refresh', 'noop']) {{
   const item = document.createElement('div');
   item.className = 'tool-item'; item.dataset.name = name; item.textContent = name;
   item.addEventListener('click', () => {{ selected = name; document.getElementById('execute-btn').disabled = false; }});
@@ -140,9 +143,12 @@ frame.addEventListener('load', () => {{
 }});
 document.getElementById('execute-btn').addEventListener('click', () => {{
   if (!selected) return;
-  frame.setAttribute('sandbox', 'allow-scripts');
-  epoch += 1;
-  frame.srcdoc = WIDGET;
+  if (selected !== 'noop') {{
+    frame.setAttribute('sandbox', 'allow-scripts');
+    epoch += 1;
+    frame.srcdoc = WIDGET;
+  }}
+  calls += 1;
 }});
 </script></body></html>"#
     );
@@ -324,6 +330,50 @@ async fn chrome_driver_invalid_css_is_syntax_error() {
         .downcast_ref::<SelectorError>()
         .expect("a SelectorError");
     assert_eq!(sel.kind, SelectorErrorKind::Syntax);
+    d.close().await.unwrap();
+}
+
+/// H1 (130-18): a host call that loads no widget document returns promptly,
+/// and the widget already open stays usable for every later step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chrome_driver_host_call_without_new_document_keeps_widget() {
+    let Some(mut d) = opened(false).await else {
+        return;
+    };
+    let started = Instant::now();
+    d.host_call("noop", &json!({})).await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "a host call that loads no widget took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(d.count("[data-testid=\"card\"]").await.unwrap(), 3);
+    d.tap(TOGGLE).await.unwrap();
+    assert_eq!(
+        d.states(TOGGLE, "data-state").await.unwrap(),
+        vec![json!("unsaved"), json!("saving"), json!("saved")]
+    );
+    d.close().await.unwrap();
+}
+
+/// H1 (130-18): a host call that loads a new widget document checks `ready`
+/// in it, and later steps read the NEW document, not the replaced one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chrome_driver_host_call_with_new_document_rechecks_ready() {
+    let Some(mut d) = opened(false).await else {
+        return;
+    };
+    d.tap(TOGGLE).await.unwrap();
+    assert_eq!(
+        d.states(TOGGLE, "data-state").await.unwrap().last(),
+        Some(&json!("saved"))
+    );
+    d.host_call("refresh", &json!({})).await.unwrap();
+    assert_eq!(
+        d.states(TOGGLE, "data-state").await.unwrap(),
+        vec![json!("unsaved")],
+        "the driver is still reading the replaced document"
+    );
     d.close().await.unwrap();
 }
 

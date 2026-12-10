@@ -258,6 +258,7 @@ fn assets_automation_api() {
         "lastT()",
         "lastSeq()",
         "epoch()",
+        "hostCallsDone()",
         "now()",
         "modelContext()",
     ] {
@@ -274,6 +275,31 @@ fn assets_automation_api() {
     assert!(
         since.contains("automationDroppedThrough"),
         "since() does not report entries the cap evicted"
+    );
+}
+
+/// H1 (130-18): every finished host tool run is counted, including the early
+/// returns, so a driver knows the host is done with a call that loaded no
+/// widget.
+#[test]
+fn assets_execute_tool_counts_host_calls() {
+    assert_is_host_page();
+    let exec = host_slice("async executeTool() {", "async runSelectedTool() {");
+    assert!(
+        exec.contains("this.runSelectedTool()"),
+        "positive control: executeTool does not run the selected tool"
+    );
+    assert!(
+        exec.contains("finally"),
+        "executeTool does not count the run in a finally block"
+    );
+    assert!(
+        exec.contains("hostCallsDone += 1"),
+        "executeTool does not increment hostCallsDone"
+    );
+    assert!(
+        host_count("this.hostCallsDone = 0;") == 1,
+        "PreviewRuntime does not initialise hostCallsDone"
     );
 }
 

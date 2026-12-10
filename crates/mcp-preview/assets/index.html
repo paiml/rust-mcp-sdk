@@ -2110,6 +2110,10 @@
         // Widget document generation: incremented on every srcdoc load
         this.widgetEpoch = 0;
 
+        // Host tool runs finished (success, error or early return): a driver
+        // reads it to know the host has finished a tool call
+        this.hostCallsDone = 0;
+
         // Latest ui/update-model-context from the widget: { params, t } or null
         this.modelContextState = null;
 
@@ -2139,6 +2143,7 @@
           lastT() { return diag.lastT(runtime.widgetEpoch); },
           lastSeq() { return diag.seq; },
           epoch() { return runtime.widgetEpoch; },
+          hostCallsDone() { return runtime.hostCallsDone; },
           now() { return Date.now(); },
           modelContext() { return runtime.modelContextState; },
         });
@@ -2927,7 +2932,17 @@
         });
       }
 
+      // Every finished run is counted, including the early returns, so an
+      // automated driver learns the host is done without watching the bridge.
       async executeTool() {
+        try {
+          await this.runSelectedTool();
+        } finally {
+          this.hostCallsDone += 1;
+        }
+      }
+
+      async runSelectedTool() {
         if (!this.selectedTool) return;
 
         const argsText = document.getElementById('args-editor').value;
