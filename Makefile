@@ -1780,8 +1780,45 @@ test-playwright-ui:
 	@echo "$(BLUE)Running Playwright UI mode...$(NC)"
 	@cd tests/playwright && npm run test:ui
 
+# ---------------------------------------------------------------------------
+# Phase 130 — visual testing of MCP Apps (D-10).
+#
+# Every recipe in this block is ONE `@set -e; \`-joined shell, in the style of
+# test-fuzz-strict and for the reason its header measures: make runs each recipe
+# LINE in its own shell, so an `export` of the Chrome sandbox probe's output, a
+# guard, or a skip banner on its own line has no effect on the next line.
+# ---------------------------------------------------------------------------
+
+# D-10: the fixture's visual scenario, end to end, in real Chrome. The CI job
+# `visual-scenarios` runs exactly this target, so the check exists once and
+# behaves the same locally and in CI.
+#
+# The zero-step rule: a run that executed nothing exits 0 and looks green, so
+# scripts/ci-visual-scenarios.sh asserts exact counts from the JSON report
+# (executed > 0, pass == 11, real_host_only == 4, exit_code == 0) AND a process
+# exit of 0. It records the process exit in target/pmcp-visual/ci-exit.txt as
+# RUN_EXIT=N before asserting, so a negative control can prove it failed with
+# the selector-error code 2 rather than for an unrelated reason.
+#
+# scripts/chrome-sandbox-probe.sh prints PMCP_CHROME_NO_SANDBOX=1 only under CI
+# and only when a sandboxed Chrome launch fails with a sandbox error; outside CI
+# it prints nothing, so this target never turns Chrome's sandbox off locally.
+#
+# `RUSTFLAGS=` matches test-cargo-pmcp-integration, which empties it for the
+# same crate: the cargo-pmcp bin carries pre-existing dead-code warnings that
+# this Makefile's `-D warnings` would turn into a build failure unrelated to
+# what this target checks.
+.PHONY: visual-scenarios
+visual-scenarios:
+	@set -e; \
+	probe=$$(scripts/chrome-sandbox-probe.sh); \
+	if [ -n "$$probe" ]; then export $$probe; fi; \
+	echo "$(BLUE)Running the D-10 fixture visual scenario (real Chrome)...$(NC)"; \
+	RUSTFLAGS= CARGO=$(CARGO) scripts/ci-visual-scenarios.sh; \
+	echo "$(GREEN)✓ visual-scenarios passed$(NC)"
+
 .PHONY: test-all
-test-all: test-unit test-doc test-property test-examples test-integration test-tester test-cargo-pmcp test-cargo-pmcp-integration test-server-toolkit test-code-mode test-server-toolkit-code-mode test-openapi-server
+test-all:test-unit test-doc test-property test-examples test-integration test-tester test-cargo-pmcp test-cargo-pmcp-integration test-server-toolkit test-code-mode test-server-toolkit-code-mode test-openapi-server
 	@echo "$(GREEN)✓ All test suites passed (ALWAYS requirements met)$(NC)"
 
 # ALWAYS Requirements Validation (for new features)
