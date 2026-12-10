@@ -3,7 +3,8 @@
 //! This module provides commands for testing MCP servers both locally and remotely:
 //! - `check`: Quick sanity check of MCP server connectivity and compliance
 //! - `run`: Run test scenarios against local or deployed servers
-//! - `generate`: Generate test scenarios from server capabilities
+//! - `generate`: Generate test scenarios from server capabilities (`--visual`:
+//!   a UI scenario skeleton for widget-linked tools)
 //! - `upload`: Upload scenarios to pmcp.run for scheduled testing
 //! - `download`: Download scenarios from pmcp.run
 //! - `list`: List scenarios on pmcp.run
@@ -16,6 +17,7 @@ mod generate;
 mod list;
 mod run;
 mod upload;
+mod visual_generate;
 pub mod visual_run;
 
 use anyhow::Result;
@@ -295,6 +297,10 @@ pub enum TestCommand {
         #[arg(long, default_value = "true")]
         with_prompts: bool,
 
+        /// Generate a visual (UI) scenario skeleton for widget-linked tools
+        #[arg(long)]
+        visual: bool,
+
         #[command(flatten)]
         auth_flags: AuthFlags,
     },
@@ -453,9 +459,27 @@ impl TestCommand {
                 port,
                 output,
                 transport,
+                visual: true,
+                auth_flags,
+                ..
+            } => visual_generate::execute(
+                server_flags,
+                port,
+                output,
+                transport,
+                &auth_flags,
+                global_flags,
+            ),
+
+            TestCommand::Generate {
+                server_flags,
+                port,
+                output,
+                transport,
                 all_tools,
                 with_resources,
                 with_prompts,
+                visual: false,
                 auth_flags,
             } => generate::execute(
                 server_flags,

@@ -804,9 +804,9 @@ fn scan_widgets_dir(dir: &std::path::Path, tool_filter: Option<&str>) -> Result<
 /// tool.
 ///
 /// `(pairs, by_uri)` — the `(tool, uri)` pairs and the URI → tool-names index.
-type DedupedWidgetUris = (Vec<(String, String)>, HashMap<String, Vec<String>>);
+pub(super) type DedupedWidgetUris = (Vec<(String, String)>, HashMap<String, Vec<String>>);
 
-fn dedup_widget_uris(app_tools: &[&pmcp::types::ToolInfo]) -> DedupedWidgetUris {
+pub(super) fn dedup_widget_uris(app_tools: &[&pmcp::types::ToolInfo]) -> DedupedWidgetUris {
     let mut pairs: Vec<(String, String)> = Vec::with_capacity(app_tools.len());
     let mut by_uri: HashMap<String, Vec<String>> = HashMap::new();
     for tool in app_tools {
@@ -827,7 +827,7 @@ fn dedup_widget_uris(app_tools: &[&pmcp::types::ToolInfo]) -> DedupedWidgetUris 
 /// Per-widget read failures DO NOT abort the run; they are surfaced as
 /// `TestStatus::Failed` rows in the returned `read_failures` Vec so the
 /// user still sees them in the report (per RESEARCH §Pitfall 4).
-async fn read_widget_bodies(
+pub(super) async fn read_widget_bodies(
     tester: &mut mcp_tester::ServerTester,
     app_tools: &[&pmcp::types::ToolInfo],
     verbose: bool,
@@ -893,13 +893,13 @@ async fn read_widget_bodies(
 type WidgetContentsMeta = (String, Option<serde_json::Map<String, serde_json::Value>>);
 
 /// Everything one pass of `resources/read` over the linked widgets yields.
-struct WidgetReads {
+pub(super) struct WidgetReads {
     /// `(tool_name, uri, html)` per tool, for the widget HTML scan.
-    bodies: Vec<(String, String, String)>,
+    pub(super) bodies: Vec<(String, String, String)>,
     /// Per unique URI, for the ChatGPT contents-key check.
     contents_meta: Vec<WidgetContentsMeta>,
     /// Failed reads, reported as `Failed` rows.
-    failures: Vec<mcp_tester::TestResult>,
+    pub(super) failures: Vec<mcp_tester::TestResult>,
 }
 
 /// Walk `result.contents` and return the first text-bearing body, capped at
