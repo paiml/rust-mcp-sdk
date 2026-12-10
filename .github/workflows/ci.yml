@@ -328,7 +328,14 @@ jobs:
     # names the failing binary, which is the only thing a dedicated step added.
     # `test-skills` and `lint-skills`, the two legs `test-oauth` models itself
     # on, likewise have no named step.
+    # PMCP_SKIP_VISUAL=1: this job's free-disk step runs with
+    # `large-packages: true`, which can remove the preinstalled Chrome, so the
+    # Chrome-driven `make test-visual` leg runs in the `visual-scenarios` job
+    # (which keeps Chrome) and prints a red skip banner here. Locally nothing
+    # sets it, so `make quality-gate` runs those tests.
     - name: Run quality gate
+      env:
+        PMCP_SKIP_VISUAL: "1"
       run: make quality-gate
 
     - name: Install PMAT (cache-aware; reused across runs via ~/.cargo/bin)
@@ -904,6 +911,24 @@ jobs:
         key: ${{ runner.os }}-cargo-visual-scenarios-${{ hashFiles('**/Cargo.lock') }}
         restore-keys: |
           ${{ runner.os }}-cargo-visual-scenarios-
+
+    # Node for the widget-runtime bundle-freshness check (packages/widget-runtime).
+    - name: Install Node 22
+      uses: actions/setup-node@v7
+      with:
+        node-version: '22'
+        cache: 'npm'
+        cache-dependency-path: 'packages/widget-runtime/package-lock.json'
+
+    # The committed crates/mcp-preview/assets/widget-runtime.mjs must equal a
+    # fresh build of packages/widget-runtime (compared, never copied over).
+    - name: Widget-runtime bundle freshness
+      run: make check-widget-runtime-bundle
+
+    # The Chrome-driven test binaries with Chrome REQUIRED and per-binary count
+    # guards. The quality-gate job skips them (PMCP_SKIP_VISUAL=1); they run here.
+    - name: Chrome-driven visual tests
+      run: make test-visual
 
     - name: Run the fixture visual scenario (D-10)
       run: make visual-scenarios

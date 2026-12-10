@@ -268,9 +268,12 @@ test-unit:
 # `ci.yml` D-15 deliberately keeps deferred, since that job carries unrelated
 # unreviewed scope.
 #
-# `mcp-tester` declares no `[features]`, so a bare `-p` run reaches every test;
-# there is no silent feature-gated subset like the one `scripts/run-era-matrix.sh`
-# documents for `pmcp-team-servers`.
+# `mcp-tester` declares ONE feature, `visual` (Phase 130: the Chrome DevTools
+# Protocol driver, `mcp_tester::visual`). This bare `-p` run reaches every
+# default-feature test; `test-visual` (chained into `quality-gate` after
+# `test-all`) reaches the feature-gated ones, with `visual_chrome_driver`
+# count-asserted by name. There is no OTHER silent feature-gated subset like the
+# one `scripts/run-era-matrix.sh` documents for `pmcp-team-servers`.
 #
 # The count assertion is not ceremony. The failure this target exists to prevent
 # is "the gate does not reach this crate", and a run that selects zero tests
@@ -1070,7 +1073,9 @@ test-fuzz:
 # `fuzz.yml` alone would NOT have delivered a gate: it is not a required check. That
 # was measured, not assumed, and it is why option (b) of the plan's three was
 # rejected on its own and adopted only as the deep-campaign half.
-FUZZ_STRICT_TARGETS := fuzz_input_schema_enforcement fuzz_placeholder_pattern_redos
+# Phase 130-10 (VIS-22) appends `visual_scenario_parser`: the visual scenario
+# parser, selector resolution, interpolation and assertion paths.
+FUZZ_STRICT_TARGETS := fuzz_input_schema_enforcement fuzz_placeholder_pattern_redos visual_scenario_parser
 FUZZ_STRICT_TIME ?= 5
 FUZZ_STRICT_TIMEOUT ?= 5
 
@@ -1095,6 +1100,7 @@ test-fuzz-strict:
 		echo "$(RED)  SKIPPED — $$miss MISSING. NOTHING WAS FUZZED.$(NC)"; \
 		echo "$(RED)  NOT RUN: fuzz_input_schema_enforcement (SC-7 no-echo)$(NC)"; \
 		echo "$(RED)  NOT RUN: fuzz_placeholder_pattern_redos (A2 ReDoS look)$(NC)"; \
+		echo "$(RED)  NOT RUN: visual_scenario_parser (VIS-22 visual scenarios)$(NC)"; \
 		echo "$(RED)  Why: cargo fuzz passes -Zsanitizer=address, which stable$(NC)"; \
 		echo "$(RED)  rustc refuses, and a Makefile cannot install a toolchain$(NC)"; \
 		echo "$(RED)  on your behalf. Fix:$(NC)"; \
@@ -1817,8 +1823,159 @@ visual-scenarios:
 	RUSTFLAGS= CARGO=$(CARGO) scripts/ci-visual-scenarios.sh; \
 	echo "$(GREEN)✓ visual-scenarios passed$(NC)"
 
+# The Chrome-driven test binaries, with Chrome REQUIRED.
+#
+# `PMCP_VISUAL_REQUIRE_CHROME=1` turns every Chrome-gated test's SKIP into a
+# failure (plan 130-06's launch_for_tests), so a machine without Chrome cannot
+# pass this leg by skipping. `--test-threads=1` because each test launches its
+# own browser and fixture.
+#
+# Two invocations, each with the summed-count guard AND a per-binary guard over
+# `scripts/named-test-binary-count.awk`, exactly as test-cargo-pmcp-integration
+# does: a nonzero SUM proves the selection ran, never that a particular binary
+# did. Required binaries:
+#   mcp-tester (`--features visual`, every target): visual_chrome_driver
+#   cargo-pmcp: visual_fixture visual_run visual_preview_fidelity visual_generate
+# The cargo-pmcp leg empties RUSTFLAGS for the reason its siblings do.
+#
+# `PMCP_SKIP_VISUAL=1` is the ONE way to skip, and only the CI quality-gate job
+# sets it: that job's free-disk step uses `large-packages: true`, which can
+# remove the preinstalled Chrome, so these legs run in the dedicated
+# `visual-scenarios` CI job instead. The skip prints a red banner naming that
+# job and runs nothing. Locally nothing sets it, so `make quality-gate` runs
+# these tests and the local gate stays a superset of CI.
+.PHONY: test-visual
+test-visual:
+	@set -e; \
+	if [ "$${PMCP_SKIP_VISUAL:-}" = "1" ]; then \
+		echo "$(RED)═══════════════════════════════════════════════════════════$(NC)"; \
+		echo "$(RED)  PMCP_SKIP_VISUAL=1 — the Chrome-driven visual legs were NOT run here.$(NC)"; \
+		echo "$(RED)  NOT RUN: mcp-tester --features visual (visual_chrome_driver)$(NC)"; \
+		echo "$(RED)  NOT RUN: cargo-pmcp visual_fixture visual_run visual_preview_fidelity visual_generate$(NC)"; \
+		echo "$(RED)  They run in the visual-scenarios CI job (make test-visual there).$(NC)"; \
+		echo "$(RED)═══════════════════════════════════════════════════════════$(NC)"; \
+		exit 0; \
+	fi; \
+	require_bins() { \
+		for b in $$2; do \
+			n=$$(printf '%s\n' "$$1" | awk -v want="tests/$$b.rs" -f scripts/named-test-binary-count.awk); \
+			case "$$n" in \
+			-1) echo "$(RED)✗ required visual test binary '$$b' never RAN (no 'Running tests/$$b.rs' line)$(NC)"; return 1;; \
+			-2) echo "$(RED)✗ required visual test binary '$$b' printed no 'test result:' line — truncated or aborted$(NC)"; return 1;; \
+			0) echo "$(RED)✗ required visual test binary '$$b' RAN but passed ZERO tests — restore the tests, do not relax this guard$(NC)"; return 1;; \
+			''|*[!0-9]*) echo "$(RED)✗ required visual test binary '$$b' — no usable count ('$$n'); is scripts/named-test-binary-count.awk readable?$(NC)"; return 1;; \
+			*) echo "$(GREEN)  ✓ $$b passed $$n tests$(NC)";; \
+			esac; \
+		done; \
+	}; \
+	sum_or_fail() { \
+		ran=$$(printf '%s\n' "$$1" | awk '/^test result:/ { total += $$4 } END { print total+0 }'); \
+		if [ "$$ran" -eq 0 ]; then echo "$(RED)✗ $$2 reported 0 tests — the gate is not reaching it$(NC)"; return 1; fi; \
+		echo "$(GREEN)✓ $$2 passed ($$ran tests)$(NC)"; \
+	}; \
+	probe=$$(scripts/chrome-sandbox-probe.sh); \
+	if [ -n "$$probe" ]; then export $$probe; fi; \
+	export PMCP_VISUAL_REQUIRE_CHROME=1; \
+	echo "$(BLUE)Running mcp-tester's visual tests (--features visual, Chrome required)...$(NC)"; \
+	status=0; \
+	out=$$(RUST_BACKTRACE=$(RUST_BACKTRACE) $(CARGO) test -p mcp-tester --features visual -- --test-threads=1 2>&1) || status=$$?; \
+	echo "$$out"; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	sum_or_fail "$$out" "mcp-tester --features visual"; \
+	require_bins "$$out" "visual_chrome_driver"; \
+	echo "$(BLUE)Running cargo-pmcp's visual tests (Chrome required)...$(NC)"; \
+	status=0; \
+	out=$$(RUSTFLAGS= RUST_BACKTRACE=$(RUST_BACKTRACE) $(CARGO) test -p cargo-pmcp --test visual_fixture --test visual_run --test visual_preview_fidelity --test visual_generate -- --test-threads=1 2>&1) || status=$$?; \
+	echo "$$out"; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	sum_or_fail "$$out" "cargo-pmcp visual tests"; \
+	require_bins "$$out" "visual_fixture visual_run visual_preview_fidelity visual_generate"; \
+	echo "$(GREEN)✓ test-visual passed$(NC)"
+
+# mcp-preview's own tests, mirroring test-tester: no other leg of `test-all`
+# carries `-p mcp-preview`, and a run that selects zero tests exits 0, so the
+# count guard is what makes "the gate reaches this crate" true.
+.PHONY: test-preview
+test-preview:
+	@set -e; \
+	echo "$(BLUE)Running mcp-preview's own tests...$(NC)"; \
+	status=0; \
+	out=$$(RUST_BACKTRACE=$(RUST_BACKTRACE) $(CARGO) test -p mcp-preview 2>&1) || status=$$?; \
+	echo "$$out"; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	ran=$$(printf '%s\n' "$$out" | awk '/^test result:/ { total += $$4 } END { print total+0 }'); \
+	if [ "$$ran" -eq 0 ]; then \
+		echo "$(RED)✗ mcp-preview reported 0 tests — the gate is not reaching this crate$(NC)"; \
+		exit 1; \
+	fi; \
+	echo "$(GREEN)✓ mcp-preview tests passed ($$ran tests)$(NC)"
+
+# Is the shipped widget-runtime bundle what packages/widget-runtime builds?
+#
+# crates/mcp-preview/assets/widget-runtime.mjs is a COMMITTED build product of
+# packages/widget-runtime (TypeScript). This target rebuilds it from the
+# lockfile (`npm ci --ignore-scripts`, so no package install script runs) and
+# compares the fresh dist/browser/browser.mjs with BOTH the working-tree asset
+# AND the committed blob (`git show HEAD:...`). Either difference fails.
+#
+# It NEVER copies over the asset. `build-widget-runtime`, which `make build`
+# runs, DOES copy, so an earlier `make build` can repair the working tree before
+# a working-tree-only check sees the drift; the HEAD comparison is what still
+# catches it then. This check repairs neither. Unlike build-widget-runtime it
+# FAILS when npm is missing rather than skipping silently.
+.PHONY: check-widget-runtime-bundle
+check-widget-runtime-bundle:
+	@set -e; \
+	asset=crates/mcp-preview/assets/widget-runtime.mjs; \
+	fresh=packages/widget-runtime/dist/browser/browser.mjs; \
+	if ! command -v npm >/dev/null 2>&1; then \
+		echo "$(RED)✗ check-widget-runtime-bundle: npm is not on PATH; cannot rebuild packages/widget-runtime$(NC)"; \
+		exit 1; \
+	fi; \
+	echo "$(BLUE)Rebuilding packages/widget-runtime from its lockfile...$(NC)"; \
+	npm --prefix packages/widget-runtime ci --ignore-scripts; \
+	npm --prefix packages/widget-runtime run build; \
+	[ -s "$$fresh" ] || { echo "$(RED)✗ check-widget-runtime-bundle: the build produced no $$fresh$(NC)"; exit 1; }; \
+	drift=""; \
+	cmp -s "$$fresh" "$$asset" || drift="the working-tree $$asset"; \
+	git show "HEAD:$$asset" | cmp -s - "$$fresh" || drift="$${drift:+$$drift and }the committed HEAD:$$asset"; \
+	if [ -n "$$drift" ]; then \
+		echo "$(RED)✗ widget-runtime bundle is STALE: a fresh build of packages/widget-runtime differs from $$drift.$(NC)"; \
+		echo "$(RED)  Fix: make build-widget-runtime, then commit $$asset.$(NC)"; \
+		exit 1; \
+	fi; \
+	echo "$(GREEN)✓ widget-runtime bundle matches a fresh build (working tree and HEAD)$(NC)"
+
+# The org-required `workspace-test` check, as a local leg. Its command comes from
+# .github/workflows/org-gate-checks.yml:73
+# (`cargo test --workspace --exclude pmcp-workbook-server --lib --bins`); this
+# runs it with `--no-run`, which is the half that breaks on a dependency-graph
+# change. The class it catches is the zip-feature break: two crates unifying
+# incompatible `zip` features (chromiumoxide_fetcher re-exports `ZipArchive`
+# once per zip feature, E0252) only when the WHOLE workspace is built together,
+# which no package-scoped leg of this gate does.
+#
+# Chained into `quality-gate` because its plan-130-01 baseline was green
+# (ORG_GATE_NO_RUN_BASELINE_EXIT=0). `RUSTFLAGS=` matches the org job, which
+# sets none; this Makefile's `-D warnings` would otherwise fail it on the
+# cargo-pmcp bin's pre-existing dead-code warnings.
+.PHONY: check-org-workspace-build
+check-org-workspace-build:
+	@set -e; \
+	echo "$(BLUE)Building the org-gate workspace-test selection (--no-run)...$(NC)"; \
+	RUSTFLAGS= $(CARGO) test --workspace --exclude pmcp-workbook-server --lib --bins --no-run; \
+	echo "$(GREEN)✓ org-gate workspace-test selection builds$(NC)"
+
+# Plan 130-04's drift guard: the two copies of the W6-W8 visual scenario
+# (mcp-tester's canonical file and cargo-pmcp's example copy) must be
+# byte-identical. Chained into `quality-gate`.
+.PHONY: check-visual-fixture-sync
+check-visual-fixture-sync:
+	@set -e; \
+	scripts/check-visual-fixture-sync.sh
+
 .PHONY: test-all
-test-all:test-unit test-doc test-property test-examples test-integration test-tester test-cargo-pmcp test-cargo-pmcp-integration test-server-toolkit test-code-mode test-server-toolkit-code-mode test-openapi-server
+test-all: test-unit test-doc test-property test-examples test-integration test-tester test-cargo-pmcp test-cargo-pmcp-integration test-server-toolkit test-code-mode test-server-toolkit-code-mode test-openapi-server test-preview
 	@echo "$(GREEN)✓ All test suites passed (ALWAYS requirements met)$(NC)"
 
 # ALWAYS Requirements Validation (for new features)
@@ -2278,6 +2435,8 @@ quality-gate:
 	@echo "$(BLUE)🏭 Jidoka: Stopping the line for quality verification$(NC)"
 	@$(MAKE) lint-plans
 	@$(MAKE) check-release-coverage
+	# Plan 130-04's W6-W8 scenario copies must stay byte-identical (sub-second).
+	@$(MAKE) check-visual-fixture-sync
 	@$(MAKE) fmt-check
 	@$(MAKE) lint
 	# doc-check runs HERE because CI runs it and this gate did not: a branch
@@ -2286,7 +2445,18 @@ quality-gate:
 	# is green on what it reaches, and the failures live in what it does not.
 	@$(MAKE) doc-check
 	@$(MAKE) build
+	# check-org-workspace-build runs HERE because no package-scoped leg builds the
+	# whole workspace, and the org-required `workspace-test` check does: a
+	# dependency-graph break that only appears when every crate is built together
+	# (the zip-feature E0252 class) otherwise fails a PR check, not this gate.
+	@$(MAKE) check-org-workspace-build
 	@$(MAKE) test-all
+	# test-visual runs HERE because `test-all` cannot reach it: mcp-tester's
+	# Chrome driver tests sit behind the `visual` feature, and every visual test
+	# needs a real Chrome. Same framing as the test-skills leg below -- the gate is
+	# green on what it reaches. CI's quality-gate job sets PMCP_SKIP_VISUAL=1 and
+	# runs these legs in the `visual-scenarios` job instead; locally they run here.
+	@$(MAKE) test-visual
 	# test-skills runs HERE because `test-all` cannot: every one of its legs pins
 	# `--features "full"`, and `skills` is in neither `full` nor `full-v2`. Same
 	# framing as the doc-check leg above -- the gate is green on what it reaches,
