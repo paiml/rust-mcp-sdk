@@ -6,8 +6,11 @@
 //! starts its server, then points the runner at the URL.
 //!
 //! The run goes through one discovery-and-parse pass ([`discover_scenarios`]).
-//! Each scenario gets its own initialized [`ServerTester`], a fresh host page
-//! when it has UI steps, and the reported executor. The result is one
+//! `--scenarios` names a file or a directory: a directory's `.yaml` and `.yml`
+//! files; a file named explicitly is run whatever its extension. Both routes
+//! of `test run` read exactly these files. Each scenario gets its own
+//! initialized [`ServerTester`], a fresh host page when it has UI steps, and
+//! the reported executor. The result is one
 //! [`ScenarioRunReport`] (D-14), whose `exit_code` is the D-16 code.
 //!
 //! This file is a LEAF module: it reaches only std, `anyhow`, `serde_json`,
@@ -71,8 +74,10 @@ pub struct DiscoveredScenario {
     pub visual: bool,
 }
 
-/// The scenario files under `path`: the file itself, or a directory's
-/// `.yaml`, `.yml` and `.json` files sorted by name.
+/// The scenario files under `path`, the ONE file filter both `test run`
+/// routes share (WR-03): a directory's `.yaml` and `.yml` files, sorted by
+/// name (a stray `package.json` or saved report is ignored); a file named
+/// explicitly is run whatever its extension.
 pub fn collect_scenario_files(path: &Path) -> Result<Vec<PathBuf>> {
     if !path.is_dir() {
         return Ok(vec![path.to_path_buf()]);
@@ -80,16 +85,17 @@ pub fn collect_scenario_files(path: &Path) -> Result<Vec<PathBuf>> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(path)
         .with_context(|| format!("cannot read scenario directory {}", path.display()))?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|p| p.is_file() && has_scenario_extension(p))
+        .filter(|p| p.is_file() && has_yaml_extension(p))
         .collect();
     files.sort();
     Ok(files)
 }
 
-fn has_scenario_extension(path: &Path) -> bool {
+/// True for a `.yaml` or `.yml` file: what a directory contributes.
+fn has_yaml_extension(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|s| s.to_str()),
-        Some("yaml" | "yml" | "json")
+        Some("yaml" | "yml")
     )
 }
 
@@ -591,9 +597,18 @@ mod tests {
             .iter()
             .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
             .collect();
-        assert_eq!(names, ["a.yml", "b.yaml", "c.json"]);
+        assert_eq!(names, ["a.yml", "b.yaml"]);
         let one = dir.path().join("b.yaml");
         assert_eq!(collect_scenario_files(&one).unwrap(), vec![one]);
+    }
+
+    #[test]
+    fn visual_run_explicit_file_kept_whatever_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["x.json", "x.txt"] {
+            let path = write(dir.path(), name, "{}");
+            assert_eq!(collect_scenario_files(&path).unwrap(), vec![path]);
+        }
     }
 
     #[test]

@@ -574,6 +574,144 @@ async fn visual_run_empty_dir_json_exits_2() {
     assert!(warnings.contains("no scenario files found"), "{warnings}");
 }
 
+/// A legacy scenario (YAML) with one `show_shortlist` tool call asserting `assertion`.
+fn legacy_yaml(assertion: &str) -> String {
+    format!(
+        "name: legacy check\nsteps:\n  - name: show over JSON-RPC\n    operation: {{ type: tool_call, tool: show_shortlist, arguments: {{}} }}\n    assertions:\n      - {{ type: {assertion} }}\n"
+    )
+}
+
+/// The same legacy scenario written as JSON.
+fn legacy_json(assertion: &str) -> String {
+    serde_json::json!({
+        "name": "legacy json check",
+        "steps": [{
+            "name": "show over JSON-RPC",
+            "operation": { "type": "tool_call", "tool": "show_shortlist", "arguments": {} },
+            "assertions": [{ "type": assertion }]
+        }]
+    })
+    .to_string()
+}
+
+/// A file named explicitly with `--scenarios` is run whatever its extension:
+/// a legacy scenario in `legacy.json` runs on the legacy route, and a failing
+/// assertion proves it actually ran (WR-03).
+///
+/// `--transport jsonrpc`: the legacy route (`run_scenario_with_transport`)
+/// never initializes a Streamable HTTP client, so a `tool_call` over the
+/// default transport fails with "Client not initialized" whatever the
+/// assertion. That predates this test and is recorded in the phase's
+/// deferred items; direct JSON-RPC needs no session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_explicit_json_file_runs() {
+    for (assertion, passes) in [("success", true), ("failure", false)] {
+        let fixture = start_fixture(0, SAVE_DELAY_MS)
+            .await
+            .expect("start fixture");
+        let target = tempfile::tempdir().expect("temp target dir");
+        let dir = tempfile::tempdir().expect("temp scenario dir");
+        let file = write_file(dir.path(), "legacy.json", &legacy_json(assertion));
+        let run = run_cli(
+            run_args(&fixture, &file, &["--transport", "jsonrpc"]),
+            target.path(),
+        )
+        .await;
+        if passes {
+            assert_eq!(run.code, 0, "{assertion}: {}", describe(&run));
+        } else {
+            assert_ne!(run.code, 0, "{assertion}: {}", describe(&run));
+        }
+        assert!(
+            run.stdout.contains("Testing:") && run.stdout.contains("legacy.json"),
+            "{assertion}: the explicit file was not tested\n{}",
+            describe(&run)
+        );
+        assert_eq!(
+            fixture.state.calls_to("show_shortlist").len(),
+            1,
+            "{assertion}: the scenario did not reach the server\n{}",
+            describe(&run)
+        );
+    }
+}
+
+/// A directory contributes only its `.yaml`/`.yml` files: a stray
+/// `package.json` beside a passing legacy scenario is ignored (WR-03).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_dir_ignores_stray_json() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    write_file(dir.path(), "a.yaml", &legacy_yaml("success"));
+    write_file(dir.path(), "package.json", r#"{"name": "x"}"#);
+    let run = run_cli(
+        run_args(&fixture, dir.path(), &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["exit_code"], 0, "{report:#}");
+    assert_eq!(
+        report["scenarios"].as_array().map(Vec::len),
+        Some(1),
+        "{report:#}"
+    );
+    let warnings = report["warnings"].to_string();
+    assert!(!warnings.contains("package.json"), "{warnings}");
+}
+
+/// `--scenarios` naming a path that does not exist exits 2, pretty and json.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_missing_path_exits_2() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let missing = dir.path().join("no-such-scenarios");
+    let pretty = run_cli(url_args(UNCONTACTED_URL, &missing, &[]), target.path()).await;
+    assert_eq!(pretty.code, 2, "{}", describe(&pretty));
+    let named = missing.display().to_string();
+    assert!(
+        pretty.stdout.contains(&named) || pretty.stderr.contains(&named),
+        "{}",
+        describe(&pretty)
+    );
+    assert!(
+        !pretty.stdout.contains("All tests passed!"),
+        "{}",
+        describe(&pretty)
+    );
+    let json = run_cli(
+        url_args(UNCONTACTED_URL, &missing, &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    assert_eq!(json.code, 2, "{}", describe(&json));
+    let report = single_report(&json);
+    assert_eq!(report["exit_code"], 2, "{report:#}");
+}
+
+/// An empty directory in pretty mode exits 2 and keeps the generate hint.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_legacy_empty_dir_pretty_exits_2() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let run = run_cli(url_args(UNCONTACTED_URL, dir.path(), &[]), target.path()).await;
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    assert!(
+        run.stdout.contains("cargo pmcp test generate"),
+        "{}",
+        describe(&run)
+    );
+    assert!(
+        !run.stdout.contains("All tests passed!"),
+        "{}",
+        describe(&run)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn visual_run_mixed_tool_call_and_ui() {
     let fixture = start_fixture(0, SAVE_DELAY_MS)

@@ -67,6 +67,11 @@ pub fn execute(
     } else {
         Vec::new()
     };
+    // Nothing to run is never a pass (D-10, WR-03). json mode reaches the same
+    // verdict through the report route: one report with exit_code 2.
+    if discovered.is_empty() && !output.json {
+        return Err(nothing_discovered(&scenarios_dir, global_flags));
+    }
     if output.json || discovered.iter().any(|d| d.visual) {
         let opts = VisualRunOptions {
             url: target_url,
@@ -104,12 +109,8 @@ pub fn execute(
         println!("  {} Target: {}", "→".blue(), target_url);
     }
 
-    let legacy_files: Vec<PathBuf> = discovered
-        .into_iter()
-        .map(|d| d.path)
-        .filter(|p| is_yaml(p))
-        .collect();
-    let test_result: Result<bool> = run_scenarios_if_present(
+    let legacy_files: Vec<PathBuf> = discovered.into_iter().map(|d| d.path).collect();
+    let test_result: Result<bool> = run_scenario_files(
         &scenarios_dir,
         &legacy_files,
         &target_url,
@@ -146,10 +147,39 @@ pub fn execute(
     }
 }
 
+/// The hint and the exit-2 error for a `--scenarios` path that gave no
+/// scenario file: the path does not exist, or a directory holds no `.yaml` /
+/// `.yml` file. `main` exits with the [`VisualExit`] code.
+fn nothing_discovered(scenarios_dir: &Path, global_flags: &GlobalFlags) -> anyhow::Error {
+    if global_flags.should_output() {
+        if scenarios_dir.exists() {
+            println!(
+                "  {} No scenarios found in {}",
+                "⚠".yellow(),
+                scenarios_dir.display()
+            );
+        } else {
+            println!(
+                "  {} No scenarios directory found at {}",
+                "⚠".yellow(),
+                scenarios_dir.display()
+            );
+        }
+        println!("    Run 'cargo pmcp test generate' to create test scenarios");
+    }
+    VisualExit {
+        code: 2,
+        message: format!(
+            "no scenario ran: no scenario files at {}",
+            scenarios_dir.display()
+        ),
+    }
+    .into()
+}
+
 /// Run the discovered legacy scenario files via `run_scenario_with_transport`,
-/// returning whether all passed. Handles the "no scenarios" / "no directory"
-/// cases with user-facing hints. `scenarios_dir` may be a single file.
-fn run_scenarios_if_present(
+/// returning whether all passed. `scenarios_dir` may be a single file.
+fn run_scenario_files(
     scenarios_dir: &Path,
     scenarios: &[PathBuf],
     target_url: &str,
@@ -157,30 +187,6 @@ fn run_scenarios_if_present(
     detailed: bool,
     global_flags: &GlobalFlags,
 ) -> Result<bool> {
-    if !scenarios_dir.exists() || is_empty_dir(scenarios_dir)? {
-        if global_flags.should_output() {
-            println!(
-                "  {} No scenarios directory found at {}",
-                "⚠".yellow(),
-                scenarios_dir.display()
-            );
-            println!("    Run 'cargo pmcp test generate' to create test scenarios");
-        }
-        return Ok(true);
-    }
-
-    if scenarios.is_empty() {
-        if global_flags.should_output() {
-            println!(
-                "  {} No scenarios found in {}",
-                "⚠".yellow(),
-                scenarios_dir.display()
-            );
-            println!("    Run 'cargo pmcp test generate' to create test scenarios");
-        }
-        return Ok(true);
-    }
-
     if global_flags.should_output() {
         println!(
             "  {} Running {} scenario file(s) from {}",
@@ -200,18 +206,6 @@ fn run_scenarios_if_present(
         }
     }
     Ok(all_passed)
-}
-
-/// True for a directory with no entries (a file is never empty here).
-fn is_empty_dir(path: &Path) -> Result<bool> {
-    Ok(path.is_dir() && path.read_dir()?.next().is_none())
-}
-
-/// The legacy route runs `.yaml`/`.yml` files only, as it always has.
-fn is_yaml(path: &Path) -> bool {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s == "yaml" || s == "yml")
 }
 
 /// Run every discovered file through the visual runner on ONE multi-thread

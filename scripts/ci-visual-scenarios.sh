@@ -9,9 +9,11 @@
 #      target/pmcp-visual/ci-report.json;
 #   4. assert the report with jq.
 #
-# Exact counts, not "it passed". A run that executed ZERO steps exits 0 and
-# would look green, which is the vacuity class this repository keeps measuring
-# in its own gates. So the report must show:
+# Exact counts, not "it passed". The runner now exits 2 when nothing ran
+# (plan 130-15, D-10), so a run that executed ZERO steps no longer looks green;
+# this script still asserts `.totals.executed > 0` on its own, as defence in
+# depth against the vacuity class this repository keeps measuring in its own
+# gates. So the report must show:
 #   .totals.executed > 0, .totals.pass == 11, .totals.real_host_only == 4,
 #   .exit_code == 0, and the `test run` PROCESS must have exited 0.
 # The 11/4 split is W6-W8's measured shape (plan 130-08): 11 steps the preview
