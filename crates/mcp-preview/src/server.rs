@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use axum::{
-    extract::Request,
+    extract::{Request, State},
     http::{header, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -138,15 +138,19 @@ impl PreviewServer {
     /// Port `0` picks any free port. Returns the real bound address and the
     /// serve future; the caller spawns or awaits it. Nothing is written to
     /// stdout, so an automated runner can own its output.
+    ///
+    /// The listener is bound before the router is built, because the API's
+    /// same-origin guard checks every request's `Host` against the port
+    /// actually bound (which differs from `config.port` when that is `0`).
     pub async fn bind(
         config: PreviewConfig,
     ) -> Result<(
         SocketAddr,
         impl Future<Output = Result<()>> + Send + 'static,
     )> {
-        let app = build_router(build_state(&config));
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], config.port))).await?;
         let addr = listener.local_addr()?;
+        let app = build_router(build_state(&config), addr.port());
         let serve = async move {
             axum::serve(listener, app).await?;
             Ok(())
@@ -179,8 +183,9 @@ fn build_state(config: &PreviewConfig) -> Arc<AppState> {
 /// GET only): the sandboxed widget has an opaque origin and loads its runtime
 /// module from `/assets`. Every other route, including the `/api/*` proxy
 /// routes that forward configured authorization, `/api/auth/*` and `/ws`, has
-/// no CORS layer and goes through [`same_origin_guard`].
-fn build_router(state: Arc<AppState>) -> Router {
+/// no CORS layer and goes through [`same_origin_guard`], which is given the
+/// bound `port` so it can check the request's `Host`.
+fn build_router(state: Arc<AppState>, port: u16) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods([Method::GET]);
@@ -216,32 +221,68 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/auth/status", get(handlers::auth::status))
         // WebSocket for live updates
         .route("/ws", get(handlers::websocket::handler))
-        .layer(middleware::from_fn(same_origin_guard));
+        .layer(middleware::from_fn_with_state(port, same_origin_guard));
 
     guarded.merge(public).with_state(state)
 }
 
-/// Reject a request whose `Origin` names a different authority than its `Host`.
+/// Refuse a request that does not address this preview by its loopback name,
+/// then refuse one whose `Origin` names a different authority than its `Host`.
 ///
-/// A request with no `Origin` header (top-level navigation, curl, the OAuth
-/// callback redirect) passes, as does a same-origin fetch from the host page.
-/// A cross-origin page, or the opaque-origin widget (`Origin: null`), gets 403.
-async fn same_origin_guard(request: Request, next: Next) -> Response {
-    let headers = request.headers();
-    if let Some(origin) = headers.get(header::ORIGIN) {
-        let host = headers
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
-        let same = origin
-            .to_str()
-            .map(|o| origin_matches_host(o, host))
-            .unwrap_or(false);
-        if !same {
-            return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-        }
+/// The `Host` check comes first and applies to every request, including one
+/// with no `Origin` header. The request authority (the `Host` header, or the
+/// URI authority when the header is absent, as in HTTP/2 or an absolute-form
+/// request) must be `127.0.0.1:{port}`, `localhost:{port}` or `[::1]:{port}`
+/// for the port this preview bound; anything else gets 403
+/// `request Host is not this preview's loopback address`.
+///
+/// Why: DNS rebinding. A page on a name the attacker rebinds to 127.0.0.1
+/// sends that name in both `Host` and `Origin`, so `Origin == Host` alone
+/// proves nothing; only a `Host` that names this preview does (CR-01,
+/// T-130-50, T-130-76).
+///
+/// Then the `Origin` rule: a request with no `Origin` (top-level navigation,
+/// curl, the OAuth callback redirect) passes, as does a same-origin fetch from
+/// the host page. A cross-origin page, or the opaque-origin widget
+/// (`Origin: null`), gets 403 `cross-origin request refused`.
+async fn same_origin_guard(State(port): State<u16>, request: Request, next: Next) -> Response {
+    if let Err(refusal) = check_request_origin(&request, port) {
+        return (StatusCode::FORBIDDEN, refusal).into_response();
     }
     next.run(request).await
+}
+
+/// The guard's decision: `Ok` to serve, or `Err` with the 403 body.
+fn check_request_origin(request: &Request, port: u16) -> Result<(), &'static str> {
+    let headers = request.headers();
+    let authority = match headers.get(header::HOST) {
+        Some(host) => host.to_str().ok(),
+        None => request.uri().authority().map(|a| a.as_str()),
+    };
+    let Some(authority) = authority.filter(|a| host_is_loopback_authority(a, port)) else {
+        return Err("request Host is not this preview's loopback address");
+    };
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let same = origin
+            .to_str()
+            .map(|o| origin_matches_host(o, authority))
+            .unwrap_or(false);
+        if !same {
+            return Err("cross-origin request refused");
+        }
+    }
+    Ok(())
+}
+
+/// True when `host` is one of this preview's loopback authorities:
+/// `127.0.0.1:{port}`, `localhost:{port}` or `[::1]:{port}`, compared ASCII
+/// case-insensitively and without trimming. When `port` is 80 the bare names
+/// are accepted too, because a browser omits the default port.
+fn host_is_loopback_authority(host: &str, port: u16) -> bool {
+    ["127.0.0.1", "localhost", "[::1]"].iter().any(|name| {
+        host.eq_ignore_ascii_case(&format!("{name}:{port}"))
+            || (port == 80 && host.eq_ignore_ascii_case(name))
+    })
 }
 
 /// True when the authority (`host[:port]`) of `origin` equals `host`, ignoring ASCII case.
