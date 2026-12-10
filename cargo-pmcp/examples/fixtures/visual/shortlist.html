@@ -10,11 +10,44 @@
   .status[data-kind="error"] { color: #cf222e; }
 </style>
 <section class="shortlist" data-testid="shortlist" aria-label="Shortlist"></section>
+<!-- The window.openai probe (D-11) sits OUTSIDE the shortlist root, so no W6-W8
+     selector matches it and W6-W8 never taps it. -->
+<div class="probe">
+  <button data-testid="openai-probe" type="button">Probe window.openai</button>
+  <p class="status" data-testid="openai-status" role="status"></p>
+</div>
 <script>
   // Fixture widget for the visual_shortlist example (ported from spikes 019-021).
   // Stable hooks: data-testid + data-state.
   const root = document.querySelector('[data-testid="shortlist"]');
   let ctxSeq = 0;
+
+  // The window.openai the HOST injected, captured before any deferred module
+  // script runs. In mcp-preview's ChatGPT mode this is the host's stub, which
+  // talks to the host only by postMessage (string ids); in standard mode the
+  // host injects none. Real ChatGPT injects its own before the widget runs.
+  const hostOpenai = window.openai;
+  const probeStatus = document.querySelector('[data-testid=openai-status]');
+
+  async function onProbe() {
+    if (!hostOpenai) {
+      probeStatus.textContent = 'no openai';
+      return;
+    }
+    probeStatus.textContent = 'probing';
+    try {
+      // `id` is save_episode's only input field, and ep-3 exists (130-04 contract).
+      const res = await hostOpenai.callTool('save_episode', { id: 'ep-3' });
+      if (res && res.isError) {
+        const block = Array.isArray(res.content) ? res.content.find((c) => c && c.type === 'text') : null;
+        throw new Error((block && block.text) || 'tool returned isError');
+      }
+      probeStatus.textContent = 'probe ok';
+    } catch (e) {
+      probeStatus.textContent = 'probe failed: ' + (e && e.message ? e.message : String(e));
+    }
+  }
+  document.querySelector('[data-testid=openai-probe]').addEventListener('click', onProbe);
 
   function label(state) {
     return state === 'saved' ? 'Saved' : state === 'saving' ? 'Saving…' : 'Save';

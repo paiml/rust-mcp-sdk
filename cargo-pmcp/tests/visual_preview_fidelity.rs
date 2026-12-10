@@ -1,0 +1,518 @@
+//! Real-browser proofs of the mcp-preview fidelity fixes (Phase 130, plan 08;
+//! D-11, D-12, D-20).
+//!
+//! Plans 130-02 and 130-05 fixed six host-fidelity gaps in mcp-preview and
+//! pinned them with asset-string tests. These tests prove each fix end to end:
+//! the real preview host, bound in-process with the widget iframe sandboxed,
+//! a real Chrome driven through CDP input events, and the shortlist fixture
+//! as the MCP server under test.
+//!
+//! Every test starts its OWN fixture on a free port through [`harness`], so no
+//! saved state or call recorder is shared between tests (130-04 contract).
+//! Each test asserts on server-side records or on JSON-equal ids, never on
+//! display labels, and the bridge assertions check their traffic counts before
+//! they pair anything, so an empty log cannot pass.
+//!
+//! Chrome gating (130-06): when Chrome cannot be launched a test prints
+//! `SKIP: no Chrome` and returns, unless `CI` or `PMCP_VISUAL_REQUIRE_CHROME`
+//! is set, in which case it fails. Run with `--test-threads=1`.
+
+// Why: the fixture module is shared with the visual_shortlist example and the
+// other visual tests, and each mount site uses a different subset of its items.
+#[allow(dead_code)]
+#[path = "../examples/fixtures/visual/fixture_server.rs"]
+mod fixture_server;
+
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use fixture_server::{start_fixture, FailMode, Fixture, SAVE_FAILURE_TEXT};
+use mcp_preview::{PreviewConfig, PreviewMode, PreviewServer};
+use mcp_tester::visual::{launch_for_tests, ChromeUiDriver};
+use mcp_tester::visual_core::{BridgeLogSlice, EntryKind, LogEntry, UiDriver};
+use serde_json::{json, Value};
+
+/// Save delay for most tests: long enough to observe the `saving` state.
+const SAVE_DELAY_MS: u64 = 250;
+
+/// The widget is ready once the shortlist root has rendered its cards.
+const SHORTLIST_READY: &str = r#"[data-testid="shortlist"][data-rendered]"#;
+
+/// The `window.openai` probe button and its status (outside the shortlist root).
+const PROBE: &str = r#"[data-testid="openai-probe"]"#;
+const PROBE_STATUS: &str = r#"[data-testid="openai-status"]"#;
+
+/// How long a polled host or widget value may take to appear.
+const POLL_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn toggle(n: usize) -> String {
+    format!(r#"[data-testid="card"]:nth-of-type({n}) [data-testid="save-toggle"]"#)
+}
+
+fn card_status(n: usize) -> String {
+    format!(r#"[data-testid="card"]:nth-of-type({n}) [data-testid="card-status"]"#)
+}
+
+/// A fresh fixture, a preview host bound on `127.0.0.1:0` with the widget
+/// sandboxed in `mode`, and a Chrome driver with that host page open.
+///
+/// `fail` is applied to the fixture before anything runs; `save_delay_ms` is
+/// how long each save takes. Returns `None` (after printing SKIP) when Chrome
+/// cannot be launched and is not required.
+async fn harness(
+    mode: PreviewMode,
+    fail: FailMode,
+    save_delay_ms: u64,
+) -> Option<(Fixture, String, ChromeUiDriver)> {
+    let fixture = start_fixture(0, save_delay_ms)
+        .await
+        .expect("start a fresh fixture");
+    fixture.state.set_fail_mode(fail);
+    let config = PreviewConfig {
+        mcp_url: fixture.url.clone(),
+        port: 0,
+        mode,
+        widget_sandbox: true,
+        ..PreviewConfig::default()
+    };
+    let (addr, serve) = PreviewServer::bind(config).await.expect("bind preview");
+    tokio::spawn(async move {
+        // The serve future ends only on a listener error, which the test
+        // notices through a failing step.
+        let _ = serve.await;
+    });
+    let preview_url = format!("http://{addr}/");
+    let mut driver = launch_for_tests().await?;
+    driver
+        .open_host(&preview_url)
+        .await
+        .expect("open the preview host page");
+    Some((fixture, preview_url, driver))
+}
+
+/// Render the shortlist widget (a new widget document and epoch).
+async fn open_shortlist(driver: &mut ChromeUiDriver) {
+    driver
+        .open("show_shortlist", &json!({}), SHORTLIST_READY)
+        .await
+        .expect("open the shortlist widget");
+}
+
+/// Evaluate `js` in the host page until `done` accepts the value.
+async fn wait_host(driver: &ChromeUiDriver, js: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + POLL_TIMEOUT;
+    loop {
+        let value = driver.host_eval(js).await.expect("host_eval");
+        if done(&value) || Instant::now() >= deadline {
+            return value;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The widget text at `css` once `done` accepts it (or the last text read).
+async fn wait_text(driver: &mut ChromeUiDriver, css: &str, done: impl Fn(&str) -> bool) -> String {
+    let deadline = Instant::now() + POLL_TIMEOUT;
+    loop {
+        let text = driver.text(css).await.expect("read widget text");
+        if done(&text) || Instant::now() >= deadline {
+            return text;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn is_widget_request(e: &LogEntry, method: &str) -> bool {
+    e.incoming && e.kind == EntryKind::Request && e.method.as_deref() == Some(method)
+}
+
+fn is_host_response(e: &LogEntry) -> bool {
+    !e.incoming && e.kind == EntryKind::Response
+}
+
+/// The first widget request with `method` in `slice`.
+fn first_request<'a>(slice: &'a BridgeLogSlice, method: &str) -> &'a LogEntry {
+    slice
+        .entries
+        .iter()
+        .find(|e| is_widget_request(e, method))
+        .unwrap_or_else(|| panic!("no widget {method} request in the log: {slice:?}"))
+}
+
+/// The host responses answering `request` (same epoch, JSON-equal id).
+fn responses_to<'a>(slice: &'a BridgeLogSlice, request: &LogEntry) -> Vec<&'a LogEntry> {
+    slice
+        .entries
+        .iter()
+        .filter(|e| is_host_response(e) && e.epoch == request.epoch && e.id == request.id)
+        .collect()
+}
+
+/// Check the bridge log's answered widget requests (gap 4).
+///
+/// FIRST the counts: at least `min_requests` widget `tools/call` requests and
+/// at least `min_requests` host responses, so an empty or broken log fails
+/// here. THEN every entry must carry a positive `seq` (strictly increasing), a
+/// positive `t` and an epoch of at least 1. ONLY THEN the pairing: in `seq`
+/// order, each host response answers the oldest open widget request with a
+/// JSON-equal id in the same epoch (FIFO), a response with no open request is
+/// an error, and every `tools/call` request must end with exactly one response.
+fn assert_answered_pairs(slice: &BridgeLogSlice, min_requests: usize) -> Result<(), String> {
+    let calls = slice
+        .entries
+        .iter()
+        .filter(|e| is_widget_request(e, "tools/call"))
+        .count();
+    let responses = slice.entries.iter().filter(|e| is_host_response(e)).count();
+    if calls < min_requests || responses < min_requests {
+        return Err(format!(
+            "expected at least {min_requests} widget tools/call requests and {min_requests} host \
+             responses, found {calls} and {responses}"
+        ));
+    }
+    check_entry_fields(slice)?;
+    let mut open: HashMap<(u64, String), VecDeque<&LogEntry>> = HashMap::new();
+    for entry in &slice.entries {
+        let Some(id) = entry.id.as_ref() else {
+            continue;
+        };
+        let key = (entry.epoch, id.to_string());
+        if entry.incoming && entry.kind == EntryKind::Request {
+            open.entry(key).or_default().push_back(entry);
+        } else if is_host_response(entry) {
+            let answered = open.get_mut(&key).and_then(VecDeque::pop_front);
+            if answered.is_none() {
+                return Err(format!(
+                    "host response seq {} (epoch {}, id {id}) answers no open widget request",
+                    entry.seq, entry.epoch
+                ));
+            }
+        }
+    }
+    let unanswered: Vec<String> = open
+        .values()
+        .flatten()
+        .filter(|e| e.method.as_deref() == Some("tools/call"))
+        .map(|e| format!("seq {} id {:?}", e.seq, e.id))
+        .collect();
+    if unanswered.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "unanswered widget tools/call requests: {unanswered:?}"
+        ))
+    }
+}
+
+/// Every entry carries a positive, strictly increasing seq, a positive t and an epoch.
+fn check_entry_fields(slice: &BridgeLogSlice) -> Result<(), String> {
+    let mut last_seq = 0;
+    for e in &slice.entries {
+        if e.seq <= last_seq || e.t == 0 || e.epoch == 0 {
+            return Err(format!(
+                "entry has a bad seq/t/epoch (previous seq {last_seq}): {e:?}"
+            ));
+        }
+        last_seq = e.seq;
+    }
+    Ok(())
+}
+
+/// D-11, gap 1: in `ChatGPT` mode with the widget sandboxed, the host's
+/// `window.openai.callTool` reaches the MCP server and its result returns to
+/// the widget; in standard mode the host injects no `window.openai`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn chatgpt_mode_call_tool_sandboxed() {
+    let Some((fixture, _url, mut driver)) =
+        harness(PreviewMode::ChatGpt, FailMode::None, SAVE_DELAY_MS).await
+    else {
+        return;
+    };
+    open_shortlist(&mut driver).await;
+    let sandbox = driver
+        .host_eval("document.getElementById('widget-frame').getAttribute('sandbox')")
+        .await
+        .expect("read the frame's sandbox attribute");
+    assert_eq!(
+        sandbox,
+        json!("allow-scripts"),
+        "the widget must be sandboxed"
+    );
+    assert!(fixture.state.calls_to("save_episode").is_empty());
+
+    let cursor = driver.begin_step().await.expect("begin step");
+    driver.tap(PROBE).await.expect("tap the openai probe");
+    let status = wait_text(&mut driver, PROBE_STATUS, |t| t == "probe ok").await;
+    assert_eq!(status, "probe ok");
+
+    let saves = fixture.state.calls_to("save_episode");
+    assert_eq!(
+        saves.len(),
+        1,
+        "exactly one save reached the server: {saves:?}"
+    );
+    assert_eq!(saves[0].args["id"], json!("ep-3"));
+
+    // The call went through the host's stub (string id), and the host answered it.
+    let log = driver.bridge_log(cursor).await.expect("bridge log");
+    let request = first_request(&log, "tools/call");
+    let id = request
+        .id
+        .as_ref()
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        id.starts_with("openai-"),
+        "the stub's request id: {request:?}"
+    );
+    assert_eq!(responses_to(&log, request).len(), 1, "one answer: {log:?}");
+    driver.close().await.expect("close Chrome");
+
+    // Standard mode: no host-injected window.openai, and nothing is saved.
+    let Some((fixture, _url, mut driver)) =
+        harness(PreviewMode::Standard, FailMode::None, SAVE_DELAY_MS).await
+    else {
+        return;
+    };
+    open_shortlist(&mut driver).await;
+    driver.tap(PROBE).await.expect("tap the openai probe");
+    let status = wait_text(&mut driver, PROBE_STATUS, |t| !t.is_empty()).await;
+    assert_eq!(status, "no openai");
+    assert!(fixture.state.calls_to("save_episode").is_empty());
+    driver.close().await.expect("close Chrome");
+}
+
+/// Gap 4: the host logs its responses to widget requests, in the shared
+/// schema, and each widget `tools/call` has exactly one answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn bridge_log_has_responses() {
+    // The assertion cannot pass on an empty log: it fails on the count first.
+    let empty =
+        assert_answered_pairs(&BridgeLogSlice::default(), 2).expect_err("an empty log must fail");
+    assert!(
+        empty.contains("at least 2 widget tools/call requests"),
+        "{empty}"
+    );
+
+    let Some((fixture, _url, mut driver)) =
+        harness(PreviewMode::Standard, FailMode::None, SAVE_DELAY_MS).await
+    else {
+        return;
+    };
+    open_shortlist(&mut driver).await;
+    driver.tap(&toggle(1)).await.expect("tap toggle 1");
+    driver.tap(&toggle(2)).await.expect("tap toggle 2");
+    assert_eq!(fixture.state.calls_to("save_episode").len(), 2);
+
+    let log = driver.bridge_log(0).await.expect("bridge log");
+    assert_eq!(log.dropped, 0, "nothing evicted");
+    assert_answered_pairs(&log, 2).expect("every widget tools/call answered once");
+    driver.close().await.expect("close Chrome");
+}
+
+/// 130-05's `_destroyed` guard and per-bridge epoch: a reply that arrives after
+/// the widget document was replaced is never delivered into the new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn reload_with_request_in_flight_not_delivered() {
+    let Some((fixture, _url, mut driver)) =
+        harness(PreviewMode::Standard, FailMode::None, 8000).await
+    else {
+        return;
+    };
+    open_shortlist(&mut driver).await;
+    let cursor = driver.begin_step().await.expect("begin step");
+    let err = driver
+        .tap(&toggle(1))
+        .await
+        .expect_err("the tap cannot settle while the save takes 8 s");
+    assert!(
+        format!("{err:#}").contains("tools/call"),
+        "the error names the pending tools/call: {err:#}"
+    );
+    let log = driver.bridge_log(cursor).await.expect("bridge log");
+    let old = first_request(&log, "tools/call").clone();
+    assert_eq!(
+        fixture.state.calls_to("save_episode").len(),
+        1,
+        "save in flight"
+    );
+
+    // Reload: show_shortlist again creates a new srcdoc and a new epoch.
+    open_shortlist(&mut driver).await;
+    let new_epoch = driver
+        .host_eval("window.previewRuntime.automation.epoch()")
+        .await
+        .expect("read the epoch")
+        .as_u64()
+        .expect("numeric epoch");
+    assert!(
+        new_epoch > old.epoch,
+        "new epoch {new_epoch} after {}",
+        old.epoch
+    );
+
+    // Wait out the late reply: the save finishes 8 s after the tap.
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    let saved = fixture
+        .state
+        .episodes()
+        .iter()
+        .any(|e| e.id == "ep-1" && e.saved);
+    assert!(
+        saved,
+        "the late reply really happened: the server saved ep-1"
+    );
+
+    let states = driver
+        .states(&toggle(1), "data-state")
+        .await
+        .expect("toggle 1 states");
+    assert!(
+        !states.contains(&json!("saved")),
+        "new document states: {states:?}"
+    );
+    let now = driver
+        .attr(&toggle(1), "data-state")
+        .await
+        .expect("toggle 1 state");
+    assert_eq!(now, json!("unsaved"));
+
+    let full = driver.bridge_log(0).await.expect("bridge log");
+    let new_requests_with_old_id = full
+        .entries
+        .iter()
+        .filter(|e| {
+            e.incoming && e.kind == EntryKind::Request && e.epoch == new_epoch && e.id == old.id
+        })
+        .count();
+    let leaked: Vec<&LogEntry> = full
+        .entries
+        .iter()
+        .filter(|e| is_host_response(e) && e.epoch == new_epoch && e.id == old.id)
+        .collect();
+    assert!(
+        leaked.len() <= new_requests_with_old_id
+            && leaked
+                .iter()
+                .all(|e| e.method.as_deref() != Some("tools/call")),
+        "the old request's reply was logged under the new epoch: {leaked:?}"
+    );
+    driver.close().await.expect("close Chrome");
+}
+
+/// D-12, gap 5: after two model-context updates, the host keeps only the
+/// latest, both in the automation API and in the Model Context panel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn model_context_panel_shows_latest() {
+    let Some((_fixture, _url, mut driver)) =
+        harness(PreviewMode::Standard, FailMode::None, SAVE_DELAY_MS).await
+    else {
+        return;
+    };
+    open_shortlist(&mut driver).await;
+    driver.tap(&toggle(1)).await.expect("tap toggle 1");
+    driver.tap(&toggle(2)).await.expect("tap toggle 2");
+
+    let context = wait_host(
+        &driver,
+        "(() => { const c = window.previewRuntime.automation.modelContext(); \
+         return c ? c.params : null; })()",
+        |v| v.to_string().contains("(ep-2)"),
+    )
+    .await;
+    let text = context["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("(ep-2)"), "the second update: {context}");
+    assert!(
+        !text.contains("(ep-1)"),
+        "the first update is gone: {context}"
+    );
+    assert_eq!(
+        context["structuredContent"]["lastSaved"]["id"],
+        json!("ep-2")
+    );
+
+    let panel = driver
+        .host_eval("document.getElementById('model-context-log').textContent")
+        .await
+        .expect("read the Model Context panel");
+    let panel = panel.as_str().unwrap_or_default();
+    assert!(panel.contains("Why Bridges Sing"), "panel: {panel}");
+    assert!(
+        !panel.contains("Lighthouse"),
+        "panel keeps only the latest: {panel}"
+    );
+    driver.close().await.expect("close Chrome");
+}
+
+/// Gap 6: a widget request with a STRING id gets a response with the same id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn string_id_request_answered() {
+    let Some((_fixture, _url, mut driver)) =
+        harness(PreviewMode::Standard, FailMode::None, SAVE_DELAY_MS).await
+    else {
+        return;
+    };
+    open_shortlist(&mut driver).await;
+    let cursor = driver.begin_step().await.expect("begin step");
+    driver.tap(&toggle(1)).await.expect("tap toggle 1");
+    let log = driver.bridge_log(cursor).await.expect("bridge log");
+    let request = first_request(&log, "ui/update-model-context");
+    let id = request.id.clone().expect("the request has an id");
+    assert!(
+        id.as_str().is_some_and(|s| s.starts_with("ctx-")),
+        "a string id: {id}"
+    );
+    let answers = responses_to(&log, request);
+    assert_eq!(answers.len(), 1, "exactly one answer: {log:?}");
+    assert_eq!(answers[0].raw["id"], id, "the wire id is the same string");
+    driver.close().await.expect("close Chrome");
+}
+
+/// Gap 7 / control A: on both error paths the widget shows the server's text,
+/// and the bridge log records the matching response shape.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn control_a_error_text_reaches_widget() {
+    for fail in [FailMode::ToolError, FailMode::IsErrorResult] {
+        let Some((fixture, _url, mut driver)) =
+            harness(PreviewMode::Standard, fail, SAVE_DELAY_MS).await
+        else {
+            return;
+        };
+        open_shortlist(&mut driver).await;
+        let cursor = driver.begin_step().await.expect("begin step");
+        driver.tap(&toggle(1)).await.expect("tap toggle 1");
+        let status = wait_text(&mut driver, &card_status(1), |t| {
+            t.contains(SAVE_FAILURE_TEXT)
+        })
+        .await;
+        assert!(
+            status.contains(SAVE_FAILURE_TEXT),
+            "{fail:?}: status {status}"
+        );
+        assert_eq!(fixture.state.calls_to("save_episode").len(), 1, "{fail:?}");
+
+        let log = driver.bridge_log(cursor).await.expect("bridge log");
+        let request = first_request(&log, "tools/call");
+        let answers = responses_to(&log, request);
+        assert_eq!(answers.len(), 1, "{fail:?}: one answer: {log:?}");
+        let raw = &answers[0].raw;
+        match fail {
+            FailMode::ToolError => assert!(
+                raw.get("error").is_some() && raw.get("result").is_none(),
+                "a JSON-RPC error response: {raw}"
+            ),
+            _ => assert_eq!(
+                raw["result"]["isError"],
+                json!(true),
+                "an isError result: {raw}"
+            ),
+        }
+        driver.close().await.expect("close Chrome");
+    }
+}

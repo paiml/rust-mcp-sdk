@@ -412,8 +412,9 @@ pub async fn start_fixture(port: u16, save_delay_ms: u64) -> Result<Fixture> {
         enable_json_response: true,
         ..Default::default()
     };
-    let http =
-        StreamableHttpServer::with_config(addr, Arc::new(tokio::sync::Mutex::new(server)), config);
+    // Concurrent, as a real deployment is: a slow save must not hold back
+    // another request (130-08 reloads the widget while a save is in flight).
+    let http = StreamableHttpServer::with_config_concurrent(addr, Arc::new(server), config);
     let (bound, handle) = http
         .start()
         .await
