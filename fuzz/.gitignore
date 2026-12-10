@@ -104,3 +104,18 @@ corpus/fuzz_input_schema_enforcement/*
 corpus/fuzz_placeholder_pattern_redos/*
 !corpus/fuzz_placeholder_pattern_redos/README.md
 !corpus/fuzz_placeholder_pattern_redos/[0-9][0-9]_*
+
+# EXCEPTION (Phase 130-10, VIS-22): the hand-written SEED corpus for
+# `visual_scenario_parser`. Its input is a structured YAML scenario, so from an
+# empty corpus libFuzzer stays inside the YAML tokenizer and rarely reaches the
+# selector map, the `ui_*` operation tags, `${...}` interpolation or assertion
+# paths, which are what the target exists for. See the corpus README.
+#
+# Without these four lines `corpus/*` above ignores the seeds, and a corpus the
+# repository cannot carry is not a corpus.
+#
+# Only the README and the numbered seed files are tracked.
+!corpus/visual_scenario_parser/
+corpus/visual_scenario_parser/*
+!corpus/visual_scenario_parser/README.md
+!corpus/visual_scenario_parser/[0-9][0-9]_*

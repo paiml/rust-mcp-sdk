@@ -64,6 +64,14 @@ jobs:
           # PR gate can spend would surface. A timeout here is a finding to FILE,
           # not a licence to hand-roll a regex guard — see the target's header.
           - fuzz_placeholder_pattern_redos
+          # Phase 130-10 (VIS-22): the visual scenario surface. Author-written
+          # `*.visual.yaml` reaches serde_yaml, the scenario validator, named
+          # selector resolution, evidence path slugs, `${...}` interpolation
+          # and arbitrary assertion paths before any browser is involved. Like
+          # the two rows above it is ALSO in `make test-fuzz-strict`
+          # (FUZZ_STRICT_TARGETS), which is the PR gate; this row is the
+          # recurring deep campaign, seeded from corpus/visual_scenario_parser/.
+          - visual_scenario_parser
 
     steps:
       - uses: actions/checkout@v7
