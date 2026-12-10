@@ -3042,6 +3042,9 @@
           this.sendWidgetNotification('ui/toolInput', 'ui/notifications/tool-input', toolInputParams);
 
           const toolResultParams = { structuredContent: result.structuredContent, content: result.content, _meta: responseMeta };
+          // A host-run error result is flagged like a widget-run one (gap 7,
+          // WR-07); the key is omitted when false, as the proxy does.
+          if (result.isError) toolResultParams.isError = true;
           this.sendWidgetNotification('ui/toolResult', 'ui/notifications/tool-result', toolResultParams);
 
           if (this.mode === 'chatgpt') {

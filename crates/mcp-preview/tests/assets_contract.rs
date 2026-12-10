@@ -298,6 +298,25 @@ fn assets_tool_call_forwards_is_error() {
     );
 }
 
+/// WR-07 (130-16): when the host runs a tool itself, the tool-result
+/// notification it sends the widget carries the server's `isError`.
+#[test]
+fn assets_tool_result_notification_forwards_is_error() {
+    assert_is_host_page();
+    let params = host_slice(
+        "const toolResultParams",
+        "sendWidgetNotification('ui/toolResult'",
+    );
+    assert!(
+        params.contains("structuredContent"),
+        "positive control: the toolResultParams slice does not hold the notification params"
+    );
+    assert!(
+        params.contains("isError"),
+        "handleToolResponse drops isError from the host's own tool-result notification"
+    );
+}
+
 #[test]
 fn assets_host_dom_contract() {
     assert_is_host_page();

@@ -23,6 +23,8 @@
 //! tab shows it as literal text without running it, with a positive control.
 //! `host_page_renders_server_strings_inert` does the same for every other host
 //! sink (tool list, resource picker, widget error, network and event logs).
+//! `host_tool_result_notification_carries_is_error` (130-16, WR-07) proves a
+//! host-run `isError` result reaches the widget flagged, read from the bridge log.
 
 // Why: the fixture module is shared with the visual_shortlist example and the
 // other visual tests, and each mount site uses a different subset of its items.
@@ -670,6 +672,87 @@ async fn control_a_error_text_reaches_widget() {
         }
         driver.close().await.expect("close Chrome");
     }
+}
+
+/// Run `tool` from the host (the run button's path) with `args` as the editor
+/// text, and wait for the host to finish handling the result.
+async fn host_run_tool(driver: &ChromeUiDriver, tool: &str, args: &str) {
+    let js = format!(
+        "(async () => {{ const rt = window.previewRuntime; \
+         const tool = rt.tools.find((t) => t.name === {}); \
+         if (!tool) throw new Error('no such tool'); \
+         rt.selectTool(tool); \
+         document.getElementById('args-editor').value = {}; \
+         await rt.executeTool(); return true; }})()",
+        json!(tool),
+        json!(args)
+    );
+    driver
+        .host_eval(&js)
+        .await
+        .unwrap_or_else(|e| panic!("host-run {tool}: {e:#}"));
+}
+
+/// Gap 7 / VIS-06 (130-16, WR-07): when the HOST runs a tool itself (the run
+/// button, a scenario's `ui_open` or `model_turn`) and the result carries
+/// `isError: true`, the tool-result notification the host sends the widget
+/// carries it too; an unflagged result's notification has no `isError` key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn host_tool_result_notification_carries_is_error() {
+    let Some((fixture, _url, driver)) = harness(
+        PreviewMode::Standard,
+        FailMode::IsErrorResult,
+        SAVE_DELAY_MS,
+    )
+    .await
+    else {
+        return;
+    };
+    let tools = wait_host(
+        &driver,
+        "(window.previewRuntime && window.previewRuntime.tools || []).length",
+        |v| v.as_u64().unwrap_or(0) > 0,
+    )
+    .await;
+    assert!(tools.as_u64().unwrap_or(0) > 0, "no tools loaded: {tools}");
+
+    host_run_tool(&driver, "show_shortlist", "{}").await;
+    host_run_tool(&driver, "save_episode", r#"{"id": "ep-1"}"#).await;
+
+    let notes = driver
+        .host_eval(
+            "window.previewRuntime.automation.since(0).entries \
+             .filter((e) => !e.incoming && e.method === 'ui/notifications/tool-result') \
+             .map((e) => e.raw.params)",
+        )
+        .await
+        .expect("read the host's tool-result notifications");
+    let notes = notes.as_array().cloned().unwrap_or_default();
+    assert!(
+        notes.len() >= 2,
+        "positive control: the bridge log must hold a tool-result notification for each \
+         host run, found {}: {notes:?}",
+        notes.len()
+    );
+    let first = &notes[0];
+    let last = &notes[notes.len() - 1];
+    assert_eq!(
+        last["isError"],
+        json!(true),
+        "the host-run save_episode isError result reached the widget unflagged: {last}"
+    );
+    assert!(
+        first.get("isError").is_none(),
+        "an unflagged host-run result must carry no isError key: {first}"
+    );
+    let saves = fixture.state.calls_to("save_episode");
+    assert_eq!(
+        saves.len(),
+        1,
+        "exactly one save reached the server: {saves:?}"
+    );
+    driver.close().await.expect("close Chrome");
 }
 
 /// CR-02 (130-14, T-130-79): a hostile server's resource mimeType reaches the
