@@ -88,7 +88,7 @@ mcp-tester = { version = "0.8.1", path = "../crates/mcp-tester", features = ["vi
 # those events unconditionally-but-guarded; without a subscriber installed here
 # they would go nowhere, which is exactly the gap `--dump-wire` closes.
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
-mcp-preview = { version = "0.3.2", path = "../crates/mcp-preview" }
+mcp-preview = { version = "0.4.0", path = "../crates/mcp-preview" }
 pmcp-workbook-compiler = { version = "0.4", path = "../crates/pmcp-workbook-compiler" }
 # Why (Phase 128 Q5): `cargo pmcp validate config` and `cargo pmcp validate deploy`
 # must report the SAME findings a running config-driven server reports at startup,
