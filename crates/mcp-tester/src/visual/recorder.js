@@ -15,32 +15,28 @@
 //   are dropped.
 // - each pair keeps at most CAP values, so a hostile widget cannot grow the
 //   store without bound; past the cap only the live value is appended on read.
-(() => {
-  if (window === window.top || window.__pmcpStates) return;
+//
+// The code sits in a guarded block rather than an IIFE: every helper is a
+// block-scoped `const`, so nothing leaks into the widget's global scope and
+// each helper stays a small function of its own.
+if (window !== window.top && !window.__pmcpStates) {
   const CAP = 1000;
   const store = new Map(); // Element -> Map(attribute -> values[])
 
-  function historyOf(el, attr) {
-    let attrs = store.get(el);
-    if (!attrs) {
-      attrs = new Map();
-      store.set(el, attrs);
-    }
-    let values = attrs.get(attr);
-    if (!values) {
-      values = [];
-      attrs.set(attr, values);
-    }
-    return values;
-  }
+  const historyOf = (el, attr) => {
+    if (!store.has(el)) store.set(el, new Map());
+    const attrs = store.get(el);
+    if (!attrs.has(attr)) attrs.set(attr, []);
+    return attrs.get(attr);
+  };
 
-  function append(values, value) {
-    if (values.length > 0 && values[values.length - 1] === value) return;
-    if (values.length >= CAP) return;
+  const append = (values, value) => {
+    const last = values.length > 0 ? values[values.length - 1] : undefined;
+    if (last === value || values.length >= CAP) return;
     values.push(value);
-  }
+  };
 
-  function record(records) {
+  const record = (records) => {
     const touched = new Map(); // values[] -> [element, attribute]
     for (const r of records) {
       if (r.type !== 'attributes') continue;
@@ -48,8 +44,8 @@
       append(values, r.oldValue);
       touched.set(values, [r.target, r.attributeName]);
     }
-    for (const [values, [el, attr]] of touched) append(values, el.getAttribute(attr));
-  }
+    touched.forEach(([el, attr], values) => append(values, el.getAttribute(attr)));
+  };
 
   const observer = new MutationObserver(record);
   observer.observe(document, {
@@ -60,25 +56,23 @@
     characterData: true,
   });
 
-  function flush() {
+  const flush = () => {
     const pending = observer.takeRecords();
     if (pending.length > 0) record(pending);
-  }
+  };
 
-  function withLive(values, el, attr) {
+  const withLive = (values, el, attr) => {
     const out = values.slice();
     const live = el.getAttribute(attr);
     if (out.length === 0 || out[out.length - 1] !== live) out.push(live);
     return out;
-  }
+  };
 
-  function describe(el) {
-    return {
-      tag: el.tagName ? el.tagName.toLowerCase() : null,
-      testid: el.getAttribute ? el.getAttribute('data-testid') : null,
-      id: el.id || null,
-    };
-  }
+  const describe = (el) => ({
+    tag: el.tagName.toLowerCase(),
+    testid: el.getAttribute('data-testid'),
+    id: el.id || null,
+  });
 
   // Every value `attr` took on the element matching `css`: the initial value
   // first, the current value last. null when nothing matches.
@@ -90,18 +84,18 @@
     return withLive((attrs && attrs.get(attr)) || [], el, attr);
   };
 
+  const entriesOf = (el, attrs) =>
+    Array.from(attrs, ([attr, values]) => ({ element: describe(el), attr, values: withLive(values, el, attr) }));
+
   // The whole store, or only the element matching `css`.
   window.__pmcpStateStore = (css) => {
     flush();
     const only = css ? document.querySelector(css) : null;
     if (css && !only) return [];
     const out = [];
-    for (const [el, attrs] of store) {
-      if (only && el !== only) continue;
-      for (const [attr, values] of attrs) {
-        out.push({ element: describe(el), attr, values: withLive(values, el, attr) });
-      }
-    }
+    store.forEach((attrs, el) => {
+      if (!only || el === only) out.push(...entriesOf(el, attrs));
+    });
     return out;
   };
-})();
+}
