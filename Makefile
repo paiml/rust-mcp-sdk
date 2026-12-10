@@ -1557,6 +1557,19 @@ release-sweep:
 #                                       silently reading the wrong step — the
 #                                       failure mode check-release-coverage.sh
 #                                       documents for the root loop.
+#   order_mcp_tester_last        -> !=0 the PHASE-130 order assertion is LIVE:
+#                                       the single `cargo publish -p mcp-tester`
+#                                       line moves to the end of the file, so
+#                                       every step stays locatable and only the
+#                                       order half can catch it. The needle is
+#                                       the ID code `PHASE-130-ORDER`, so a
+#                                       `PHASE-130-LOCATE` failure cannot satisfy
+#                                       it.
+#   mcp_tester_wait_removed      -> !=0 the registry-visibility barrier is LIVE:
+#                                       the `Wait for crates.io to index
+#                                       mcp-tester` step is deleted (20 lines),
+#                                       the order stays correct, and the needle
+#                                       is `PHASE-130-WAIT`.
 #
 # Every doctored fixture is checked to have ACTUALLY been doctored: the line
 # delta must equal the expected one AND the copy must differ from the source.
@@ -1616,6 +1629,12 @@ check-release-coverage-guard-selftest:
 	doctored_ok order_inverted 0 "$$tmp/order_inverted.yml"; \
 	sed 's|cargo publish -p pmcp-agent |cargo publish -p pmcp-agent-extra |' "$$SRC" > "$$tmp/prefix_shadow.yml"; \
 	doctored_ok prefix_shadow 0 "$$tmp/prefix_shadow.yml"; \
+	TESTER_STEP='cargo publish -p mcp-tester '; \
+	grep -v "$$TESTER_STEP" "$$SRC" > "$$tmp/order_mcp_tester_last.yml"; \
+	grep "$$TESTER_STEP" "$$SRC" >> "$$tmp/order_mcp_tester_last.yml"; \
+	doctored_ok order_mcp_tester_last 0 "$$tmp/order_mcp_tester_last.yml"; \
+	awk '/- name: Wait for crates.io to index mcp-tester$$/ { skip = 1 } skip && /^$$/ { skip = 0 } !skip' "$$SRC" > "$$tmp/mcp_tester_wait_removed.yml"; \
+	doctored_ok mcp_tester_wait_removed 20 "$$tmp/mcp_tester_wait_removed.yml"; \
 	mkdir -p "$$tmp/crates/zz-synthetic/src"; \
 	: > "$$tmp/crates/zz-synthetic/src/lib.rs"; \
 	printf '%s\n' '[workspace]' '' '[package]' 'name = "zz-synthetic-uncovered"' 'version = "0.0.0"' 'edition = "2021"' > "$$tmp/crates/zz-synthetic/Cargo.toml"; \
@@ -1627,9 +1646,11 @@ check-release-coverage-guard-selftest:
 	check workflow_absent nonzero "$$tmp/does-not-exist.yml" '' ''; \
 	check synthetic_excluded_uncovered nonzero "$$tmp/intact.yml" 'zz-synthetic-uncovered' "$$tmp/crates"; \
 	check prefix_shadow nonzero "$$tmp/prefix_shadow.yml" 'pmcp-agent' ''; \
+	check order_mcp_tester_last nonzero "$$tmp/order_mcp_tester_last.yml" 'PHASE-130-ORDER' ''; \
+	check mcp_tester_wait_removed nonzero "$$tmp/mcp_tester_wait_removed.yml" 'PHASE-130-WAIT' ''; \
 	if [ "$$fail" -ne 0 ]; then exit 1; fi; \
-	if [ "$$ran" -ne 8 ]; then \
-		echo "$(RED)✗ coverage gate self-test executed $$ran fixtures, expected 8 — a fixture was lost$(NC)"; \
+	if [ "$$ran" -ne 10 ]; then \
+		echo "$(RED)✗ coverage gate self-test executed $$ran fixtures, expected 10 — a fixture was lost$(NC)"; \
 		exit 1; \
 	fi; \
 	echo "$(GREEN)✓ release-coverage gate self-test passed ($$ran fixtures)$(NC)"

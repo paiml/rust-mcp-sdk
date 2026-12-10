@@ -5,6 +5,73 @@ All notable changes to the `mcp-tester` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - Unreleased
+
+Scenario files can now drive a real MCP App widget. A scenario that contains a
+UI step (`ui_open`, `ui_tap`, `ui_observe_*`, `model_turn` or `judge`) is a
+**visual** scenario and runs against mcp-preview in Chrome; every other scenario
+is a **legacy** scenario and runs as it did in 0.8.x.
+
+**Legacy scenarios are frozen.** A scenario with no UI step in its setup, steps
+or cleanup keeps the 0.8.x semantics in both `execute` and `execute_reported`:
+string-only variable substitution, literal assertion values, no dotted-variable
+resolution, and `stop_on_failure` / `continue_on_failure` honoured exactly as
+before. The new semantics apply only to visual scenarios: typed whole-token
+substitution, interpolation of variables into assertion values, dotted
+variables (`${first_title.text}`), and the cascade rule, under which a failing
+setup or main step (`fail` or `selector_error`) blocks every later setup and main
+step, while cleanup still runs. In a visual scenario `stop_on_failure: false`, or
+`continue_on_failure: true` on a step, is a validation error, because the
+cascade governs there. The two fixes under **Fixed** are the only changes a
+legacy scenario can see.
+
+### Changed (breaking)
+
+- `Operation` is `#[non_exhaustive]` and has eight new variants: `UiOpen`,
+  `UiTap`, `UiObserveStates`, `UiObserveAttr`, `UiObserveText`,
+  `UiObserveBridge`, `ModelTurn` and `Judge` (YAML `type: ui_open`, `ui_tap`,
+  `ui_observe_states`, `ui_observe_attr`, `ui_observe_text`,
+  `ui_observe_bridge`, `model_turn`, `judge`). A `match` on `Operation` needs a
+  wildcard arm.
+- `TestStep` gained `intent` and `hosts`; the UI operations carry a `with` map
+  of per-step arguments. `TestScenario` gained `selectors` (named selectors).
+  Code that builds these with struct literals must add the fields.
+- `StepResult` gained `status`, `intent`, `hosts` and `artifacts`, which breaks
+  struct literals.
+- `ScenarioExecutor` is no longer `Sync`: it can now borrow a browser driver
+  (`&mut dyn UiDriver`), which is `Send` but not `Sync`.
+- Without a browser driver, a scenario that names any UI operation is refused
+  before its first setup step runs, with a message naming the first UI step.
+- `execute` skips steps that only a real host can run: every `judge` step, and
+  any step whose `hosts` list excludes `preview`.
+
+### Added
+
+- The `visual` feature (off by default), with the `mcp_tester::visual` module:
+  `ChromeUiDriver`, a Chrome DevTools Protocol driver for mcp-preview, built on
+  the optional `chromiumoxide`, `futures` and `dirs` dependencies. A default
+  build links no browser crate.
+- `mcp_tester::visual_core`, available without the feature: the `UiDriver`
+  trait, the bridge-log types (`LogEntry`, `BridgeLogSlice`), `StepStatus`,
+  selector errors, and `ScenarioRunReport` with `ScenarioRunReport::from_results`.
+- `ScenarioExecutor::execute_reported`, which reports every step with a status
+  (`pass`, `fail`, `selector_error`, `blocked`, `real_host_only`, ...), plus
+  `with_ui_driver`, `with_artifacts` (screenshot, DOM and bridge-log evidence per
+  step), `take_warnings` and `execute_ui_operation`, which returns the new
+  `UiOutcome`.
+- `mcp_tester::assertions`: the assertion and substitution helpers
+  (`evaluate_assertion`, `get_value_at_path`, `evaluate_comparison`,
+  `substitute_str`, `substitute_json`, `interpolate_assertion`,
+  `SubstitutionMode`), previously private methods of `ScenarioExecutor`, now a
+  public module.
+
+### Fixed
+
+- Numeric array path segments now resolve: `items.0.name` reads the first
+  element's `name`, as the bracket form `items[0].name` already did. On an
+  object, a key spelled `"0"` still wins.
+- A malformed bracket path such as `a[` returns no value instead of panicking.
+
 ## [0.8.1] - 2026-12-08
 
 ### Added

@@ -135,7 +135,10 @@ pub trait UiDriver: Send {
     /// True once [`UiDriver::open`] has rendered a widget.
     fn has_frame(&mut self) -> UiFuture<'_, bool>;
 
-    /// Mark the start of a step: returns the bridge log's current `next_seq`.
+    /// Mark the start of a step: returns the cursor to pass to
+    /// [`UiDriver::bridge_log`], which is the host's `lastSeq()`. mcp-preview's
+    /// `since` is exclusive: it returns the entries whose `seq` is greater than
+    /// the cursor.
     fn begin_step(&mut self) -> UiFuture<'_, u64>;
 
     /// Write evidence for a step into `dir` (screenshot, DOM, the bridge-log
