@@ -341,14 +341,13 @@ fn required_args(tool: &ToolInfo) -> Vec<String> {
     tool.input_schema
         .get("required")
         .and_then(serde_json::Value::as_array)
-        .map(|names| {
+        .map_or_else(Vec::new, |names| {
             names
                 .iter()
                 .filter_map(serde_json::Value::as_str)
                 .map(str::to_string)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// Map each failed read back to every tool linked to its URI.
@@ -393,8 +392,7 @@ fn link_widgets(
             let required = tools
                 .iter()
                 .find(|t| &t.name == tool)
-                .map(|t| required_args(t))
-                .unwrap_or_default();
+                .map_or_else(Vec::new, |t| required_args(t));
             let mut widget = LinkedWidget {
                 tool: tool.clone(),
                 uri: uri.clone(),
