@@ -1220,16 +1220,17 @@ async fn model_turn(
     })))
 }
 
+/// Longest string, in chars, that [`format_value_compact`] prints whole
+const COMPACT_STRING_CHARS: usize = 100;
+
 /// Format a JSON value compactly for display in error messages.
-/// Truncates long strings and arrays for readability.
+/// Truncates long strings and arrays for readability. A string is cut after
+/// its first 100 chars, never inside a multibyte character (WR-06).
 fn format_value_compact(value: &Value) -> String {
     match value {
-        Value::String(s) => {
-            if s.len() > 100 {
-                format!("\"{}...\" ({} chars)", &s[..100], s.len())
-            } else {
-                format!("{:?}", s)
-            }
+        Value::String(s) => match s.char_indices().nth(COMPACT_STRING_CHARS) {
+            Some((cut, _)) => format!("\"{}...\" ({} chars)", &s[..cut], s.chars().count()),
+            None => format!("{:?}", s),
         },
         Value::Array(arr) => {
             if arr.len() > 5 {
@@ -2283,5 +2284,74 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .contains("evidence capture failed"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 130-17 Task 2: the failure printer truncates on a char boundary
+    // -----------------------------------------------------------------------
+
+    /// WR-06: a multibyte character straddling byte 100 must not panic
+    #[test]
+    fn format_value_compact_multibyte_at_byte_100() {
+        let s = format!("{}é{}", "a".repeat(99), "b".repeat(10));
+        assert_eq!((s.len(), s.chars().count()), (111, 110));
+        let out = format_value_compact(&Value::String(s));
+        assert_eq!(out, format!("\"{}é...\" (110 chars)", "a".repeat(99)));
+    }
+
+    /// Strings of 80..=130 chars drawn mostly from multibyte characters, so
+    /// the 100-char cut and byte 100 both land inside wide characters often
+    fn multibyte_around_100() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::strategy::Strategy;
+        proptest::collection::vec(
+            proptest::prop_oneof![
+                proptest::char::range('a', 'z'),
+                proptest::char::range('\u{e0}', '\u{ff}'),
+                proptest::char::range('\u{4e00}', '\u{4e40}'),
+                proptest::char::range('\u{1f600}', '\u{1f640}'),
+            ],
+            80..=130,
+        )
+        .prop_map(|chars| chars.into_iter().collect())
+    }
+
+    /// The format a string must take: the pre-fix formula for ASCII, and
+    /// for any string over 100 chars its first 100 chars and its char count
+    fn check_compact(s: &str) -> Result<(), proptest::test_runner::TestCaseError> {
+        let out = format_value_compact(&Value::String(s.to_string()));
+        let n = s.chars().count();
+        if n > 100 {
+            let head: String = s.chars().take(100).collect();
+            proptest::prop_assert!(out.starts_with(&format!("\"{head}...\"")), "{out}");
+            proptest::prop_assert!(out.ends_with(&format!("({n} chars)")), "{out}");
+        } else {
+            proptest::prop_assert_eq!(out, format!("{:?}", s));
+        }
+        Ok(())
+    }
+
+    proptest::proptest! {
+        /// WR-06: formatting any string never panics
+        #[test]
+        fn format_value_compact_never_panics(
+            any in proptest::prelude::any::<String>(),
+            wide in multibyte_around_100(),
+        ) {
+            check_compact(&any)?;
+            check_compact(&wide)?;
+        }
+
+        /// ASCII output is byte-identical to the pre-fix formula (first 100
+        /// bytes, byte length), so legacy output does not change
+        #[test]
+        fn format_value_compact_ascii_unchanged(s in "[ -~]{0,250}") {
+            let out = format_value_compact(&Value::String(s.clone()));
+            let before = if s.len() > 100 {
+                format!("\"{}...\" ({} chars)", &s[..100], s.len())
+            } else {
+                format!("{:?}", s)
+            };
+            proptest::prop_assert_eq!(out, before);
+        }
     }
 }
