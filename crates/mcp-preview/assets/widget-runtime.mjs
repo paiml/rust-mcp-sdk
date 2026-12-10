@@ -1371,6 +1371,21 @@ _App._METHOD_ALIASES = {
 var App = _App;
 
 // src/app-bridge.ts
+function externalLinkHref(url) {
+  if (typeof url !== "string") {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+  return parsed.href;
+}
 var AppBridge = class {
   constructor(options) {
     this._transport = null;
@@ -1523,10 +1538,11 @@ var AppBridge = class {
         this._notifyModelContext(params ?? {});
         return {};
       case "ui/openLink": {
-        const url = params?.url;
-        if (url) {
-          window.open(url, "_blank", "noopener,noreferrer");
+        const href = externalLinkHref(params?.url);
+        if (href === null) {
+          throw new Error("ui/openLink refused: only http and https URLs are opened");
         }
+        window.open(href, "_blank", "noopener,noreferrer");
         return {};
       }
       default:

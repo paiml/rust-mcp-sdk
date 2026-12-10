@@ -149,6 +149,26 @@ fn assets_call_server_tool_returns_error_text() {
     );
 }
 
+/// D-11 / WR-01 (130-16): the shipped AppBridge opens `ui/openLink` URLs only
+/// through the http/https scheme gate, and refuses the rest.
+#[test]
+fn assets_open_link_allows_http_only() {
+    assert_is_widget_runtime();
+    assert!(
+        count("ui/openLink") >= 1,
+        "positive control: the bridge's ui/openLink case is missing from the bundle"
+    );
+    let gate = count("externalLinkHref");
+    assert!(
+        gate >= 2,
+        "expected externalLinkHref to be defined and used by ui/openLink, found {gate}"
+    );
+    assert!(
+        count("only http and https") >= 1,
+        "the shipped bundle does not refuse non-web ui/openLink URLs"
+    );
+}
+
 // =============================================================================
 // Host page (index.html): D-11 sandbox, D-04 bridge log, D-12 model context
 // =============================================================================

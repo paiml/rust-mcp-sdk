@@ -9,6 +9,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app';
+import { AppBridge, externalLinkHref } from '../src/app-bridge';
 import { PostMessageTransport } from '../src/transport';
 import { installCompat } from '../src/compat';
 import { firstTextOf } from '../src/utils';
@@ -355,5 +356,54 @@ describe('server error text', () => {
     const result = await app.callServerTool({ name: 'shortlist' });
     expect(result.isError).toBe(true);
     expect(firstTextOf(result.content)).toMatch(/not connected/i);
+  });
+});
+
+// =============================================================================
+// ui/openLink opens web links only (D-11, WR-01, T-130-84)
+// =============================================================================
+
+describe('AppBridge ui/openLink', () => {
+  const refused: unknown[] = [
+    'javascript:alert(1)',
+    'JAVASCRIPT:alert(1)',
+    'data:text/html,x',
+    'file:///etc/passwd',
+    'blob:https://example.com/x',
+    '/relative',
+    '',
+    42,
+    undefined,
+  ];
+
+  it('externalLinkHref keeps http and https only', () => {
+    expect(externalLinkHref('https://example.com/a?b=1')).toBe('https://example.com/a?b=1');
+    expect(externalLinkHref('http://example.com')).toBe('http://example.com/');
+    for (const url of refused) {
+      expect(externalLinkHref(url), String(url)).toBeNull();
+    }
+  });
+
+  it('opens only http and https URLs', async () => {
+    const open = vi.fn();
+    (globalThis as Record<string, unknown>).window = { location: { origin: 'null' }, open };
+    const bridge = new AppBridge({
+      iframe: { contentWindow: makeFakeWindow() } as unknown as HTMLIFrameElement,
+      toolCallHandler: async () => ({ content: [] }),
+    });
+    const dispatch = (url: unknown) =>
+      (bridge as unknown as {
+        _handleRequest: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+      })._handleRequest('ui/openLink', { url });
+
+    for (const url of refused) {
+      await expect(dispatch(url), String(url)).rejects.toThrow(/only http and https/);
+    }
+    expect(open).not.toHaveBeenCalled();
+
+    // Positive control: a web link is opened, once, with its normalized href.
+    await expect(dispatch('https://example.com/a?b=1')).resolves.toEqual({});
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith('https://example.com/a?b=1', '_blank', 'noopener,noreferrer');
   });
 });
