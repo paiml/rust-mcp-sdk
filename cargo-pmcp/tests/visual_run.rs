@@ -17,7 +17,7 @@ mod fixture_server;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fixture_server::{start_fixture, Fixture};
+use fixture_server::{start_fixture, FailMode, Fixture, SAVE_FAILURE_TEXT};
 use serde_json::Value;
 
 /// What one run of the binary produced.
@@ -131,6 +131,81 @@ fn step_dirs(run_dir: &Path) -> Vec<PathBuf> {
         .collect();
     dirs.sort();
     dirs
+}
+
+/// The W6-W8 selectors, for derived scenarios.
+const SELECTORS: &str = r#"selectors:
+  shortlist: '[data-testid="shortlist"][data-rendered]'
+  title: '[data-testid="card"]:nth-of-type({n}) [data-testid="card-title"]'
+  toggle: '[data-testid="card"]:nth-of-type({n}) [data-testid="save-toggle"]'
+  status: '[data-testid="card"]:nth-of-type({n}) [data-testid="card-status"]'
+"#;
+
+/// The control-A scenario: open, tap toggle 1, and the status text names the
+/// server's failure.
+fn control_a_yaml() -> String {
+    format!(
+        "name: Control A\n{SELECTORS}setup:\n  - name: open\n    operation: {{ type: ui_open, tool: show_shortlist, arguments: {{}}, ready: shortlist }}\nsteps:\n  - name: tap toggle 1\n    operation: {{ type: ui_tap, target: toggle, with: {{ n: 1 }} }}\n  - name: status 1\n    operation: {{ type: ui_observe_text, target: status, with: {{ n: 1 }} }}\n    assertions:\n      - {{ type: contains, path: text, value: \"{SAVE_FAILURE_TEXT}\" }}\n"
+    )
+}
+
+/// The W6-W8 file with its `toggle` selector line replaced.
+fn w6_w8_with_toggle(css: &str) -> String {
+    let original = std::fs::read_to_string(w6_w8()).expect("read W6-W8");
+    let line = r#"  toggle: '[data-testid="card"]:nth-of-type({n}) [data-testid="save-toggle"]'"#;
+    assert_eq!(
+        original.matches(line).count(),
+        1,
+        "the W6-W8 toggle line moved"
+    );
+    original.replace(line, &format!("  toggle: '{css}'"))
+}
+
+/// Step statuses of the first scenario in a report, by step name.
+fn statuses(report: &Value) -> Vec<(String, String)> {
+    report["scenarios"][0]["step_results"]
+        .as_array()
+        .expect("step_results")
+        .iter()
+        .map(|s| {
+            (
+                s["step_name"].as_str().unwrap_or_default().to_string(),
+                s["status"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Run `yaml` (written as `name` in a temp dir) against `fixture` in json mode.
+async fn run_json(fixture: &Fixture, name: &str, yaml: &str) -> Option<(CliRun, Value)> {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(dir.path(), name, yaml);
+    let run = run_cli(
+        run_args(fixture, &file, &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    if skipped_without_chrome(&run) {
+        return None;
+    }
+    let report = single_report(&run);
+    Some((run, report))
+}
+
+async fn control_a(mode: FailMode) {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    fixture.state.set_fail_mode(mode);
+    let Some((run, report)) = run_json(&fixture, "control-a.visual.yaml", &control_a_yaml()).await
+    else {
+        return;
+    };
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    assert_eq!(report["totals"]["pass"], 3, "{report:#}");
+    assert_eq!(report["totals"]["executed"], 3);
+    assert_eq!(fixture.state.calls_to("save_episode").len(), 1);
 }
 
 fn describe(run: &CliRun) -> String {
@@ -364,4 +439,165 @@ async fn visual_run_unreachable_server_reports_exit_2() {
         first.starts_with("runner setup failed: server initialize"),
         "{report:#}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_control_a_tool_error_text_reaches_widget() {
+    control_a(FailMode::ToolError).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_control_a_is_error_result_text_reaches_widget() {
+    control_a(FailMode::IsErrorResult).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_control_b_selector_typo_exit_2() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let yaml =
+        w6_w8_with_toggle(r#"[data-testid="card"]:nth-of-type({n}) [data-testid="save-togle"]"#);
+    let Some((run, report)) = run_json(&fixture, "control-b.visual.yaml", &yaml).await else {
+        return;
+    };
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    let steps = statuses(&report);
+    let at = steps
+        .iter()
+        .position(|(name, _)| name == "W6.1 tap save on the first card")
+        .expect("W6.1 present");
+    assert_eq!(steps[at].1, "selector_error", "{steps:?}");
+    for (name, status) in &steps[..at] {
+        assert_eq!(status, "pass", "setup step {name}");
+    }
+    for (name, status) in &steps[at + 1..] {
+        assert!(
+            status == "blocked" || status == "real_host_only",
+            "{name} is {status} after the selector error"
+        );
+    }
+    let t = &report["totals"];
+    assert_eq!(
+        (t["pass"].as_u64(), t["selector_error"].as_u64()),
+        (Some(2), Some(1)),
+        "{t}"
+    );
+    assert_eq!(t["blocked"], 8, "{t}");
+    assert_eq!(t["real_host_only"], 4, "{t}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_control_c_overbroad_selector() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let yaml = w6_w8_with_toggle(r#"[data-testid="save-toggle"]"#);
+    let Some((run, report)) = run_json(&fixture, "control-c.visual.yaml", &yaml).await else {
+        return;
+    };
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    let w61 = report["scenarios"][0]["step_results"]
+        .as_array()
+        .expect("step_results")
+        .iter()
+        .find(|s| s["step_name"] == "W6.1 tap save on the first card")
+        .expect("W6.1 present");
+    assert_eq!(w61["status"], "selector_error", "{w61:#}");
+    let error = w61["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("matched 3 elements, expected exactly 1"),
+        "{error}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_warns_on_non_testid_selector() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let yaml = format!(
+        "name: fragile selector\n{SELECTORS}  cards: '.card'\nsetup:\n  - name: open\n    operation: {{ type: ui_open, tool: show_shortlist, arguments: {{}}, ready: shortlist }}\nsteps:\n  - name: title 1\n    operation: {{ type: ui_observe_text, target: title, with: {{ n: 1 }} }}\n"
+    );
+    let Some((run, report)) = run_json(&fixture, "fragile.visual.yaml", &yaml).await else {
+        return;
+    };
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    let warning = "selector `cards` = .card does not use data-testid";
+    assert!(run.stderr.contains(warning), "{}", describe(&run));
+    let warnings = report["warnings"].to_string();
+    assert!(warnings.contains(warning), "{warnings}");
+    assert!(
+        !warnings.contains("`shortlist`"),
+        "a data-testid selector was flagged: {warnings}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_zero_executed_warns() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let yaml = "name: real hosts only\nsteps:\n  - name: ask\n    hosts: [chatgpt]\n    operation: { type: judge, question: \"Did the host confirm?\" }\n";
+    let Some((run, report)) = run_json(&fixture, "hosts-only.visual.yaml", yaml).await else {
+        return;
+    };
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    assert_eq!(report["totals"]["executed"], 0, "{report:#}");
+    assert_eq!(report["totals"]["real_host_only"], 1);
+    let warnings = report["warnings"].to_string();
+    assert!(warnings.contains("no step ran on preview"), "{warnings}");
+    assert!(run.stderr.contains("no step ran on preview"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_mixed_tool_call_and_ui() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let yaml = format!(
+        "name: mixed tool call and UI\n{SELECTORS}setup:\n  - name: open\n    operation: {{ type: ui_open, tool: show_shortlist, arguments: {{}}, ready: shortlist }}\nsteps:\n  - name: save over JSON-RPC\n    operation: {{ type: tool_call, tool: save_episode, arguments: {{ id: ep-2 }} }}\n    assertions:\n      - {{ type: success }}\n  - name: title 1\n    operation: {{ type: ui_observe_text, target: title, with: {{ n: 1 }} }}\n    assertions:\n      - {{ type: contains, path: text, value: Lighthouse }}\n"
+    );
+    let Some((run, report)) = run_json(&fixture, "mixed.visual.yaml", &yaml).await else {
+        return;
+    };
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    assert_eq!(report["totals"]["pass"], 3, "{report:#}");
+    let saves = fixture.state.calls_to("save_episode");
+    assert_eq!(saves.len(), 1, "{saves:?}");
+    assert_eq!(saves[0].args["id"], "ep-2");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_mixed_dir_one_report() {
+    let visual = format!(
+        "name: visual half\n{SELECTORS}setup:\n  - name: open\n    operation: {{ type: ui_open, tool: show_shortlist, arguments: {{}}, ready: shortlist }}\nsteps:\n  - name: title 1\n    operation: {{ type: ui_observe_text, target: title, with: {{ n: 1 }} }}\n"
+    );
+    let legacy = |assertion: &str| {
+        format!(
+            "name: legacy half\nsteps:\n  - name: show over JSON-RPC\n    operation: {{ type: tool_call, tool: show_shortlist, arguments: {{}} }}\n    assertions:\n      - {{ type: {assertion} }}\n"
+        )
+    };
+    for (assertion, expected) in [("success", 0), ("failure", 1)] {
+        let fixture = start_fixture(0, SAVE_DELAY_MS)
+            .await
+            .expect("start fixture");
+        let target = tempfile::tempdir().expect("temp target dir");
+        let dir = tempfile::tempdir().expect("temp scenario dir");
+        write_file(dir.path(), "a-legacy.yaml", &legacy(assertion));
+        write_file(dir.path(), "b-shortlist.visual.yaml", &visual);
+        let run = run_cli(run_args(&fixture, dir.path(), &[]), target.path()).await;
+        if skipped_without_chrome(&run) {
+            return;
+        }
+        assert_eq!(run.code, expected, "{assertion}: {}", describe(&run));
+        assert!(run.stdout.contains("legacy half:"), "{}", describe(&run));
+        assert!(run.stdout.contains("visual half:"), "{}", describe(&run));
+        assert_eq!(
+            run.stdout.matches("totals:").count(),
+            1,
+            "one summary for the whole directory\n{}",
+            describe(&run)
+        );
+    }
 }

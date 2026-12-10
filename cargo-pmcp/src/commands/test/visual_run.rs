@@ -10,11 +10,12 @@
 //! when it has UI steps, and the reported executor. The result is one
 //! [`ScenarioRunReport`] (D-14), whose `exit_code` is the D-16 code.
 //!
-//! This file is a LEAF module: it reaches only std, anyhow, serde_json,
-//! chrono, cargo_metadata, tokio, mcp_tester and mcp_preview, never the
+//! This file is a LEAF module: it reaches only std, `anyhow`, `serde_json`,
+//! `chrono`, `cargo_metadata`, `tokio`, `mcp_tester` and `mcp_preview`, never the
 //! binary's own `commands` or `utils` modules, so that cargo-pmcp's library
 //! can mount it with `#[path]` for the `visual_shortlist` example.
 
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,7 +25,9 @@ use mcp_preview::{PreviewConfig, PreviewServer};
 use mcp_tester::report::TestStatus;
 use mcp_tester::scenario::{ScenarioResult, StepResult};
 use mcp_tester::visual::{ChromeOptions, ChromeUiDriver};
-use mcp_tester::visual_core::{ArtifactPolicy, RunTotals, ScenarioRunReport, StepStatus};
+use mcp_tester::visual_core::{
+    non_testid_selectors, ArtifactPolicy, RunTotals, ScenarioRunReport, StepStatus,
+};
 use mcp_tester::{ScenarioExecutor, ServerTester, TestScenario};
 use tokio::task::JoinHandle;
 
@@ -182,8 +185,10 @@ pub fn resolve_target_dir() -> PathBuf {
     cargo_metadata::MetadataCommand::new()
         .no_deps()
         .exec()
-        .map(|meta| meta.target_directory.into_std_path_buf())
-        .unwrap_or_else(|_| PathBuf::from("target"))
+        .map_or_else(
+            |_| PathBuf::from("target"),
+            |meta| meta.target_directory.into_std_path_buf(),
+        )
 }
 
 /// One progress line per step of a scenario: scenario, step, status and
@@ -257,13 +262,35 @@ pub async fn run_discovered(
         }
     }
     run.shutdown().await;
-    Ok(ScenarioRunReport::from_results(
+    let mut report = ScenarioRunReport::from_results(
         run_id,
         Some(run_dir.display().to_string()),
         run.results,
         run.warnings,
         run.error,
-    ))
+    );
+    if report.totals.executed == 0 {
+        // Exit code unchanged: CI asserts executed > 0 on its own (T-130-21).
+        report.warnings.push(
+            "no step ran on preview (0 executed); check each step's hosts and that the \
+             scenario has UI or tool steps"
+                .to_string(),
+        );
+    }
+    Ok(report)
+}
+
+/// One warning per selector that does not use `data-testid` (D-19).
+fn selector_warnings(scenario: &TestScenario) -> Vec<String> {
+    non_testid_selectors(&scenario.selectors)
+        .into_iter()
+        .map(|(name, css)| {
+            format!(
+                "selector `{name}` = {css} does not use data-testid; prefer data-testid hooks \
+                 (see GUIDE.md, Visual testing)"
+            )
+        })
+        .collect()
 }
 
 /// A setup step failed; the run stops (the warning is already recorded).
@@ -272,7 +299,8 @@ struct SetupFailed;
 /// The state of one run.
 struct Run<'o> {
     opts: &'o VisualRunOptions,
-    run_dir: PathBuf,
+    /// `{target_dir}/pmcp-visual/{run_id}`
+    evidence_root: PathBuf,
     results: Vec<ScenarioResult>,
     warnings: Vec<String>,
     /// Sets exit code 2: a parse error or a runner setup failure
@@ -282,10 +310,10 @@ struct Run<'o> {
 }
 
 impl<'o> Run<'o> {
-    fn new(opts: &'o VisualRunOptions, run_dir: PathBuf) -> Self {
+    fn new(opts: &'o VisualRunOptions, evidence_root: PathBuf) -> Self {
         Self {
             opts,
-            run_dir,
+            evidence_root,
             results: Vec::new(),
             warnings: Vec::new(),
             error: false,
@@ -300,7 +328,10 @@ impl<'o> Run<'o> {
         let mut runnable = Vec::new();
         for (index, found) in discovered.into_iter().enumerate() {
             match found.parsed {
-                Ok(scenario) => runnable.push((index + 1, scenario)),
+                Ok(scenario) => {
+                    self.warnings.extend(selector_warnings(&scenario));
+                    runnable.push((index + 1, scenario));
+                },
                 Err(e) => {
                     self.error = true;
                     self.warnings.push(format!(
@@ -345,7 +376,7 @@ impl<'o> Run<'o> {
         if let (true, Some(driver)) = (uses_ui, self.driver.as_mut()) {
             executor = executor.with_ui_driver(driver).with_artifacts(
                 self.opts.artifacts,
-                self.run_dir.clone(),
+                self.evidence_root.clone(),
                 ordinal,
             );
         }
@@ -354,9 +385,9 @@ impl<'o> Run<'o> {
         match outcome {
             Ok(result) => {
                 if self.opts.json && self.opts.verbose {
-                    step_progress(&result)
-                        .iter()
-                        .for_each(|line| eprintln!("{line}"));
+                    for line in step_progress(&result) {
+                        eprintln!("{line}");
+                    }
                 }
                 self.results.push(result);
             },
@@ -487,9 +518,10 @@ pub fn render_summary(report: &ScenarioRunReport) -> String {
         render_scenario(&mut out, scenario);
     }
     let t = &report.totals;
-    out.push_str(&format!("totals: {}, {} executed\n", counts(t), t.executed));
+    // Writing to a String cannot fail.
+    let _ = writeln!(out, "totals: {}, {} executed", counts(t), t.executed);
     if t.real_host_only > 0 {
-        out.push_str(&format!("{} steps need a real host\n", t.real_host_only));
+        let _ = writeln!(out, "{} steps need a real host", t.real_host_only);
     }
     let wrote_evidence = report
         .scenarios
@@ -497,34 +529,48 @@ pub fn render_summary(report: &ScenarioRunReport) -> String {
         .flat_map(|s| s.step_results.iter())
         .any(|step| !step.artifacts.is_empty());
     if let (true, Some(dir)) = (wrote_evidence, report.run_dir.as_deref()) {
-        out.push_str(&format!("evidence: {dir}\n"));
+        let _ = writeln!(out, "evidence: {dir}");
     }
     out
 }
 
 fn render_scenario(out: &mut String, scenario: &ScenarioResult) {
     let mut totals = RunTotals::default();
-    scenario
-        .step_results
-        .iter()
-        .for_each(|step| totals.record(step_status(step)));
-    out.push_str(&format!(
-        "{}: {}\n",
-        scenario.scenario_name,
-        counts(&totals)
-    ));
+    for step in &scenario.step_results {
+        totals.record(step_status(step));
+    }
+    let _ = writeln!(out, "{}: {}", scenario.scenario_name, counts(&totals));
     for step in &scenario.step_results {
         let status = step_status(step);
         if matches!(status, StepStatus::Pass | StepStatus::RealHostOnly) {
             continue;
         }
-        let error = step.error.as_deref().unwrap_or("");
-        out.push_str(&format!(
-            "  {} {}: {error}\n",
+        let _ = writeln!(
+            out,
+            "  {} {}: {}",
             status_word(status),
-            step.step_name
-        ));
+            step.step_name,
+            step_detail(step)
+        );
     }
+}
+
+/// Why a step did not pass: its error, else its first failed assertion.
+fn step_detail(step: &StepResult) -> String {
+    if let Some(error) = step.error.as_deref().filter(|e| !e.is_empty()) {
+        return error.to_string();
+    }
+    step.assertion_results
+        .iter()
+        .find(|a| !a.passed)
+        .map_or_else(String::new, |a| {
+            let actual = a
+                .actual_value
+                .as_ref()
+                .map_or_else(|| "nothing".to_string(), ToString::to_string);
+            let why = a.message.as_deref().unwrap_or("did not hold");
+            format!("{} {why} (actual: {actual})", a.assertion)
+        })
 }
 
 #[cfg(test)]

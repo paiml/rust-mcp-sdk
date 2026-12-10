@@ -34,7 +34,7 @@ pub fn execute(
     scenarios: Option<PathBuf>,
     transport: Option<String>,
     auth_flags: &AuthFlags,
-    output: &RunOutput,
+    output: RunOutput,
     global_flags: &GlobalFlags,
 ) -> Result<()> {
     // Warn if auth is configured: run_scenario_with_transport() does not yet support auth passthrough
@@ -211,8 +211,7 @@ fn is_empty_dir(path: &Path) -> Result<bool> {
 fn is_yaml(path: &Path) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
-        .map(|s| s == "yaml" || s == "yml")
-        .unwrap_or(false)
+        .is_some_and(|s| s == "yaml" || s == "yml")
 }
 
 /// Run every discovered file through the visual runner on ONE multi-thread

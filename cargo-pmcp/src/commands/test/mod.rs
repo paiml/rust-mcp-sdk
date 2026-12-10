@@ -438,7 +438,7 @@ impl TestCommand {
                 scenarios,
                 transport,
                 &auth_flags,
-                &run::RunOutput {
+                run::RunOutput {
                     json: format == TestFormatValue::Json,
                     headed,
                     artifacts: artifacts.into(),
