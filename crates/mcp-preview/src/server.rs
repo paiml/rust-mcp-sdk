@@ -127,16 +127,10 @@ pub struct PreviewServer;
 impl PreviewServer {
     /// Start the preview server, printing a banner, and serve until stopped.
     pub async fn start(config: PreviewConfig) -> Result<()> {
-        let app = build_router(build_state(&config));
-        let addr = SocketAddr::from(([127, 0, 0, 1], config.port));
-
         print_banner(&config);
-        info!("Preview server starting on http://{}", addr);
-
-        let listener = TcpListener::bind(addr).await?;
-        axum::serve(listener, app).await?;
-
-        Ok(())
+        let (addr, serve) = Self::bind(config).await?;
+        info!("Preview server listening on http://{}", addr);
+        serve.await
     }
 
     /// Bind the preview server on `127.0.0.1:{config.port}` without printing.

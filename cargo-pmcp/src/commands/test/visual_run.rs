@@ -26,7 +26,7 @@ use mcp_tester::report::TestStatus;
 use mcp_tester::scenario::{ScenarioResult, StepResult};
 use mcp_tester::visual::{ChromeOptions, ChromeUiDriver};
 use mcp_tester::visual_core::{
-    non_testid_selectors, ArtifactPolicy, RunTotals, ScenarioRunReport, StepStatus,
+    non_testid_selectors, status_of, ArtifactPolicy, RunTotals, ScenarioRunReport, StepStatus,
 };
 use mcp_tester::{ScenarioExecutor, ServerTester, TestScenario};
 use tokio::task::JoinHandle;
@@ -202,7 +202,7 @@ pub fn step_progress(scenario: &ScenarioResult) -> Vec<String> {
                 "[{}] {}: {} ({} ms)",
                 scenario.scenario_name,
                 step.step_name,
-                status_word(step_status(step)),
+                status_word(status_of(step)),
                 step.duration.as_millis()
             )
         })
@@ -484,15 +484,6 @@ fn chrome_options(opts: &VisualRunOptions) -> ChromeOptions {
     }
 }
 
-/// A step's status; a result without one (legacy) counts by its success flag.
-fn step_status(step: &StepResult) -> StepStatus {
-    step.status.unwrap_or(if step.success {
-        StepStatus::Pass
-    } else {
-        StepStatus::Fail
-    })
-}
-
 fn status_word(status: StepStatus) -> &'static str {
     match status {
         StepStatus::Pass => "pass",
@@ -537,11 +528,11 @@ pub fn render_summary(report: &ScenarioRunReport) -> String {
 fn render_scenario(out: &mut String, scenario: &ScenarioResult) {
     let mut totals = RunTotals::default();
     for step in &scenario.step_results {
-        totals.record(step_status(step));
+        totals.record(status_of(step));
     }
     let _ = writeln!(out, "{}: {}", scenario.scenario_name, counts(&totals));
     for step in &scenario.step_results {
-        let status = step_status(step);
+        let status = status_of(step);
         if matches!(status, StepStatus::Pass | StepStatus::RealHostOnly) {
             continue;
         }

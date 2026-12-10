@@ -436,7 +436,7 @@ pub struct ScenarioRunReport {
 
 /// The status of a step result; a result without one (from legacy
 /// `execute`) counts by its `success` flag.
-fn status_of(step: &crate::scenario::StepResult) -> StepStatus {
+pub fn status_of(step: &crate::scenario::StepResult) -> StepStatus {
     step.status.unwrap_or(if step.success {
         StepStatus::Pass
     } else {

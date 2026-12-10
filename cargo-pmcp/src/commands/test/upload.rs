@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use crate::commands::GlobalFlags;
 use crate::deployment::targets::pmcp_run::{auth, graphql};
 
+use super::visual_run::has_visual_name;
+
 /// Upload test scenarios to pmcp.run for scheduled testing
 pub async fn execute(
     server_id: String,
@@ -195,13 +197,6 @@ fn skip_reason(file: &std::path::Path) -> Option<String> {
         Err(e) => has_visual_name(file)
             .then(|| format!("named as a visual scenario and does not parse ({e:#})")),
     }
-}
-
-/// True when the file name ends in `.visual.yaml` or `.visual.yml`.
-fn has_visual_name(file: &std::path::Path) -> bool {
-    file.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.ends_with(".visual.yaml") || n.ends_with(".visual.yml"))
 }
 
 /// Fail when nothing is left to upload.

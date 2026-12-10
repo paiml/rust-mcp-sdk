@@ -455,7 +455,7 @@ impl<'a> ScenarioExecutor<'a> {
         }
 
         // Run assertions
-        let assertion_results = self.run_assertions(&step.assertions, &response).await;
+        let assertion_results = self.run_assertions(&step.assertions, &response);
         let success = assertion_results.iter().all(|a| a.passed);
         self.print_assertion_outcome(success, start, &assertion_results);
 
@@ -547,14 +547,7 @@ impl<'a> ScenarioExecutor<'a> {
 
         match operation {
             // Every UI operation goes through the browser driver seam
-            ui @ (Operation::UiOpen { .. }
-            | Operation::UiTap { .. }
-            | Operation::UiObserveStates { .. }
-            | Operation::UiObserveAttr { .. }
-            | Operation::UiObserveText { .. }
-            | Operation::UiObserveBridge { .. }
-            | Operation::ModelTurn { .. }
-            | Operation::Judge { .. }) => self.execute_ui_operation(&ui).await,
+            ui if ui.is_ui() => self.execute_ui_operation(&ui).await,
             json_op => self
                 .execute_json_operation(json_op)
                 .await
@@ -822,11 +815,7 @@ impl<'a> ScenarioExecutor<'a> {
 
     /// Run assertions against a response. Expected values are interpolated
     /// first in a visual scenario; a legacy scenario compares them literally.
-    async fn run_assertions(
-        &self,
-        assertions: &[Assertion],
-        response: &Value,
-    ) -> Vec<AssertionResult> {
+    fn run_assertions(&self, assertions: &[Assertion], response: &Value) -> Vec<AssertionResult> {
         assertions
             .iter()
             .map(|assertion| {
@@ -1290,7 +1279,6 @@ mod tests {
         executor.prepare(scenario);
         executor
             .run_assertions(&scenario.steps[0].assertions, response)
-            .await
             .iter()
             .all(|r| r.passed)
     }

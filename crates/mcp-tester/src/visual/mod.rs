@@ -9,7 +9,8 @@
 //! - the arguments editor `#args-editor`;
 //! - the run button `#execute-btn`, disabled until the host is ready;
 //! - `window.previewRuntime.automation`, of which the driver uses only
-//!   `since(seq)`, `epoch()`, `now()` and `lastSeq()`.
+//!   `since(seq)` (evidence, with message bodies), `entries(seq)` (the settle
+//!   poll, without them), `epoch()`, `now()` and `lastSeq()`.
 //!
 //! The widget is reached through its frame's execution context and tapped
 //! with CDP mouse events at computed coordinates (D-01). State history comes
@@ -565,6 +566,7 @@ mod tests {
 let selected = null, epoch = 0;
 window.previewRuntime = {{ automation: Object.freeze({{
   since: (s) => ({{ entries: [], dropped: 0, next_seq: 1 }}),
+  entries: (s) => ({{ entries: [], dropped: 0, next_seq: 1 }}),
   epoch: () => epoch, now: () => Date.now(), lastSeq: () => 0,
 }}) }};
 setTimeout(() => {{

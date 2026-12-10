@@ -327,19 +327,21 @@ pub async fn log_since(page: &Page, seq: u64) -> anyhow::Result<BridgeLogSlice> 
 }
 
 /// One settle poll: the slice after `seq`, the current epoch and the clock.
+/// It reads `entries` (no message bodies): the settle decision looks only at
+/// kind, id, method and timing, and the poll runs every 40 ms.
 async fn settle_poll(page: &Page, seq: u64) -> anyhow::Result<(BridgeLogSlice, u64, u64)> {
-    let v = eval_host(
+    let mut v = eval_host(
         page,
         &format!(
             "(() => {{ const a = window.previewRuntime && window.previewRuntime.automation; \
-             return a ? {{slice: a.since({seq}), epoch: a.epoch(), now: a.now()}} : null; }})()"
+             return a ? {{slice: a.entries({seq}), epoch: a.epoch(), now: a.now()}} : null; }})()"
         ),
     )
     .await?;
     if v.is_null() {
         return Err(anyhow!(NO_AUTOMATION));
     }
-    let slice: BridgeLogSlice = serde_json::from_value(v["slice"].clone())?;
+    let slice: BridgeLogSlice = serde_json::from_value(v["slice"].take())?;
     let epoch = v["epoch"].as_u64().unwrap_or(0);
     let now = v["now"].as_u64().unwrap_or(0);
     Ok((slice, epoch, now))
@@ -349,7 +351,7 @@ async fn settle_poll(page: &Page, seq: u64) -> anyhow::Result<(BridgeLogSlice, u
 /// request in the current epoch is answered and the bridge has been quiet for
 /// [`SETTLE_QUIET_MS`] since the action.
 ///
-/// Polls `automation.since(before.seq)` every 40 ms and decides with
+/// Polls `automation.entries(before.seq)` every 40 ms and decides with
 /// [`settle_decision`]. A truncated log fails at once; otherwise the wait
 /// fails after `timeout`, naming the unanswered methods.
 pub async fn settle(page: &Page, before: Mark, timeout: Duration) -> anyhow::Result<()> {

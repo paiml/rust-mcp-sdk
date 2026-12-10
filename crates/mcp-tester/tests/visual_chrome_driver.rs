@@ -3,7 +3,8 @@
 //! The host page is a self-contained stub implementing the mcp-preview host
 //! contract: `.tool-item[data-name=...]`, `#args-editor`, `#execute-btn`, a
 //! sandboxed `#widget-frame` and `window.previewRuntime.automation` with
-//! `since(seq) -> { entries, dropped, next_seq }`, `epoch()`, `now()` and
+//! `since(seq)` and `entries(seq)` (the same slice without message bodies),
+//! each `-> { entries, dropped, next_seq }`, plus `epoch()`, `now()` and
 //! `lastSeq()`, logging entries in the shared schema.
 //!
 //! Run serialized: `cargo test -p mcp-tester --features visual --test
@@ -119,6 +120,10 @@ window.previewRuntime = {{ automation: Object.freeze({{
       dropped: Math.max(0, droppedThrough - from),
       next_seq: seq + 1,
     }};
+  }},
+  entries(s) {{
+    const r = this.since(s);
+    return {{ ...r, entries: r.entries.map(({{ raw, ...rest }}) => rest) }};
   }},
   epoch: () => epoch,
   now: () => Date.now(),
