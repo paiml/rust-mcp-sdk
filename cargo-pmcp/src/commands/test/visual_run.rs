@@ -1,0 +1,489 @@
+//! The visual scenario runner behind `cargo pmcp test run` (Phase 130, D-07, D-08).
+//!
+//! The runner owns two things only: an in-process mcp-preview host, bound
+//! quietly on `127.0.0.1:0`, and one Chrome for the whole run. It never
+//! starts, restarts or stops the MCP server under test (D-08): the agent
+//! starts its server, then points the runner at the URL.
+//!
+//! The run goes through one discovery-and-parse pass ([`discover_scenarios`]).
+//! Each scenario gets its own initialized [`ServerTester`], a fresh host page
+//! when it has UI steps, and the reported executor. The result is one
+//! [`ScenarioRunReport`] (D-14), whose `exit_code` is the D-16 code.
+//!
+//! This file is a LEAF module: it reaches only std, anyhow, serde_json,
+//! chrono, cargo_metadata, tokio, mcp_tester and mcp_preview, never the
+//! binary's own `commands` or `utils` modules, so that cargo-pmcp's library
+//! can mount it with `#[path]` for the `visual_shortlist` example.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use mcp_preview::{PreviewConfig, PreviewServer};
+use mcp_tester::report::TestStatus;
+use mcp_tester::scenario::{ScenarioResult, StepResult};
+use mcp_tester::visual::{ChromeOptions, ChromeUiDriver};
+use mcp_tester::visual_core::{ArtifactPolicy, RunTotals, ScenarioRunReport, StepStatus};
+use mcp_tester::{ScenarioExecutor, ServerTester, TestScenario};
+use tokio::task::JoinHandle;
+
+/// How long the tester waits on the MCP server for one request.
+const SERVER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Everything one visual run needs.
+#[derive(Debug, Clone)]
+pub struct VisualRunOptions {
+    /// URL of the MCP server under test (already running, D-08)
+    pub url: String,
+    /// Scenario files or directories, in run order
+    pub scenarios: Vec<PathBuf>,
+    /// Transport override for the tester (`http`, `jsonrpc`, `stdio`)
+    pub transport: Option<String>,
+    /// `--format json`: stdout carries only the report
+    pub json: bool,
+    /// Show the browser window
+    pub headed: bool,
+    /// When evidence is written (D-15)
+    pub artifacts: ArtifactPolicy,
+    /// Load widgets in a sandboxed iframe (the default)
+    pub widget_sandbox: bool,
+    /// Launch Chrome with `--no-sandbox` (the CI escape hatch)
+    pub chrome_no_sandbox: bool,
+    /// The cargo target directory; evidence goes under `{target_dir}/pmcp-visual/{run_id}`
+    pub target_dir: PathBuf,
+    /// Per-step progress
+    pub verbose: bool,
+}
+
+/// One scenario file, parsed once.
+#[derive(Debug)]
+pub struct DiscoveredScenario {
+    /// The file
+    pub path: PathBuf,
+    /// The parsed and validated scenario, or the reason it is unusable
+    pub parsed: Result<TestScenario, String>,
+    /// True when the scenario has a UI step, or its name ends in
+    /// `.visual.yaml` / `.visual.yml` (even when it does not parse)
+    pub visual: bool,
+}
+
+/// The scenario files under `path`: the file itself, or a directory's
+/// `.yaml`, `.yml` and `.json` files sorted by name.
+pub fn collect_scenario_files(path: &Path) -> Result<Vec<PathBuf>> {
+    if !path.is_dir() {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(path)
+        .with_context(|| format!("cannot read scenario directory {}", path.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.is_file() && has_scenario_extension(p))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+fn has_scenario_extension(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|s| s.to_str()),
+        Some("yaml" | "yml" | "json")
+    )
+}
+
+/// True when the file name follows the visual naming convention.
+pub fn has_visual_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".visual.yaml") || n.ends_with(".visual.yml"))
+}
+
+/// Collect the files under `path` and parse each one once, keeping the
+/// errors. Nothing is printed.
+pub fn discover_scenarios(path: &Path) -> Result<Vec<DiscoveredScenario>> {
+    Ok(collect_scenario_files(path)?
+        .into_iter()
+        .map(discover_file)
+        .collect())
+}
+
+fn discover_file(path: PathBuf) -> DiscoveredScenario {
+    let by_name = has_visual_name(&path);
+    match TestScenario::from_file(&path) {
+        Ok(scenario) => {
+            let visual = by_name || scenario.requires_ui();
+            let parsed = scenario
+                .validate()
+                .map(|()| scenario)
+                .map_err(|e| format!("{e:#}"));
+            DiscoveredScenario {
+                path,
+                parsed,
+                visual,
+            }
+        },
+        Err(e) => DiscoveredScenario {
+            path,
+            parsed: Err(format!("{e:#}")),
+            visual: by_name,
+        },
+    }
+}
+
+/// The run id: a UTC timestamp plus the process id.
+fn new_run_id() -> String {
+    format!(
+        "{}-{}",
+        chrono::Utc::now().format("%Y%m%dT%H%M%SZ"),
+        std::process::id()
+    )
+}
+
+/// Discover every path in `opts.scenarios`, then run them ([`run_discovered`]).
+// Why: the library seam (the `visual_shortlist` example) calls this; the
+// binary calls `run_discovered` directly, because `test run` has already
+// discovered the files to choose its route and must not parse them twice.
+#[allow(dead_code)]
+pub async fn run_visual(opts: VisualRunOptions) -> Result<ScenarioRunReport> {
+    let mut discovered = Vec::new();
+    for path in &opts.scenarios {
+        discovered.extend(discover_scenarios(path)?);
+    }
+    run_discovered(&opts, discovered).await
+}
+
+/// Run already-discovered scenarios and report them in one D-14 report.
+///
+/// Setup order: parse; build and initialize the first scenario's tester;
+/// bind preview and launch Chrome, only when some scenario has UI steps. A
+/// failure at any setup step stops the run with the warning
+/// `runner setup failed: {component}: {error}` and exit code 2; scenarios
+/// already completed stay in the report.
+pub async fn run_discovered(
+    opts: &VisualRunOptions,
+    discovered: Vec<DiscoveredScenario>,
+) -> Result<ScenarioRunReport> {
+    let run_id = new_run_id();
+    let run_dir = opts.target_dir.join("pmcp-visual").join(&run_id);
+    let mut run = Run::new(opts, run_dir.clone());
+    let runnable = run.admit(discovered);
+    let needs_ui = runnable.iter().any(|(_, s)| s.requires_ui());
+    for (ordinal, scenario) in runnable {
+        if run.scenario(ordinal, scenario, needs_ui).await.is_err() {
+            break;
+        }
+    }
+    run.shutdown().await;
+    Ok(ScenarioRunReport::from_results(
+        run_id,
+        Some(run_dir.display().to_string()),
+        run.results,
+        run.warnings,
+        run.error,
+    ))
+}
+
+/// A setup step failed; the run stops (the warning is already recorded).
+struct SetupFailed;
+
+/// The state of one run.
+struct Run<'o> {
+    opts: &'o VisualRunOptions,
+    run_dir: PathBuf,
+    results: Vec<ScenarioResult>,
+    warnings: Vec<String>,
+    /// Sets exit code 2: a parse error or a runner setup failure
+    error: bool,
+    preview: Option<(SocketAddr, JoinHandle<()>)>,
+    driver: Option<ChromeUiDriver>,
+}
+
+impl<'o> Run<'o> {
+    fn new(opts: &'o VisualRunOptions, run_dir: PathBuf) -> Self {
+        Self {
+            opts,
+            run_dir,
+            results: Vec::new(),
+            warnings: Vec::new(),
+            error: false,
+            preview: None,
+            driver: None,
+        }
+    }
+
+    /// Keep the scenarios that parsed, with their 1-based ordinal in the
+    /// discovered list; every other file becomes a warning naming it.
+    fn admit(&mut self, discovered: Vec<DiscoveredScenario>) -> Vec<(usize, TestScenario)> {
+        let mut runnable = Vec::new();
+        for (index, found) in discovered.into_iter().enumerate() {
+            match found.parsed {
+                Ok(scenario) => runnable.push((index + 1, scenario)),
+                Err(e) => {
+                    self.error = true;
+                    self.warnings.push(format!(
+                        "scenario file {} could not be used: {e}",
+                        found.path.display()
+                    ));
+                },
+            }
+        }
+        runnable
+    }
+
+    fn setup_failed(&mut self, component: &str, error: &anyhow::Error) -> SetupFailed {
+        self.error = true;
+        self.warnings
+            .push(format!("runner setup failed: {component}: {error:#}"));
+        SetupFailed
+    }
+
+    /// Run one scenario on a fresh, initialized tester.
+    async fn scenario(
+        &mut self,
+        ordinal: usize,
+        scenario: TestScenario,
+        needs_ui: bool,
+    ) -> Result<(), SetupFailed> {
+        let mut tester = match connect(&self.opts.url, self.opts.transport.as_deref()).await {
+            Ok(tester) => tester,
+            Err(e) => return Err(self.setup_failed("server initialize", &e)),
+        };
+        if needs_ui {
+            self.ensure_browser().await?;
+        }
+        let uses_ui = scenario.requires_ui();
+        if uses_ui {
+            self.open_host().await?;
+        }
+        let name = scenario.name.clone();
+        // json mode keeps the executor quiet: its progress goes to stdout.
+        let verbose = self.opts.verbose && !self.opts.json;
+        let mut executor = ScenarioExecutor::new(&mut tester, verbose);
+        if let (true, Some(driver)) = (uses_ui, self.driver.as_mut()) {
+            executor = executor.with_ui_driver(driver).with_artifacts(
+                self.opts.artifacts,
+                self.run_dir.clone(),
+                ordinal,
+            );
+        }
+        let outcome = executor.execute_reported(scenario).await;
+        self.warnings.extend(executor.take_warnings());
+        match outcome {
+            Ok(result) => self.results.push(result),
+            Err(e) => {
+                self.error = true;
+                self.warnings
+                    .push(format!("scenario `{name}` was refused: {e:#}"));
+            },
+        }
+        Ok(())
+    }
+
+    /// Bind preview and launch Chrome once, on first need.
+    async fn ensure_browser(&mut self) -> Result<(), SetupFailed> {
+        if self.preview.is_none() {
+            match bind_preview(self.opts).await {
+                Ok(preview) => self.preview = Some(preview),
+                Err(e) => return Err(self.setup_failed("preview", &e)),
+            }
+        }
+        if self.driver.is_none() {
+            match ChromeUiDriver::launch(chrome_options(self.opts)).await {
+                Ok(driver) => self.driver = Some(driver),
+                Err(e) => return Err(self.setup_failed("chrome", &e)),
+            }
+        }
+        Ok(())
+    }
+
+    /// A fresh host page for a scenario with UI steps.
+    async fn open_host(&mut self) -> Result<(), SetupFailed> {
+        let Some((addr, _)) = &self.preview else {
+            return Ok(());
+        };
+        let url = format!("http://{addr}/");
+        let Some(driver) = self.driver.as_mut() else {
+            return Ok(());
+        };
+        match driver.open_host(&url).await {
+            Ok(()) => Ok(()),
+            Err(e) => Err(self.setup_failed("chrome", &e)),
+        }
+    }
+
+    /// Close Chrome and stop preview.
+    async fn shutdown(&mut self) {
+        if let Some(driver) = self.driver.take() {
+            if let Err(e) = driver.close().await {
+                self.warnings.push(format!("closing Chrome: {e:#}"));
+            }
+        }
+        if let Some((_, task)) = self.preview.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Build a tester for `url` and initialize it; a failed initialize is an error.
+async fn connect(url: &str, transport: Option<&str>) -> Result<ServerTester> {
+    let mut tester = ServerTester::new(url, SERVER_TIMEOUT, false, None, transport, None)?;
+    let init = tester.test_initialize().await;
+    if matches!(init.status, TestStatus::Passed) {
+        return Ok(tester);
+    }
+    let reason = init
+        .error
+        .or(init.details)
+        .unwrap_or_else(|| format!("{:?}", init.status));
+    anyhow::bail!("initialize against {url} did not pass: {reason}")
+}
+
+/// Bind the preview host quietly on `127.0.0.1:0` and serve it on a task.
+async fn bind_preview(opts: &VisualRunOptions) -> Result<(SocketAddr, JoinHandle<()>)> {
+    let config = PreviewConfig {
+        mcp_url: opts.url.clone(),
+        port: 0,
+        widget_sandbox: opts.widget_sandbox,
+        ..PreviewConfig::default()
+    };
+    let (addr, serve) = PreviewServer::bind(config).await?;
+    let task = tokio::spawn(async move {
+        // The serve future ends only on a listener error; the run notices
+        // that through a failing step, so the result is not needed here.
+        let _ = serve.await;
+    });
+    Ok((addr, task))
+}
+
+fn chrome_options(opts: &VisualRunOptions) -> ChromeOptions {
+    ChromeOptions {
+        headed: opts.headed,
+        chrome_no_sandbox: opts.chrome_no_sandbox,
+        ..ChromeOptions::from_env()
+    }
+}
+
+/// A step's status; a result without one (legacy) counts by its success flag.
+fn step_status(step: &StepResult) -> StepStatus {
+    step.status.unwrap_or(if step.success {
+        StepStatus::Pass
+    } else {
+        StepStatus::Fail
+    })
+}
+
+fn status_word(status: StepStatus) -> &'static str {
+    match status {
+        StepStatus::Pass => "pass",
+        StepStatus::Fail => "fail",
+        StepStatus::SelectorError => "selector_error",
+        StepStatus::RealHostOnly => "real_host_only",
+        StepStatus::Blocked => "blocked",
+    }
+}
+
+fn counts(totals: &RunTotals) -> String {
+    format!(
+        "{} passed, {} failed, {} selector errors, {} blocked, {} real-host-only",
+        totals.pass, totals.fail, totals.selector_error, totals.blocked, totals.real_host_only
+    )
+}
+
+/// The human summary of a report: one line per scenario with its counts and
+/// each step that did not pass, then the totals line.
+pub fn render_summary(report: &ScenarioRunReport) -> String {
+    let mut out = String::new();
+    for scenario in &report.scenarios {
+        render_scenario(&mut out, scenario);
+    }
+    let t = &report.totals;
+    out.push_str(&format!("totals: {}, {} executed\n", counts(t), t.executed));
+    if t.real_host_only > 0 {
+        out.push_str(&format!("{} steps need a real host\n", t.real_host_only));
+    }
+    let wrote_evidence = report
+        .scenarios
+        .iter()
+        .flat_map(|s| s.step_results.iter())
+        .any(|step| !step.artifacts.is_empty());
+    if let (true, Some(dir)) = (wrote_evidence, report.run_dir.as_deref()) {
+        out.push_str(&format!("evidence: {dir}\n"));
+    }
+    out
+}
+
+fn render_scenario(out: &mut String, scenario: &ScenarioResult) {
+    let mut totals = RunTotals::default();
+    scenario
+        .step_results
+        .iter()
+        .for_each(|step| totals.record(step_status(step)));
+    out.push_str(&format!(
+        "{}: {}\n",
+        scenario.scenario_name,
+        counts(&totals)
+    ));
+    for step in &scenario.step_results {
+        let status = step_status(step);
+        if matches!(status, StepStatus::Pass | StepStatus::RealHostOnly) {
+            continue;
+        }
+        let error = step.error.as_deref().unwrap_or("");
+        out.push_str(&format!(
+            "  {} {}: {error}\n",
+            status_word(status),
+            step.step_name
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    const LEGACY: &str =
+        "name: legacy\nsteps:\n  - name: list\n    operation: { type: list_tools }\n";
+
+    #[test]
+    fn visual_run_collect_file_and_sorted_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "b.yaml", LEGACY);
+        write(dir.path(), "a.yml", LEGACY);
+        write(dir.path(), "c.json", "{}");
+        write(dir.path(), "notes.txt", "x");
+        let files = collect_scenario_files(dir.path()).unwrap();
+        let names: Vec<_> = files
+            .iter()
+            .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["a.yml", "b.yaml", "c.json"]);
+        let one = dir.path().join("b.yaml");
+        assert_eq!(collect_scenario_files(&one).unwrap(), vec![one]);
+    }
+
+    #[test]
+    fn visual_run_discovery_marks_visual_by_name_even_unparsed() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "broken.visual.yaml", "name: [unclosed\n");
+        write(dir.path(), "plain.yaml", LEGACY);
+        let found = discover_scenarios(dir.path()).unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found[0].visual && found[0].parsed.is_err());
+        assert!(!found[1].visual && found[1].parsed.is_ok());
+    }
+
+    #[test]
+    fn visual_run_summary_totals_line() {
+        let report = ScenarioRunReport::from_results("r", None, vec![], vec![], false);
+        let text = render_summary(&report);
+        assert!(text.contains(
+            "totals: 0 passed, 0 failed, 0 selector errors, 0 blocked, 0 real-host-only, 0 executed"
+        ));
+        assert!(!text.contains("need a real host"));
+    }
+}

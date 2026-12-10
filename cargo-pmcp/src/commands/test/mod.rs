@@ -16,6 +16,7 @@ mod generate;
 mod list;
 mod run;
 mod upload;
+pub mod visual_run;
 
 use anyhow::Result;
 use clap::{Subcommand, ValueEnum};
