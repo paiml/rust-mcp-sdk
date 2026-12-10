@@ -6,10 +6,26 @@ use mcp_tester::run_scenario_with_transport;
 use std::path::{Path, PathBuf};
 
 use super::visual_run::{
-    discover_scenarios, render_summary, run_discovered, DiscoveredScenario, VisualRunOptions,
+    discover_scenarios, render_summary, resolve_target_dir, run_discovered, DiscoveredScenario,
+    VisualExit, VisualRunOptions,
 };
 use crate::commands::flags::{AuthFlags, AuthMethod, ServerFlags};
 use crate::commands::GlobalFlags;
+
+/// How `test run` reports, and how the visual path runs (D-10, D-14, D-15).
+#[derive(Debug, Clone, Copy)]
+pub struct RunOutput {
+    /// `--format json`: stdout carries exactly one report; decided before any print
+    pub json: bool,
+    /// `--headed`
+    pub headed: bool,
+    /// `--artifacts`
+    pub artifacts: mcp_tester::visual_core::ArtifactPolicy,
+    /// False with `--unsandboxed-widget`
+    pub widget_sandbox: bool,
+    /// `--chrome-no-sandbox` / `PMCP_CHROME_NO_SANDBOX`
+    pub chrome_no_sandbox: bool,
+}
 
 /// Run test scenarios against a local or remote MCP server
 pub fn execute(
@@ -18,6 +34,7 @@ pub fn execute(
     scenarios: Option<PathBuf>,
     transport: Option<String>,
     auth_flags: &AuthFlags,
+    output: &RunOutput,
     global_flags: &GlobalFlags,
 ) -> Result<()> {
     // Warn if auth is configured: run_scenario_with_transport() does not yet support auth passthrough
@@ -44,22 +61,23 @@ pub fn execute(
     };
 
     // One discovery-and-parse pass, before any output: it decides the route.
+    // Every visual file, and json mode, sends the WHOLE run to the report path.
     let discovered = if scenarios_dir.exists() {
         discover_scenarios(&scenarios_dir)?
     } else {
         Vec::new()
     };
-    if discovered.iter().any(|d| d.visual) {
+    if output.json || discovered.iter().any(|d| d.visual) {
         let opts = VisualRunOptions {
             url: target_url,
             scenarios: vec![scenarios_dir],
             transport,
-            json: false,
-            headed: false,
-            artifacts: mcp_tester::visual_core::ArtifactPolicy::OnFailure,
-            widget_sandbox: true,
-            chrome_no_sandbox: false,
-            target_dir: default_target_dir(),
+            json: output.json,
+            headed: output.headed,
+            artifacts: output.artifacts,
+            widget_sandbox: output.widget_sandbox,
+            chrome_no_sandbox: output.chrome_no_sandbox,
+            target_dir: resolve_target_dir(),
             verbose: detailed,
         };
         return run_visual_route(&opts, discovered, global_flags);
@@ -197,22 +215,17 @@ fn is_yaml(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// The cargo target directory: `CARGO_TARGET_DIR`, else `./target`.
-fn default_target_dir() -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("target"))
-}
-
 /// Run every discovered file through the visual runner on ONE multi-thread
-/// runtime (never one per file: Chrome's handler task lives in it), print the
-/// summary, and fail when the report's exit code is not 0.
+/// runtime (never one per file: Chrome's handler task lives in it), and
+/// report. In json mode stdout carries only the report and every other line
+/// goes to stderr. A non-zero report exit code returns [`VisualExit`], which
+/// `main` turns into the process exit code (D-16).
 fn run_visual_route(
     opts: &VisualRunOptions,
     discovered: Vec<DiscoveredScenario>,
     global_flags: &GlobalFlags,
 ) -> Result<()> {
-    if global_flags.should_output() {
+    if !opts.json && global_flags.should_output() {
         println!("\n{}", "Running MCP server tests".bright_cyan().bold());
         println!("{}", "─────────────────────────────────────".bright_cyan());
         println!("  {} Target: {}", "→".blue(), opts.url);
@@ -224,11 +237,12 @@ fn run_visual_route(
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
-    print!("{}", render_summary(&report));
-    if report.exit_code != 0 {
-        anyhow::bail!("visual run failed with exit code {}", report.exit_code);
+    if opts.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", render_summary(&report));
     }
-    Ok(())
+    VisualExit::check(&report)
 }
 
 /// Execute a single scenario file and log pass/fail; return whether it passed.

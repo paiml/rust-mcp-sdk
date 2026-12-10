@@ -129,6 +129,81 @@ fn discover_file(path: PathBuf) -> DiscoveredScenario {
     }
 }
 
+/// The error `test run` returns when a visual run's exit code is not 0.
+///
+/// `main` downcasts it and exits with `code` unchanged (D-16): 1 means fix the
+/// app (a fail or a blocked step), 2 means fix the test or its setup (a
+/// selector error, a scenario parse error, or a runner setup failure).
+#[derive(Debug)]
+pub struct VisualExit {
+    /// The process exit code (1 or 2)
+    pub code: i32,
+    /// A one-line reason for stderr
+    pub message: String,
+}
+
+impl std::fmt::Display for VisualExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for VisualExit {}
+
+impl VisualExit {
+    /// `Ok` for exit code 0, else a [`VisualExit`] carrying the report's code.
+    pub fn check(report: &ScenarioRunReport) -> Result<()> {
+        if report.exit_code == 0 {
+            return Ok(());
+        }
+        let hint = if report.exit_code == 2 {
+            "fix the test or its setup"
+        } else {
+            "fix the app"
+        };
+        Err(VisualExit {
+            code: report.exit_code,
+            message: format!(
+                "visual run exit code {} ({hint}): {}",
+                report.exit_code,
+                counts(&report.totals)
+            ),
+        }
+        .into())
+    }
+}
+
+/// The cargo target directory: `CARGO_TARGET_DIR`, else the target directory
+/// of the cargo project around the current directory, else `./target`.
+pub fn resolve_target_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
+        return PathBuf::from(dir);
+    }
+    cargo_metadata::MetadataCommand::new()
+        .no_deps()
+        .exec()
+        .map(|meta| meta.target_directory.into_std_path_buf())
+        .unwrap_or_else(|_| PathBuf::from("target"))
+}
+
+/// One progress line per step of a scenario: scenario, step, status and
+/// duration. `--verbose --format json` writes these to stderr.
+pub fn step_progress(scenario: &ScenarioResult) -> Vec<String> {
+    scenario
+        .step_results
+        .iter()
+        .map(|step| {
+            format!(
+                "[{}] {}: {} ({} ms)",
+                scenario.scenario_name,
+                step.step_name,
+                status_word(step_status(step)),
+                step.duration.as_millis()
+            )
+        })
+        .collect()
+}
+
 /// The run id: a UTC timestamp plus the process id.
 fn new_run_id() -> String {
     format!(
@@ -165,6 +240,15 @@ pub async fn run_discovered(
     let run_id = new_run_id();
     let run_dir = opts.target_dir.join("pmcp-visual").join(&run_id);
     let mut run = Run::new(opts, run_dir.clone());
+    if discovered.is_empty() {
+        let paths: Vec<String> = opts
+            .scenarios
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        run.warnings
+            .push(format!("no scenario files found at {}", paths.join(", ")));
+    }
     let runnable = run.admit(discovered);
     let needs_ui = runnable.iter().any(|(_, s)| s.requires_ui());
     for (ordinal, scenario) in runnable {
@@ -268,7 +352,14 @@ impl<'o> Run<'o> {
         let outcome = executor.execute_reported(scenario).await;
         self.warnings.extend(executor.take_warnings());
         match outcome {
-            Ok(result) => self.results.push(result),
+            Ok(result) => {
+                if self.opts.json && self.opts.verbose {
+                    step_progress(&result)
+                        .iter()
+                        .for_each(|line| eprintln!("{line}"));
+                }
+                self.results.push(result);
+            },
             Err(e) => {
                 self.error = true;
                 self.warnings

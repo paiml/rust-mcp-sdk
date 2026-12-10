@@ -659,6 +659,17 @@ fn main() -> Result<()> {
                 eprintln!("{}", wx.message);
                 std::process::exit(wx.code);
             }
+            // The visual runner's exit code must reach the shell unchanged (D-16):
+            // 1 means a step failed or was blocked ("fix the app"), 2 means a
+            // selector error, a parse error or a runner setup failure ("fix the
+            // test"). anyhow's default would collapse both to 1. The report (JSON
+            // or summary) is already printed; only the one-line reason goes to stderr.
+            if let Some(vx) = e.downcast_ref::<commands::test::visual_run::VisualExit>() {
+                if !vx.message.is_empty() {
+                    eprintln!("{}", vx.message);
+                }
+                std::process::exit(vx.code);
+            }
             return Err(e);
         },
     }

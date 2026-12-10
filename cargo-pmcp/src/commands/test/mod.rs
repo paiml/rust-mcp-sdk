@@ -55,6 +55,24 @@ impl TestFormatValue {
     }
 }
 
+/// When `cargo pmcp test run` writes visual evidence (D-15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ArtifactsValue {
+    /// Only for steps that fail or hit a selector error (default)
+    OnFailure,
+    /// For every executed UI step
+    Always,
+}
+
+impl From<ArtifactsValue> for mcp_tester::visual_core::ArtifactPolicy {
+    fn from(value: ArtifactsValue) -> Self {
+        match value {
+            ArtifactsValue::OnFailure => Self::OnFailure,
+            ArtifactsValue::Always => Self::Always,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum TestCommand {
     /// Validate MCP App metadata compliance.
@@ -216,6 +234,31 @@ pub enum TestCommand {
 
         #[command(flatten)]
         auth_flags: AuthFlags,
+
+        /// Output format. `json` prints ONE scenario report on stdout (every
+        /// other line goes to stderr) and runs every file on the visual path.
+        #[arg(long, value_enum, default_value = "pretty")]
+        format: TestFormatValue,
+
+        /// Show the browser window for visual scenarios (headless by default)
+        #[arg(long)]
+        headed: bool,
+
+        /// When visual evidence is written under
+        /// `{target-dir}/pmcp-visual/{run-id}/`: only for failing steps, or always
+        #[arg(long, value_enum, default_value = "on-failure")]
+        artifacts: ArtifactsValue,
+
+        /// Turn off the widget IFRAME sandbox (`sandbox="allow-scripts"`), for
+        /// legacy widgets that reach `window.parent`. Real hosts sandbox widgets.
+        #[arg(long)]
+        unsandboxed_widget: bool,
+
+        /// Launch Chrome with `--no-sandbox`, turning off Chrome's PROCESS
+        /// sandbox. A CI escape hatch for runners that cannot use it; never
+        /// needed on a workstation.
+        #[arg(long, env = "PMCP_CHROME_NO_SANDBOX")]
+        chrome_no_sandbox: bool,
     },
 
     /// Generate test scenarios from server capabilities
@@ -384,12 +427,24 @@ impl TestCommand {
                 scenarios,
                 transport,
                 auth_flags,
+                format,
+                headed,
+                artifacts,
+                unsandboxed_widget,
+                chrome_no_sandbox,
             } => run::execute(
                 server_flags,
                 port,
                 scenarios,
                 transport,
                 &auth_flags,
+                &run::RunOutput {
+                    json: format == TestFormatValue::Json,
+                    headed,
+                    artifacts: artifacts.into(),
+                    widget_sandbox: !unsandboxed_widget,
+                    chrome_no_sandbox,
+                },
                 global_flags,
             ),
 

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fixture_server::{start_fixture, Fixture};
+use serde_json::Value;
 
 /// What one run of the binary produced.
 struct CliRun {
@@ -57,12 +58,17 @@ async fn run_cli(args: Vec<String>, target_dir: &Path) -> CliRun {
     .expect("join the cargo-pmcp run")
 }
 
-/// `test run {url} --scenarios {path}` plus `extra`.
+/// `test run {fixture url} --scenarios {path}` plus `extra`.
 fn run_args(fixture: &Fixture, scenarios: &Path, extra: &[&str]) -> Vec<String> {
+    url_args(&fixture.url, scenarios, extra)
+}
+
+/// `test run {url} --scenarios {path}` plus `extra`.
+fn url_args(url: &str, scenarios: &Path, extra: &[&str]) -> Vec<String> {
     let mut args = vec![
         "test".to_string(),
         "run".to_string(),
-        fixture.url.clone(),
+        url.to_string(),
         "--scenarios".to_string(),
         scenarios.display().to_string(),
     ];
@@ -82,6 +88,49 @@ fn skipped_without_chrome(run: &CliRun) -> bool {
     }
     println!("SKIP: no Chrome; set PMCP_VISUAL_REQUIRE_CHROME=1 to fail instead");
     true
+}
+
+/// Every JSON value on stdout; json mode must produce exactly one.
+fn json_values(stdout: &str) -> Vec<Value> {
+    serde_json::Deserializer::from_str(stdout)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap_or_else(|e| panic!("stdout is not a JSON stream ({e}):\n{stdout}"))
+}
+
+/// The one JSON report on stdout.
+fn single_report(run: &CliRun) -> Value {
+    let values = json_values(&run.stdout);
+    assert_eq!(
+        values.len(),
+        1,
+        "expected ONE JSON document\n{}",
+        describe(run)
+    );
+    values.into_iter().next().unwrap()
+}
+
+/// Write `body` to `dir/name`.
+fn write_file(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, body).expect("write scenario");
+    path
+}
+
+/// The step directories under a run dir: `{run_dir}/{SS}-*/{NN}-*`.
+fn step_dirs(run_dir: &Path) -> Vec<PathBuf> {
+    let Ok(scenarios) = std::fs::read_dir(run_dir) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = scenarios
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .flat_map(|p| std::fs::read_dir(p).into_iter().flatten())
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    dirs
 }
 
 fn describe(run: &CliRun) -> String {
@@ -121,5 +170,198 @@ async fn visual_run_w6_w8_passes() {
         ids,
         ["ep-1", "ep-2"],
         "one save from the widget tap (ep-1) and one from the model_turn preview_script (ep-2)"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_json_stdout_is_single_document() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let target = tempfile::tempdir().expect("temp target dir");
+    let args = run_args(&fixture, &w6_w8(), &["--format", "json"]);
+    let run = run_cli(args, target.path()).await;
+    if skipped_without_chrome(&run) {
+        return;
+    }
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["schema_version"], "1");
+    assert_eq!(report["totals"]["pass"], 11, "{report:#}");
+    assert_eq!(report["totals"]["real_host_only"], 4);
+    assert_eq!(report["totals"]["executed"], 11);
+    assert_eq!(report["exit_code"], 0);
+    assert!(!run.stdout.contains("Running MCP server tests"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_artifacts_on_failure_only() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let target = tempfile::tempdir().expect("temp target dir");
+
+    let healthy = run_cli(
+        run_args(&fixture, &w6_w8(), &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    if skipped_without_chrome(&healthy) {
+        return;
+    }
+    assert_eq!(healthy.code, 0, "{}", describe(&healthy));
+    let report = single_report(&healthy);
+    let run_dir = PathBuf::from(report["run_dir"].as_str().expect("run_dir"));
+    assert!(
+        run_dir.starts_with(target.path().join("pmcp-visual")),
+        "{run_dir:?}"
+    );
+    assert!(
+        step_dirs(&run_dir).is_empty(),
+        "a passing run wrote evidence: {:?}",
+        step_dirs(&run_dir)
+    );
+
+    // A fresh fixture: the first run saved episodes, and server state persists
+    // across runs (the runner never restarts the server, D-08).
+    let fresh = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let always = run_cli(
+        run_args(
+            &fresh,
+            &w6_w8(),
+            &["--format", "json", "--artifacts", "always"],
+        ),
+        target.path(),
+    )
+    .await;
+    assert_eq!(always.code, 0, "{}", describe(&always));
+    let report = single_report(&always);
+    let run_dir = PathBuf::from(report["run_dir"].as_str().expect("run_dir"));
+    let dirs = step_dirs(&run_dir);
+    assert_eq!(
+        dirs.len(),
+        11,
+        "one evidence directory per executed step: {dirs:?}"
+    );
+    for dir in &dirs {
+        for file in ["widget.png", "widget.html", "bridge.json", "states.json"] {
+            assert!(dir.join(file).is_file(), "{} lacks {file}", dir.display());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_parse_error_exits_2() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let bad = write_file(
+        dir.path(),
+        "unknown-op.yaml",
+        "name: unknown op\nsteps:\n  - name: swipe\n    operation: { type: ui_swipe }\n",
+    );
+    let run = run_cli(
+        run_args(&fixture, &bad, &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["exit_code"], 2);
+    let warnings = report["warnings"].to_string();
+    assert!(warnings.contains("unknown-op.yaml"), "{warnings}");
+    assert!(run.stderr.contains("unknown-op.yaml"), "{}", describe(&run));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_help_lists_flags() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let run = run_cli(
+        vec!["test".into(), "run".into(), "--help".into()],
+        target.path(),
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    for flag in [
+        "--format",
+        "--headed",
+        "--artifacts",
+        "--unsandboxed-widget",
+        "--chrome-no-sandbox",
+    ] {
+        assert!(
+            run.stdout.contains(flag),
+            "help lacks {flag}\n{}",
+            run.stdout
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_malformed_visual_file_pretty_exits_2() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let broken = write_file(
+        dir.path(),
+        "broken.visual.yaml",
+        "name: [unclosed\nsteps: {\n",
+    );
+    let run = run_cli(run_args(&fixture, &broken, &[]), target.path()).await;
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    assert!(
+        run.stderr.contains("broken.visual.yaml"),
+        "{}",
+        describe(&run)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_verbose_json_stdout_is_single_document() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let target = tempfile::tempdir().expect("temp target dir");
+    let args = run_args(&fixture, &w6_w8(), &["--verbose", "--format", "json"]);
+    let run = run_cli(args, target.path()).await;
+    if skipped_without_chrome(&run) {
+        return;
+    }
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["totals"]["pass"], 11);
+    assert!(!run.stdout.contains("Running MCP server tests"));
+    assert!(
+        run.stderr.contains("W6.1 tap save on the first card"),
+        "verbose progress belongs on stderr\n{}",
+        describe(&run)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_unreachable_server_reports_exit_2() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a probe port");
+    let port = listener.local_addr().expect("probe addr").port();
+    drop(listener);
+    let target = tempfile::tempdir().expect("temp target dir");
+    let url = format!("http://127.0.0.1:{port}/mcp");
+    let run = run_cli(
+        url_args(&url, &w6_w8(), &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["exit_code"], 2);
+    let first = report["warnings"][0].as_str().unwrap_or_default();
+    assert!(
+        first.starts_with("runner setup failed: server initialize"),
+        "{report:#}"
     );
 }
