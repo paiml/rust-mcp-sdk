@@ -369,12 +369,13 @@ pub fn bridge_observation(entries: &[LogEntry], method: &str) -> Value {
     })
 }
 
-/// Step counts for one run (D-14). `executed` is `pass + fail + selector_error`.
+/// Step counts for one run (D-14). `executed` is
+/// `pass + fail + selector_error + tolerated`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunTotals {
     /// Steps that passed
     pub pass: usize,
-    /// Steps that failed
+    /// Steps that failed (tolerated failures excluded)
     pub fail: usize,
     /// Steps whose selector did not match exactly one element
     pub selector_error: usize,
@@ -382,6 +383,11 @@ pub struct RunTotals {
     pub blocked: usize,
     /// Steps that only a real host can run
     pub real_host_only: usize,
+    /// Failing legacy main steps marked `continue_on_failure` whose scenario
+    /// still succeeded (WR-02). They count as executed but not as `fail`, so
+    /// they never change the exit code.
+    #[serde(default)]
+    pub tolerated: usize,
     /// Steps that actually ran
     pub executed: usize,
 }
@@ -399,6 +405,40 @@ impl RunTotals {
         if status.is_executed() {
             self.executed += 1;
         }
+    }
+
+    /// The counts of one scenario: each step by [`status_of`], except that a
+    /// `Fail` step in a scenario whose `success` is true is counted as
+    /// `tolerated` (and executed), not as `fail`.
+    ///
+    /// The rule is sound because `execute_reported` sets a scenario's
+    /// `success` to false for every failing step it does not tolerate: only a
+    /// legacy main step carrying `continue_on_failure` may fail and leave the
+    /// scenario successful. So a `Fail` step inside a successful scenario is
+    /// exactly a tolerated one, and `success` and the exit code agree.
+    pub fn of_scenario(scenario: &ScenarioResult) -> RunTotals {
+        let mut totals = RunTotals::default();
+        for step in &scenario.step_results {
+            match status_of(step) {
+                StepStatus::Fail if scenario.success => {
+                    totals.tolerated += 1;
+                    totals.executed += 1;
+                },
+                status => totals.record(status),
+            }
+        }
+        totals
+    }
+
+    /// Add `other`'s counts to these.
+    pub fn merge(&mut self, other: &RunTotals) {
+        self.pass += other.pass;
+        self.fail += other.fail;
+        self.selector_error += other.selector_error;
+        self.blocked += other.blocked;
+        self.real_host_only += other.real_host_only;
+        self.tolerated += other.tolerated;
+        self.executed += other.executed;
     }
 }
 
@@ -450,8 +490,9 @@ pub fn status_of(step: &crate::scenario::StepResult) -> StepStatus {
 }
 
 impl ScenarioRunReport {
-    /// Build the report, computing totals from the step statuses and the exit
-    /// code from the totals.
+    /// Build the report, computing totals from the step statuses (per
+    /// scenario, by [`RunTotals::of_scenario`]) and the exit code from the
+    /// totals.
     pub fn from_results(
         run_id: impl Into<String>,
         run_dir: Option<String>,
@@ -460,10 +501,9 @@ impl ScenarioRunReport {
         parse_error: bool,
     ) -> Self {
         let mut totals = RunTotals::default();
-        scenarios
-            .iter()
-            .flat_map(|s| s.step_results.iter())
-            .for_each(|step| totals.record(status_of(step)));
+        for scenario in &scenarios {
+            totals.merge(&RunTotals::of_scenario(scenario));
+        }
         Self {
             schema_version: "1".to_string(),
             run_id: run_id.into(),
@@ -848,6 +888,70 @@ mod tests {
         assert_eq!(exit_code(&t, false), 1);
         t.selector_error = 1;
         assert_eq!(exit_code(&t, false), 2);
+    }
+
+    fn step_with(name: &str, status: StepStatus) -> crate::scenario::StepResult {
+        crate::scenario::StepResult {
+            step_name: name.to_string(),
+            success: status == StepStatus::Pass,
+            duration: std::time::Duration::ZERO,
+            response: None,
+            assertion_results: Vec::new(),
+            error: None,
+            status: Some(status),
+            intent: None,
+            hosts: Vec::new(),
+            artifacts: Vec::new(),
+        }
+    }
+
+    fn scenario_with(success: bool, steps: Vec<crate::scenario::StepResult>) -> ScenarioResult {
+        ScenarioResult {
+            scenario_name: "tolerance".to_string(),
+            success,
+            duration: std::time::Duration::ZERO,
+            steps_completed: steps.len(),
+            steps_total: steps.len(),
+            step_results: steps,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn visual_core_tolerated_failure_counts_separately() {
+        let steps = || {
+            vec![
+                step_with("passes", StepStatus::Pass),
+                step_with("fails, tolerated", StepStatus::Fail),
+            ]
+        };
+        let ok = ScenarioRunReport::from_results(
+            "r",
+            None,
+            vec![scenario_with(true, steps())],
+            vec![],
+            false,
+        );
+        assert_eq!(
+            (
+                ok.totals.pass,
+                ok.totals.fail,
+                ok.totals.tolerated,
+                ok.totals.executed
+            ),
+            (1, 0, 1, 2)
+        );
+        assert_eq!(ok.exit_code, 0);
+        let failed = ScenarioRunReport::from_results(
+            "r",
+            None,
+            vec![scenario_with(false, steps())],
+            vec![],
+            false,
+        );
+        assert_eq!((failed.totals.fail, failed.totals.tolerated), (1, 0));
+        assert_eq!(failed.totals.executed, 2);
+        assert_eq!(failed.exit_code, 1);
     }
 
     #[test]

@@ -88,26 +88,7 @@ pub fn execute(
         return run_visual_route(&opts, discovered, global_flags);
     }
 
-    if global_flags.should_output() {
-        println!("\n{}", "Running MCP server tests".bright_cyan().bold());
-        println!("{}", "─────────────────────────────────────".bright_cyan());
-    }
-
-    if global_flags.should_output() {
-        if let Some(server) = &server {
-            println!("\n{}", "Prerequisites:".bright_white().bold());
-            println!("  {} Server must be running on port {}", "→".blue(), port);
-            println!(
-                "  {} Run in another terminal: {}",
-                "→".blue(),
-                format!("cargo pmcp dev --server {}", server).bright_cyan()
-            );
-        }
-
-        // Run tests
-        println!("\n{}", "Running tests".bright_white().bold());
-        println!("  {} Target: {}", "→".blue(), target_url);
-    }
+    print_legacy_banner(server.as_deref(), port, &target_url, global_flags);
 
     let legacy_files: Vec<PathBuf> = discovered.into_iter().map(|d| d.path).collect();
     let test_result: Result<bool> = run_scenario_files(
@@ -119,6 +100,44 @@ pub fn execute(
         global_flags,
     );
 
+    report_legacy_result(test_result, &scenarios_dir, global_flags)
+}
+
+/// The legacy route's banner: the heading, the prerequisites when a named
+/// server is targeted, and the target URL.
+fn print_legacy_banner(
+    server: Option<&str>,
+    port: u16,
+    target_url: &str,
+    global_flags: &GlobalFlags,
+) {
+    if !global_flags.should_output() {
+        return;
+    }
+    println!("\n{}", "Running MCP server tests".bright_cyan().bold());
+    println!("{}", "─────────────────────────────────────".bright_cyan());
+    if let Some(server) = server {
+        println!("\n{}", "Prerequisites:".bright_white().bold());
+        println!("  {} Server must be running on port {}", "→".blue(), port);
+        println!(
+            "  {} Run in another terminal: {}",
+            "→".blue(),
+            format!("cargo pmcp dev --server {}", server).bright_cyan()
+        );
+    }
+
+    // Run tests
+    println!("\n{}", "Running tests".bright_white().bold());
+    println!("  {} Target: {}", "→".blue(), target_url);
+}
+
+/// Print the legacy route's closing lines and turn its outcome into the
+/// command result: `Ok` when every scenario passed, else "Tests failed".
+fn report_legacy_result(
+    test_result: Result<bool>,
+    scenarios_dir: &Path,
+    global_flags: &GlobalFlags,
+) -> Result<()> {
     if global_flags.should_output() {
         println!();
         println!("{}", "═════════════════════════════════════".bright_cyan());

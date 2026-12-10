@@ -712,6 +712,40 @@ async fn visual_run_legacy_empty_dir_pretty_exits_2() {
     );
 }
 
+/// A legacy step that fails with `continue_on_failure` is tolerated: the
+/// scenario succeeds, the report counts it in `totals.tolerated` (not `fail`),
+/// and the run exits 0, so `success` and `exit_code` agree (WR-02, D-14, D-16).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_tolerated_legacy_failure_exits_0() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let yaml = "name: tolerated failure\nsteps:\n  - name: expect a failure\n    operation: { type: tool_call, tool: show_shortlist, arguments: {} }\n    continue_on_failure: true\n    assertions:\n      - { type: failure }\n  - name: show again\n    operation: { type: tool_call, tool: show_shortlist, arguments: {} }\n    assertions:\n      - { type: success }\n";
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(dir.path(), "tolerated.yaml", yaml);
+    let run = run_cli(
+        run_args(&fixture, &file, &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    let report = single_report(&run);
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    assert_eq!(report["exit_code"], 0, "{report:#}");
+    assert_eq!(report["scenarios"][0]["success"], true, "{report:#}");
+    let t = &report["totals"];
+    assert_eq!(
+        (
+            t["tolerated"].as_u64(),
+            t["fail"].as_u64(),
+            t["pass"].as_u64()
+        ),
+        (Some(1), Some(0), Some(1)),
+        "{t}"
+    );
+    assert_eq!(t["executed"], 2, "{t}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn visual_run_mixed_tool_call_and_ui() {
     let fixture = start_fixture(0, SAVE_DELAY_MS)

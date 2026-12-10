@@ -340,16 +340,25 @@ mod visual_decisions {
     }
 
     fn any_totals() -> impl Strategy<Value = RunTotals> {
-        (0usize..20, 0usize..20, 0usize..20, 0usize..20, 0usize..20).prop_map(
-            |(pass, fail, selector_error, blocked, real_host_only)| RunTotals {
-                pass,
-                fail,
-                selector_error,
-                blocked,
-                real_host_only,
-                executed: pass + fail + selector_error,
-            },
+        (
+            0usize..20,
+            0usize..20,
+            0usize..20,
+            0usize..20,
+            0usize..20,
+            0usize..20,
         )
+            .prop_map(
+                |(pass, fail, selector_error, blocked, real_host_only, tolerated)| RunTotals {
+                    pass,
+                    fail,
+                    selector_error,
+                    blocked,
+                    real_host_only,
+                    tolerated,
+                    executed: pass + fail + selector_error + tolerated,
+                },
+            )
     }
 
     proptest! {
@@ -483,6 +492,7 @@ mod visual_decisions {
             nothing_ran.pass = 0;
             nothing_ran.fail = 0;
             nothing_ran.selector_error = 0;
+            nothing_ran.tolerated = 0;
             nothing_ran.executed = 0;
             prop_assert_eq!(exit_code(&nothing_ran, parse), 2);
         }
@@ -514,6 +524,28 @@ mod visual_decisions {
             let mut changed = totals;
             changed.real_host_only = other;
             prop_assert_eq!(exit_code(&totals, parse), exit_code(&changed, parse));
+        }
+
+        /// A tolerated failure (a legacy `continue_on_failure` step whose
+        /// scenario still succeeded) never changes the exit code, once at least
+        /// one step ran: moving `tolerated` and `executed` together keeps it.
+        #[test]
+        fn exit_code_tolerated_never_changes_exit(
+            totals in any_totals(),
+            other in 0usize..1_000,
+            parse in any::<bool>(),
+        ) {
+            // Strip the generated tolerated steps and add one pass, so the
+            // base run executed at least one step.
+            let mut base = totals;
+            base.executed -= base.tolerated;
+            base.tolerated = 0;
+            base.pass += 1;
+            base.executed += 1;
+            let mut changed = base;
+            changed.tolerated = other;
+            changed.executed += other;
+            prop_assert_eq!(exit_code(&base, parse), exit_code(&changed, parse));
         }
 
         /// Every `{key}` with a value is replaced; an unfilled one is an error.

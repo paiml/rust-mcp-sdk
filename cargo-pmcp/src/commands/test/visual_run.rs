@@ -519,6 +519,13 @@ pub fn render_summary(report: &ScenarioRunReport) -> String {
     let t = &report.totals;
     // Writing to a String cannot fail.
     let _ = writeln!(out, "totals: {}, {} executed", counts(t), t.executed);
+    if t.tolerated > 0 {
+        let _ = writeln!(
+            out,
+            "{} failing steps tolerated (continue_on_failure)",
+            t.tolerated
+        );
+    }
     if t.real_host_only > 0 {
         let _ = writeln!(out, "{} steps need a real host", t.real_host_only);
     }
@@ -534,23 +541,20 @@ pub fn render_summary(report: &ScenarioRunReport) -> String {
 }
 
 fn render_scenario(out: &mut String, scenario: &ScenarioResult) {
-    let mut totals = RunTotals::default();
-    for step in &scenario.step_results {
-        totals.record(status_of(step));
-    }
+    let totals = RunTotals::of_scenario(scenario);
     let _ = writeln!(out, "{}: {}", scenario.scenario_name, counts(&totals));
     for step in &scenario.step_results {
         let status = status_of(step);
         if matches!(status, StepStatus::Pass | StepStatus::RealHostOnly) {
             continue;
         }
-        let _ = writeln!(
-            out,
-            "  {} {}: {}",
-            status_word(status),
-            step.step_name,
-            step_detail(step)
-        );
+        // A fail inside a successful scenario was tolerated (of_scenario's rule).
+        let word = if status == StepStatus::Fail && scenario.success {
+            "tolerated"
+        } else {
+            status_word(status)
+        };
+        let _ = writeln!(out, "  {} {}: {}", word, step.step_name, step_detail(step));
     }
 }
 
@@ -630,5 +634,42 @@ mod tests {
             "totals: 0 passed, 0 failed, 0 selector errors, 0 blocked, 0 real-host-only, 0 executed"
         ));
         assert!(!text.contains("need a real host"));
+        assert!(!text.contains("tolerated"));
+    }
+
+    #[test]
+    fn visual_run_summary_tolerated_line() {
+        let step = |name: &str, status: StepStatus| StepResult {
+            step_name: name.to_string(),
+            success: status == StepStatus::Pass,
+            duration: Duration::ZERO,
+            response: None,
+            assertion_results: Vec::new(),
+            error: None,
+            status: Some(status),
+            intent: None,
+            hosts: Vec::new(),
+            artifacts: Vec::new(),
+        };
+        let scenario = ScenarioResult {
+            scenario_name: "legacy".to_string(),
+            success: true,
+            duration: Duration::ZERO,
+            steps_completed: 2,
+            steps_total: 2,
+            step_results: vec![
+                step("ok", StepStatus::Pass),
+                step("expect failure", StepStatus::Fail),
+            ],
+            error: None,
+        };
+        let report = ScenarioRunReport::from_results("r", None, vec![scenario], vec![], false);
+        let text = render_summary(&report);
+        assert!(text.contains(
+            "totals: 1 passed, 0 failed, 0 selector errors, 0 blocked, 0 real-host-only, 2 executed"
+        ));
+        assert!(text.contains("1 failing steps tolerated (continue_on_failure)"));
+        assert!(text.contains("legacy: 1 passed, 0 failed,"), "{text}");
+        assert!(text.contains("  tolerated expect failure:"), "{text}");
     }
 }
