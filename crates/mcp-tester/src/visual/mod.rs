@@ -417,20 +417,7 @@ impl ChromeUiDriver {
     ) -> anyhow::Result<Vec<PathBuf>> {
         tokio::fs::create_dir_all(dir).await?;
         let page = self.page()?;
-        let (png, note) = screenshot_widget(&page).await;
-        let ctx = live_context(&page).await?;
-        let html = widget_html(&page, ctx).await?;
-        let mut bridge = serde_json::to_value(log_since(&page, since_seq).await?)?;
-        if let Some(note) = note {
-            bridge["note"] = Value::String(note);
-        }
-        let states = state_store(&page, ctx, target).await?;
-        let files = [
-            ("widget.png", png?),
-            ("widget.html", html.into_bytes()),
-            ("bridge.json", serde_json::to_vec_pretty(&bridge)?),
-            ("states.json", serde_json::to_vec_pretty(&states)?),
-        ];
+        let files = evidence_files(gather_evidence(&page, target, since_seq).await)?;
         let mut written = Vec::with_capacity(files.len());
         for (name, bytes) in files {
             let path = dir.join(name);
@@ -509,6 +496,92 @@ async fn screenshot_widget(page: &Page) -> (anyhow::Result<Vec<u8>>, Option<Stri
         page.screenshot(params).await.map_err(Into::into),
         Some(note),
     )
+}
+
+/// Every evidence part of a step, each gathered on its own: one part's
+/// failure never stops the others being read.
+struct EvidenceParts {
+    /// The widget PNG
+    png: anyhow::Result<Vec<u8>>,
+    /// Why the screenshot is not the clipped widget, when it is not
+    png_note: Option<String>,
+    /// The widget document's outer HTML
+    html: anyhow::Result<String>,
+    /// The bridge-log slice since the step began
+    bridge: anyhow::Result<BridgeLogSlice>,
+    /// The recorder store for the step's target
+    states: anyhow::Result<Value>,
+}
+
+/// Read every evidence part from `page`, keeping each result.
+async fn gather_evidence(page: &Page, target: Option<&str>, since_seq: u64) -> EvidenceParts {
+    let (png, png_note) = screenshot_widget(page).await;
+    let (html, states) = match live_context(page).await {
+        Ok(ctx) => (
+            widget_html(page, ctx).await,
+            state_store(page, ctx, target).await,
+        ),
+        Err(e) => (
+            Err(anyhow!("widget document lookup failed: {e:#}")),
+            Err(anyhow!("widget document lookup failed: {e:#}")),
+        ),
+    };
+    EvidenceParts {
+        png,
+        png_note,
+        html,
+        bridge: log_since(page, since_seq).await,
+        states,
+    }
+}
+
+/// The part's value, or `None` with `<name> failed: <error>` added to `notes`.
+fn keep_part<T>(part: anyhow::Result<T>, name: &str, notes: &mut Vec<String>) -> Option<T> {
+    match part {
+        Ok(value) => Some(value),
+        Err(e) => {
+            notes.push(format!("{name} failed: {e:#}"));
+            None
+        },
+    }
+}
+
+/// The evidence files to write, by name, from the gathered parts (WR-08).
+///
+/// Every part that was read is written: widget.png, widget.html and
+/// states.json only when theirs succeeded, and bridge.json always (the slice,
+/// or `{"entries": [], "error": ...}` when the log could not be read). Each
+/// failed part adds `<part> failed: <error>` to bridge.json's `note`, after
+/// the screenshot's own note. Fails only when no part could be read.
+fn evidence_files(parts: EvidenceParts) -> anyhow::Result<Vec<(&'static str, Vec<u8>)>> {
+    let mut notes: Vec<String> = parts.png_note.into_iter().collect();
+    let bridge_error = parts.bridge.as_ref().err().map(|e| format!("{e:#}"));
+    let png = keep_part(parts.png, "screenshot", &mut notes);
+    let html = keep_part(parts.html, "widget.html", &mut notes);
+    let bridge = keep_part(parts.bridge, "bridge log", &mut notes);
+    let states = keep_part(parts.states, "states", &mut notes);
+    if png.is_none() && html.is_none() && bridge.is_none() && states.is_none() {
+        bail!("no evidence could be captured: {}", notes.join("; "));
+    }
+    let mut bridge = match bridge {
+        Some(slice) => serde_json::to_value(slice)?,
+        None => json!({ "entries": [], "error": bridge_error }),
+    };
+    if !notes.is_empty() {
+        bridge["note"] = Value::String(notes.join("; "));
+    }
+    let mut files = Vec::with_capacity(4);
+    if let Some(png) = png {
+        files.push(("widget.png", png));
+    }
+    if let Some(html) = html {
+        files.push(("widget.html", html.into_bytes()));
+    }
+    files.push(("bridge.json", serde_json::to_vec_pretty(&bridge)?));
+    if let Some(states) = states {
+        files.push(("states.json", serde_json::to_vec_pretty(&states)?));
+    }
+    Ok(files)
 }
 
 /// The widget frame's rect in page coordinates.
@@ -713,6 +786,101 @@ document.getElementById('execute-btn').addEventListener('click', () => {{
             .expect("a SelectorError");
         assert_eq!(sel.kind, SelectorErrorKind::Ambiguous(2), "{err}");
         d.close().await.unwrap();
+    }
+
+    /// Parts that all succeed, for the evidence tests to break one at a time.
+    fn good_parts() -> EvidenceParts {
+        EvidenceParts {
+            png: Ok(b"\x89PNG-bytes".to_vec()),
+            png_note: None,
+            html: Ok("<html><body data-testid=\"card\"></body></html>".to_string()),
+            bridge: Ok(BridgeLogSlice {
+                entries: Vec::new(),
+                dropped: 0,
+                next_seq: 7,
+            }),
+            states: Ok(serde_json::json!({ "target": null, "states": [] })),
+        }
+    }
+
+    fn names(files: &[(&'static str, Vec<u8>)]) -> Vec<&'static str> {
+        files.iter().map(|(name, _)| *name).collect()
+    }
+
+    fn bridge_json(files: &[(&'static str, Vec<u8>)]) -> Value {
+        let (_, bytes) = files
+            .iter()
+            .find(|(name, _)| *name == "bridge.json")
+            .expect("bridge.json is always written");
+        serde_json::from_slice(bytes).unwrap()
+    }
+
+    /// Positive control: with every part present all four files are written.
+    #[test]
+    fn visual_evidence_all_parts_write_four_files() {
+        let files = evidence_files(good_parts()).unwrap();
+        assert_eq!(
+            names(&files),
+            ["widget.png", "widget.html", "bridge.json", "states.json"]
+        );
+        assert!(bridge_json(&files).get("note").is_none());
+    }
+
+    /// WR-08 (130-18): a screenshot failure keeps the DOM, bridge slice and
+    /// states, and records why the screenshot is missing.
+    #[test]
+    fn visual_evidence_partial_when_screenshot_fails() {
+        let parts = EvidenceParts {
+            png: Err(anyhow!("detached frame")),
+            ..good_parts()
+        };
+        let files = evidence_files(parts).expect("partial evidence is not an error");
+        assert_eq!(names(&files), ["widget.html", "bridge.json", "states.json"]);
+        let note = bridge_json(&files)["note"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(note.contains("screenshot failed: detached frame"), "{note}");
+    }
+
+    /// WR-08 (130-18): a failed bridge read still yields a bridge.json that
+    /// holds the error, beside the other files.
+    #[test]
+    fn visual_evidence_bridge_error_still_writes_bridge_json() {
+        let parts = EvidenceParts {
+            bridge: Err(anyhow!("automation API gone")),
+            ..good_parts()
+        };
+        let files = evidence_files(parts).expect("partial evidence is not an error");
+        assert_eq!(
+            names(&files),
+            ["widget.png", "widget.html", "bridge.json", "states.json"]
+        );
+        let bridge = bridge_json(&files);
+        assert_eq!(bridge["entries"], serde_json::json!([]), "{bridge}");
+        assert!(
+            bridge["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("automation API gone")),
+            "{bridge}"
+        );
+    }
+
+    /// WR-08 (130-18): capture fails only when no part could be read, and the
+    /// error names each failure.
+    #[test]
+    fn visual_evidence_nothing_captured_is_error() {
+        let parts = EvidenceParts {
+            png: Err(anyhow!("no screenshot")),
+            png_note: None,
+            html: Err(anyhow!("no dom")),
+            bridge: Err(anyhow!("no bridge")),
+            states: Err(anyhow!("no states")),
+        };
+        let err = evidence_files(parts).unwrap_err().to_string();
+        for part in ["no screenshot", "no dom", "no bridge", "no states"] {
+            assert!(err.contains(part), "{part} missing from: {err}");
+        }
     }
 
     /// WR-04 (130-18): an `open` whose `ready` matched several elements still
