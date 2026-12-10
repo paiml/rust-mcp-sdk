@@ -1997,10 +1997,12 @@
               '<div class="oauth-modal-card">' +
                 '<h3>Authentication Required</h3>' +
                 '<p>The MCP server requires OAuth authentication.</p>' +
-                '<p class="oauth-modal-server">' + (this.runtime.mcpUrl || '') + '</p>' +
+                '<p class="oauth-modal-server"></p>' +
                 '<button id="oauth-sign-in-btn" class="oauth-sign-in-btn">Sign In</button>' +
               '</div>' +
             '</div>';
+          // The server URL is set as text, never parsed as HTML (CR-02).
+          modal.querySelector('.oauth-modal-server').textContent = this.runtime.mcpUrl || '';
           document.body.appendChild(modal);
           document.getElementById('oauth-sign-in-btn').addEventListener('click', () => {
             this.startLogin();
@@ -2233,8 +2235,11 @@
           // Handle tools
           if (toolsData.error) {
             this.setStatus(false, `Error: ${toolsData.error}`);
-            document.getElementById('tool-list').innerHTML =
-              `<div class="empty-state">Error: ${toolsData.error}</div>`;
+            // The error text comes from the MCP server: text only (CR-02).
+            const errorRow = document.createElement('div');
+            errorRow.className = 'empty-state';
+            errorRow.textContent = `Error: ${toolsData.error}`;
+            document.getElementById('tool-list').replaceChildren(errorRow);
           } else {
             this.tools = toolsData.tools;
             this.renderToolList();
@@ -2331,19 +2336,28 @@
         // Multiple resources: show clickable list
         label.style.display = 'none';
         list.style.display = 'block';
-        list.innerHTML = this.uiResources.map(res => `
-          <div class="resource-entry${this.activeResourceUri === res.uri ? ' active' : ''}" data-uri="${res.uri}">
-            <div class="resource-name">${res.name || res.uri}</div>
-            ${res.description ? `<div class="resource-desc">${res.description}</div>` : ''}
-          </div>
-        `).join('');
-
-        // Add click handlers
-        list.querySelectorAll('.resource-entry').forEach(entry => {
+        // Resource URIs, names and descriptions come from the MCP server, so
+        // they are set as text and through dataset, never as markup (CR-02).
+        list.replaceChildren(...this.uiResources.map(res => {
+          const entry = document.createElement('div');
+          entry.className = 'resource-entry';
+          if (this.activeResourceUri === res.uri) entry.classList.add('active');
+          entry.dataset.uri = res.uri;
+          const name = document.createElement('div');
+          name.className = 'resource-name';
+          name.textContent = res.name || res.uri;
+          entry.appendChild(name);
+          if (res.description) {
+            const desc = document.createElement('div');
+            desc.className = 'resource-desc';
+            desc.textContent = res.description;
+            entry.appendChild(desc);
+          }
           entry.addEventListener('click', () => {
             this.loadResourceWidget(entry.dataset.uri);
           });
-        });
+          return entry;
+        }));
       }
 
       async loadResourceWidget(uri) {
@@ -2417,15 +2431,20 @@
         const errorDiv = document.createElement('div');
         errorDiv.id = 'widget-error';
         errorDiv.className = 'widget-error';
-        errorDiv.innerHTML = `
-          <div class="widget-error-message">${message}</div>
-          <button class="widget-error-retry" id="retry-btn">Retry</button>
-        `;
+        // The message can carry server error text: text only (CR-02).
+        const messageDiv = document.createElement('div');
+        messageDiv.className = 'widget-error-message';
+        messageDiv.textContent = message;
+        const retry = document.createElement('button');
+        retry.className = 'widget-error-retry';
+        retry.id = 'retry-btn';
+        retry.textContent = 'Retry';
+        errorDiv.append(messageDiv, retry);
 
         const container = document.getElementById('widget-container');
         container.appendChild(errorDiv);
 
-        document.getElementById('retry-btn').addEventListener('click', () => {
+        retry.addEventListener('click', () => {
           errorDiv.remove();
           if (this.activeResourceUri) {
             this.loadResourceWidget(this.activeResourceUri);
@@ -2493,20 +2512,32 @@
           return;
         }
 
-        container.innerHTML = this.tools.map(tool => `
-          <div class="tool-item" data-name="${tool.name}">
-            <div class="tool-name">${tool.name}</div>
-            ${tool.description ? `<div class="tool-description">${tool.description}</div>` : ''}
-          </div>
-        `).join('');
-
-        // Add click handlers
-        container.querySelectorAll('.tool-item').forEach(item => {
+        // Tool names and descriptions come from the MCP server: text and
+        // dataset only (CR-02). The visual driver finds a `.tool-item` by
+        // `dataset.name`.
+        container.replaceChildren(...this.tools.map(tool => {
+          const item = document.createElement('div');
+          item.className = 'tool-item';
+          item.dataset.name = tool.name;
+          if (this.selectedTool && this.selectedTool.name === tool.name) {
+            item.classList.add('selected');
+          }
+          const name = document.createElement('div');
+          name.className = 'tool-name';
+          name.textContent = tool.name;
+          item.appendChild(name);
+          if (tool.description) {
+            const desc = document.createElement('div');
+            desc.className = 'tool-description';
+            desc.textContent = tool.description;
+            item.appendChild(desc);
+          }
           item.addEventListener('click', () => {
-            const tool = this.tools.find(t => t.name === item.dataset.name);
-            if (tool) this.selectTool(tool);
+            const selected = this.tools.find(t => t.name === item.dataset.name);
+            if (selected) this.selectTool(selected);
           });
-        });
+          return item;
+        }));
       }
 
       selectTool(tool) {
@@ -3483,13 +3514,17 @@ ${html}
         const time = new Date().toLocaleTimeString();
         const entry = document.createElement('div');
         entry.className = `network-entry ${success ? 'success' : 'error'}`;
-        entry.innerHTML = `
-          <div class="network-header">
-            <span class="network-method">${type === 'request' ? '→' : '←'} ${method}</span>
-            <span class="network-time">${time}${duration ? ` (${duration}ms)` : ''}</span>
-          </div>
-          <div class="network-body">${JSON.stringify(data, null, 2)}</div>
-        `;
+        // Method names and payloads come from the MCP server: text only (CR-02).
+        const header = document.createElement('div');
+        header.className = 'network-header';
+        header.append(
+          textSpan('network-method', `${type === 'request' ? '→' : '←'} ${method}`),
+          textSpan('network-time', `${time}${duration ? ` (${duration}ms)` : ''}`),
+        );
+        const body = document.createElement('div');
+        body.className = 'network-body';
+        body.textContent = JSON.stringify(data, null, 2);
+        entry.append(header, body);
         container.appendChild(entry);
         container.scrollTop = container.scrollHeight;
       }
@@ -3504,30 +3539,30 @@ ${html}
         const entry = document.createElement('div');
         entry.className = 'event-entry';
 
-        // Special rendering for auth events
+        // Special rendering for auth events. Their messages can carry OAuth
+        // or server error text, so every piece is set as text (CR-02).
+        const authHeader = (color) => {
+          const typeSpan = textSpan('event-type', type);
+          typeSpan.style.color = color;
+          entry.append(textSpan('event-time', time), ' ', typeSpan);
+        };
         if (type === 'authExpired' && data.action === 'relogin') {
-          entry.innerHTML = `
-            <span class="event-time">${time}</span>
-            <span class="event-type" style="color: var(--error-color)">${type}</span>
-            - ${data.error || 'Session expired'}
-            <button class="relogin-btn" style="margin-left: 8px">Re-login</button>
-          `;
+          authHeader('var(--error-color)');
+          entry.append(` - ${data.error || 'Session expired'} `);
+          const btn = document.createElement('button');
+          btn.className = 'relogin-btn';
+          btn.style.marginLeft = '8px';
+          btn.textContent = 'Re-login';
+          btn.addEventListener('click', () => this.oauth.showLoginModal());
+          entry.appendChild(btn);
           container.appendChild(entry);
-          const btn = entry.querySelector('.relogin-btn');
-          if (btn) btn.addEventListener('click', () => this.oauth.showLoginModal());
         } else if (type === 'authSuccess') {
-          entry.innerHTML = `
-            <span class="event-time">${time}</span>
-            <span class="event-type" style="color: var(--success-color)">${type}</span>
-            ${data.message ? ' - ' + data.message : ''}
-          `;
+          authHeader('var(--success-color)');
+          if (data.message) entry.append(` - ${data.message}`);
           container.appendChild(entry);
         } else if (type === 'authError') {
-          entry.innerHTML = `
-            <span class="event-time">${time}</span>
-            <span class="event-type" style="color: var(--error-color)">${type}</span>
-            ${data.error ? ' - ' + data.error : ''}
-          `;
+          authHeader('var(--error-color)');
+          if (data.error) entry.append(` - ${data.error}`);
           container.appendChild(entry);
         } else {
           // Event data can carry widget-supplied values (tool names and

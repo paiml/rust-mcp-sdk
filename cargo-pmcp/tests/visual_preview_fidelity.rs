@@ -21,6 +21,8 @@
 //! the preview at an in-test HOSTILE server ([`start_hostile_server`]) whose
 //! resource mimeType carries an `<img onerror>` payload, and proves the Protocol
 //! tab shows it as literal text without running it, with a positive control.
+//! `host_page_renders_server_strings_inert` does the same for every other host
+//! sink (tool list, resource picker, widget error, network and event logs).
 
 // Why: the fixture module is shared with the visual_shortlist example and the
 // other visual tests, and each mount site uses a different subset of its items.
@@ -722,6 +724,130 @@ async fn host_page_protocol_tab_renders_server_strings_inert() {
     assert!(
         !tab.contains("&lt;"),
         "no escaped entities in the tab: {tab}"
+    );
+
+    assert_detector_sees_control(&driver).await;
+    driver.close().await.expect("close Chrome");
+}
+
+/// Wait until the host element `id`'s text contains `needle`, then return it.
+async fn wait_host_text(driver: &ChromeUiDriver, id: &str, needle: &str) -> String {
+    let js = format!(
+        "(document.getElementById({}) || {{}}).textContent || ''",
+        json!(id)
+    );
+    let value = wait_host(driver, &js, |v| {
+        v.as_str().unwrap_or_default().contains(needle)
+    })
+    .await;
+    value.as_str().unwrap_or_default().to_string()
+}
+
+/// CR-02 (130-14, T-130-79, T-130-80): every other host sink fed by the MCP
+/// server or the widget renders its string as text. The hostile server's tool
+/// description and resource name and description load as literal text; then
+/// each sink is fed a payload directly through `previewRuntime`, and nothing
+/// fires, every payload is visible in its panel, and an attribute-breaking URI
+/// and a markup tool name round-trip exactly through `dataset`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn host_page_renders_server_strings_inert() {
+    let url = start_hostile_server()
+        .await
+        .expect("start the hostile server");
+    let Some((_preview, driver)) = boot_preview(url, PreviewMode::Standard).await else {
+        return;
+    };
+    // Connect is done once the first resource's read has been validated; keep
+    // the server-loaded panels as the page rendered them (the feed below
+    // replaces them).
+    let checks = wait_host_text(&driver, "protocol-checks", "resources/read").await;
+    assert!(
+        checks.contains("resources/read"),
+        "the preview never loaded the hostile resource: {checks}"
+    );
+    let loaded_tools = host_text(&driver, "tool-list").await;
+    let loaded_resources = host_text(&driver, "resource-list").await;
+
+    let feed = r#"(() => {
+        const p = (sink) => `<img src=x onerror="(window.__pmcpPwned=window.__pmcpPwned||[]).push('${sink}')">`;
+        const rt = window.previewRuntime;
+        rt.logNetwork('response', p('network-method'), { text: p('network-body') }, 5, true);
+        rt.showWidgetError(p('widget-error'));
+        rt.logEvent('authError', { error: p('auth-error') });
+        rt.logEvent('authSuccess', { message: p('auth-success') });
+        rt.logEvent('authExpired', { action: 'relogin', error: p('auth-expired') });
+        rt.validateProtocol('resources/read [' + p('check-name') + ']', { [p('meta-key')]: 1 }, [p('expected-key')]);
+        window.__injectedUri = 'ui://a" data-x="' + p('picker-uri');
+        rt.uiResources = [
+            { uri: window.__injectedUri, name: p('picker-name'), description: p('picker-desc') },
+            { uri: 'ui://b', name: 'b' },
+        ];
+        rt.renderResourcePicker();
+        window.__injectedName = p('tool-name');
+        rt.tools = [{ name: window.__injectedName, description: p('tool-desc') }];
+        rt.renderToolList();
+        return true;
+    })()"#;
+    driver.host_eval(feed).await.expect("feed every sink");
+    // Give any parsed image time to fail and run its handler.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let fired = pwned(&driver).await;
+    assert_eq!(
+        fired, "[]",
+        "a host sink parsed a server- or widget-supplied string as markup"
+    );
+
+    for (text, panel, sink) in [
+        (&loaded_tools, "tool-list", "tool-description"),
+        (&loaded_resources, "resource-list", "resource-name"),
+        (&loaded_resources, "resource-list", "resource-description"),
+    ] {
+        assert!(
+            text.contains(&format!("push('{sink}')")) && text.contains("<img src=x onerror="),
+            "the server's {sink} was not visible as literal text in #{panel}: {text}"
+        );
+    }
+
+    for (panel, sinks) in [
+        ("network-log", &["network-method", "network-body"][..]),
+        ("widget-container", &["widget-error"][..]),
+        (
+            "events-log",
+            &["auth-error", "auth-success", "auth-expired"][..],
+        ),
+        (
+            "protocol-checks",
+            &["check-name", "meta-key", "expected-key"][..],
+        ),
+        ("resource-list", &["picker-name", "picker-desc"][..]),
+        ("tool-list", &["tool-name", "tool-desc"][..]),
+    ] {
+        let text = host_text(&driver, panel).await;
+        for sink in sinks {
+            assert!(
+                text.contains(&format!("push('{sink}')")),
+                "the {sink} payload is not visible as literal text in #{panel}: {text}"
+            );
+        }
+    }
+
+    let round_trip = driver
+        .host_eval(
+            "(() => { \
+             const e = document.querySelector('#resource-list .resource-entry'); \
+             const t = document.querySelector('#tool-list .tool-item'); \
+             return { uri: e && e.dataset.uri === window.__injectedUri, \
+                      name: t && t.dataset.name === window.__injectedName, \
+                      injectedAttr: !!document.querySelector('[data-x]') }; })()",
+        )
+        .await
+        .expect("read the dataset round trip");
+    assert_eq!(
+        round_trip,
+        json!({ "uri": true, "name": true, "injectedAttr": false }),
+        "the injected URI and tool name must round-trip exactly through dataset"
     );
 
     assert_detector_sees_control(&driver).await;

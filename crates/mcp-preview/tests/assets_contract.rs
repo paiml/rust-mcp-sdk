@@ -301,15 +301,140 @@ fn assets_tool_call_forwards_is_error() {
 #[test]
 fn assets_host_dom_contract() {
     assert_is_host_page();
-    for needle in [
-        r#"class="tool-item" data-name="#,
-        r#"id="args-editor""#,
-        r#"id="execute-btn""#,
-    ] {
+    for needle in [r#"id="args-editor""#, r#"id="execute-btn""#] {
         assert!(
             host_count(needle) >= 1,
             "the visual driver depends on `{needle}` in the host page"
         );
+    }
+    // The tool list is built with the DOM (130-14): the driver finds a
+    // `.tool-item` by `dataset.name`.
+    let render = host_slice("renderToolList() {", "\n      }\n");
+    for needle in ["className = 'tool-item'", "dataset.name = tool.name"] {
+        assert!(
+            render.contains(needle),
+            "the visual driver depends on renderToolList setting `{needle}`"
+        );
+    }
+}
+
+/// Skip ASCII whitespace (newlines included) from `at`.
+fn skip_ws(bytes: &[u8], mut at: usize) -> usize {
+    while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+        at += 1;
+    }
+    at
+}
+
+/// The index just past the string literal opening at `at` (`'`, `"` or a
+/// backtick), or `None` when there is no literal there, it is unterminated, or
+/// it is a template literal with a `${...}` placeholder.
+fn skip_literal(bytes: &[u8], at: usize) -> Option<usize> {
+    let quote = *bytes.get(at)?;
+    if !matches!(quote, b'\'' | b'"' | b'`') {
+        return None;
+    }
+    let mut i = at + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'$' if quote == b'`' && bytes.get(i + 1) == Some(&b'{') => return None,
+            c if c == quote => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Whether `rhs`, the text after an `innerHTML =`, is a constant up to the
+/// statement's end: one or more string literals (no `${...}` placeholders)
+/// joined by `+` only, ending at `;` or the end of the input. Anything else (an
+/// identifier, a call, a parenthesis) is not constant.
+fn rhs_is_constant(rhs: &str) -> bool {
+    let bytes = rhs.as_bytes();
+    let mut at = skip_ws(bytes, 0);
+    loop {
+        let Some(end) = skip_literal(bytes, at) else {
+            return false;
+        };
+        at = skip_ws(bytes, end);
+        match bytes.get(at) {
+            None | Some(b';') => return true,
+            Some(b'+') => at = skip_ws(bytes, at + 1),
+            Some(_) => return false,
+        }
+    }
+}
+
+#[test]
+fn assets_inner_html_constant_checker_self_test() {
+    for constant in [
+        "''",
+        r#"'<div class="empty-state">x</div>'"#,
+        "`<div class=\"empty-state\">no placeholder</div>`;",
+        "\n  '<div class=\"a\">' +\n  '</div>';\n  next();",
+    ] {
+        assert!(
+            rhs_is_constant(constant),
+            "a constant was rejected: {constant}"
+        );
+    }
+    for dynamic in [
+        "`<div>${message}</div>`",
+        "'a' + x",
+        "this.tools.map(t => t.name)",
+        "'<p>' + (u || '') + '</p>'",
+        "'unterminated",
+    ] {
+        assert!(
+            !rhs_is_constant(dynamic),
+            "a non-constant was accepted: {dynamic}"
+        );
+    }
+}
+
+/// Up to 120 characters of the host page from byte `at` (a char boundary).
+fn snippet(at: usize) -> String {
+    HOST[at..].chars().take(120).collect()
+}
+
+/// D-11 / CR-02 (130-14, T-130-79): no string supplied by the MCP server or
+/// the widget reaches the host page as markup. Every `innerHTML` assignment
+/// takes a constant, and the other HTML-parsing sinks are absent.
+#[test]
+fn assets_server_values_rendered_as_text() {
+    assert_is_host_page();
+    let mut assignments = 0;
+    let mut dynamic = Vec::new();
+    for (at, needle) in HOST.match_indices("innerHTML") {
+        let bytes = HOST.as_bytes();
+        let op = skip_ws(bytes, at + needle.len());
+        let rest = &HOST[op..];
+        assert!(
+            !rest.starts_with("+="),
+            "an innerHTML += appends markup: {}",
+            snippet(at)
+        );
+        if !rest.starts_with('=') || rest.starts_with("==") {
+            continue;
+        }
+        assignments += 1;
+        if !rhs_is_constant(&rest[1..]) {
+            let line = HOST[..at].matches('\n').count() + 1;
+            dynamic.push(format!("line {line}: {}", snippet(at)));
+        }
+    }
+    assert!(
+        assignments >= 8,
+        "positive control: only {assignments} innerHTML assignments found"
+    );
+    assert!(
+        dynamic.is_empty(),
+        "innerHTML assignments with a non-constant right-hand side:\n{}",
+        dynamic.join("\n")
+    );
+    for sink in ["insertAdjacentHTML", "outerHTML =", "document.write("] {
+        assert_eq!(host_count(sink), 0, "the host page uses `{sink}`");
     }
 }
 
