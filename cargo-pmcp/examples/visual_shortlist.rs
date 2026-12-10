@@ -24,9 +24,27 @@
 //! - `--fail-saves tool-error` makes every save return a JSON-RPC error.
 //! - `--fail-saves is-error` makes every save return a result with `isError: true`.
 //!
-//! `--check`, which is also the default with no arguments, starts the fixture on a
-//! free port, connects to it with `mcp-tester`, lists the tools, reads the widget
-//! and prints a three-line summary. It exits 0 when everything answers.
+//! With no arguments the example runs the whole visual pipeline in-process
+//! (D-20). It starts the fixture on a free port, then runs the canonical W6-W8
+//! scenario (`examples/fixtures/visual/shortlist-w6-w8.visual.yaml`) through the
+//! real visual runner, the same `run_visual` that `cargo pmcp test run` uses.
+//! That runner binds mcp-preview on `127.0.0.1:0` with the widget sandboxed,
+//! launches one headless Chrome, and taps the widget with CDP input events. The
+//! example prints the run summary and exits with the report's D-16 exit code: 0
+//! when every step passed, 1 when a step failed, 2 for a selector, parse or
+//! setup error. A healthy run ends with:
+//!
+//! ```text
+//! totals: 11 passed, 0 failed, 0 selector errors, 0 blocked, 4 real-host-only, 11 executed
+//! 4 steps need a real host
+//! ```
+//!
+//! Chrome runs with its process sandbox unless `PMCP_CHROME_NO_SANDBOX=1`. Evidence
+//! for a failing step goes under `{target}/pmcp-visual/{run_id}`.
+//!
+//! `--check` starts the fixture on a free port, connects to it with `mcp-tester`,
+//! lists the tools, reads the widget and prints a three-line summary. It needs no
+//! browser, and exits 0 when everything answers.
 //!
 //! An unknown flag prints usage to stderr and exits 2.
 
@@ -37,12 +55,21 @@
 mod fixture_server;
 
 use anyhow::{bail, Context, Result};
+use cargo_pmcp::visual_run::{render_summary, resolve_target_dir, run_visual, VisualRunOptions};
 use fixture_server::{start_fixture, FailMode, WIDGET_URI};
+use mcp_tester::visual_core::ArtifactPolicy;
 use std::io::Write;
+use std::path::PathBuf;
 use std::time::Duration;
 
 const USAGE: &str = "usage: visual_shortlist [--check] \
 | --serve [--port N] [--save-delay-ms N] [--fail-saves tool-error|is-error]";
+
+/// How long each save takes in the in-process run and by default under `--serve`.
+const DEFAULT_SAVE_DELAY_MS: u64 = 300;
+
+/// The canonical W6-W8 scenario, relative to the cargo-pmcp manifest directory.
+const W6_W8_SCENARIO: &str = "examples/fixtures/visual/shortlist-w6-w8.visual.yaml";
 
 #[derive(Debug)]
 struct ServeOptions {
@@ -53,6 +80,7 @@ struct ServeOptions {
 
 #[derive(Debug)]
 enum Mode {
+    Run,
     Serve(ServeOptions),
     Check,
 }
@@ -79,7 +107,7 @@ fn flag_value<'a>(
 fn parse_serve(rest: &[String]) -> Result<ServeOptions, String> {
     let mut opts = ServeOptions {
         port: 0,
-        save_delay_ms: 300,
+        save_delay_ms: DEFAULT_SAVE_DELAY_MS,
         fail: FailMode::None,
     };
     let mut it = rest.iter();
@@ -99,7 +127,7 @@ fn parse_serve(rest: &[String]) -> Result<ServeOptions, String> {
 
 fn parse_args(args: &[String]) -> Result<Mode, String> {
     match args {
-        [] => Ok(Mode::Check),
+        [] => Ok(Mode::Run),
         [only] if only == "--check" => Ok(Mode::Check),
         [first, rest @ ..] if first == "--serve" => parse_serve(rest).map(Mode::Serve),
         [first, ..] => Err(format!("unknown argument `{first}`")),
@@ -157,10 +185,44 @@ async fn check() -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
+/// The options the in-process run hands to the visual runner.
+fn run_options(url: String) -> VisualRunOptions {
+    let chrome_no_sandbox = std::env::var("PMCP_CHROME_NO_SANDBOX").is_ok_and(|v| v == "1");
+    VisualRunOptions {
+        url,
+        scenarios: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(W6_W8_SCENARIO)],
+        transport: None,
+        json: false,
+        headed: false,
+        artifacts: ArtifactPolicy::OnFailure,
+        widget_sandbox: true,
+        chrome_no_sandbox,
+        target_dir: resolve_target_dir(),
+        verbose: false,
+    }
+}
+
+/// Run W6-W8 in-process against a fresh fixture; returns the D-16 exit code.
+async fn run_in_process() -> Result<i32> {
+    let fixture = start_fixture(0, DEFAULT_SAVE_DELAY_MS).await?;
+    println!("fixture: {}", fixture.url);
+    let report = run_visual(run_options(fixture.url.clone())).await?;
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+    print!("{}", render_summary(&report));
+    Ok(report.exit_code)
+}
+
+#[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_args(&args) {
+        Ok(Mode::Run) => {
+            let code = run_in_process().await?;
+            std::io::stdout().flush()?;
+            std::process::exit(code);
+        },
         Ok(Mode::Serve(opts)) => serve(opts).await,
         Ok(Mode::Check) => check().await,
         Err(msg) => {
