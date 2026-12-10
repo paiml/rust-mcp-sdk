@@ -378,7 +378,9 @@ pub struct StepResult {
     pub assertion_results: Vec<AssertionResult>,
     pub error: Option<String>,
     /// The D-03 status. Set by `execute_reported`; legacy `execute` leaves
-    /// it unset so its output is unchanged.
+    /// it unset on every executed step so its output is unchanged, and sets
+    /// it to `real_host_only` on a step it did not run because only a real
+    /// host can run it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<StepStatus>,
     /// The step's `intent`, copied from the scenario

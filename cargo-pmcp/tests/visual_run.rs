@@ -746,6 +746,38 @@ async fn visual_run_tolerated_legacy_failure_exits_0() {
     assert_eq!(t["executed"], 2, "{t}");
 }
 
+/// H6: on the legacy route a step whose `hosts` excludes preview is reported,
+/// not dropped. `--verbose` labels it `REAL HOST ONLY` and the summary counts
+/// it; it never reaches the server and the run still passes. No Chrome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_legacy_host_only_step_reported() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let yaml = "name: host-only legacy\nsteps:\n  - name: show over JSON-RPC\n    operation: { type: tool_call, tool: show_shortlist, arguments: {} }\n    assertions:\n      - { type: success }\n  - name: chatgpt only\n    hosts: [chatgpt]\n    operation: { type: tool_call, tool: show_shortlist, arguments: {} }\n    assertions:\n      - { type: success }\n";
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(dir.path(), "host-only.yaml", yaml);
+    let run = run_cli(
+        run_args(&fixture, &file, &["--transport", "jsonrpc", "--verbose"]),
+        target.path(),
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    assert!(run.stdout.contains("REAL HOST ONLY"), "{}", describe(&run));
+    assert!(
+        run.stdout.contains("Real host only: 1"),
+        "{}",
+        describe(&run)
+    );
+    assert_eq!(
+        fixture.state.calls_to("show_shortlist").len(),
+        1,
+        "the host-only step must not run\n{}",
+        describe(&run)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn visual_run_mixed_tool_call_and_ui() {
     let fixture = start_fixture(0, SAVE_DELAY_MS)

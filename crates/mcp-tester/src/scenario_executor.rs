@@ -138,6 +138,12 @@ impl<'a> ScenarioExecutor<'a> {
     }
 
     /// Execute a test scenario
+    ///
+    /// Executed steps keep `status: None`, as before statuses existed. A step
+    /// that only a real host can run (every `judge`, and any step whose
+    /// `hosts` excludes `preview`) is not run: it is recorded `real_host_only`
+    /// with no response, never fails or halts the scenario, and is not counted
+    /// in `steps_completed` (H6).
     pub async fn execute(&mut self, scenario: TestScenario) -> Result<ScenarioResult> {
         let start = Instant::now();
 
@@ -176,18 +182,18 @@ impl<'a> ScenarioExecutor<'a> {
         if self.verbose && !scenario.cleanup.is_empty() {
             println!("\n{}", "Cleanup:".yellow());
         }
-        for step in scenario.cleanup.iter().filter(|s| runs_here(s)) {
-            // Cleanup steps should continue even on failure
-            let mut cleanup_step = step.clone();
-            cleanup_step.continue_on_failure = true;
-            let (result, _) = self.execute_legacy_step(&cleanup_step).await;
-            step_results.push(result);
-        }
-        let steps_completed = step_results.len();
+        self.run_legacy_cleanup(&scenario.cleanup, &mut step_results)
+            .await;
+        // A real_host_only step was not run: it is neither completed nor failed
+        let steps_completed = step_results
+            .iter()
+            .filter(|r| !is_real_host_only(r))
+            .count();
 
         let success = scenario_error.is_none()
             && step_results.iter().all(|r| {
                 r.success
+                    || is_real_host_only(r)
                     || scenario
                         .steps
                         .iter()
@@ -212,14 +218,19 @@ impl<'a> ScenarioExecutor<'a> {
     }
 
     /// Run `steps` in order until one halts the scenario under the shared
-    /// [`halts_after`] rule; returns the halting step's name
+    /// [`halts_after`] rule; returns the halting step's name. A step that only
+    /// a real host can run is recorded `real_host_only` and never halts (H6).
     async fn run_legacy_steps(
         &mut self,
         scenario: &TestScenario,
         steps: &[TestStep],
         step_results: &mut Vec<StepResult>,
     ) -> Option<String> {
-        for step in steps.iter().filter(|s| runs_here(s)) {
+        for step in steps {
+            if !runs_here(step) {
+                step_results.push(self.not_run(step, StepStatus::RealHostOnly));
+                continue;
+            }
             let (result, status) = self.execute_legacy_step(step).await;
             step_results.push(result);
             if halts_after(
@@ -232,6 +243,35 @@ impl<'a> ScenarioExecutor<'a> {
             }
         }
         None
+    }
+
+    /// Legacy cleanup: every preview-runnable step runs, continuing on
+    /// failure; a host-only step is recorded `real_host_only` (H6)
+    async fn run_legacy_cleanup(&mut self, steps: &[TestStep], step_results: &mut Vec<StepResult>) {
+        for step in steps {
+            if !runs_here(step) {
+                step_results.push(self.not_run(step, StepStatus::RealHostOnly));
+                continue;
+            }
+            let mut cleanup_step = step.clone();
+            cleanup_step.continue_on_failure = true;
+            let (result, _) = self.execute_legacy_step(&cleanup_step).await;
+            step_results.push(result);
+        }
+    }
+
+    /// The result of a step that is not run (no response, no substitution),
+    /// with its verbose `REAL HOST ONLY` / `BLOCKED` line
+    fn not_run(&self, step: &TestStep, status: StepStatus) -> StepResult {
+        if self.verbose {
+            let label = if status == StepStatus::Blocked {
+                "BLOCKED"
+            } else {
+                "REAL HOST ONLY"
+            };
+            println!("  {} {}... {}", "→".cyan(), step.name, label.blue());
+        }
+        unexecuted_step(step, status)
     }
 
     /// One step for legacy `execute`: the status is returned for the halting
@@ -298,9 +338,9 @@ impl<'a> ScenarioExecutor<'a> {
         halted: bool,
         index: usize,
     ) -> StepResult {
-        let (status, label) = match disposition(halted, runs_here(step)) {
-            Disposition::RealHostOnly => (StepStatus::RealHostOnly, "REAL HOST ONLY"),
-            Disposition::Blocked => (StepStatus::Blocked, "BLOCKED"),
+        let status = match disposition(halted, runs_here(step)) {
+            Disposition::RealHostOnly => StepStatus::RealHostOnly,
+            Disposition::Blocked => StepStatus::Blocked,
             Disposition::Run => {
                 let mark = self.begin_step().await;
                 let mut result = self.execute_step(step).await;
@@ -309,10 +349,7 @@ impl<'a> ScenarioExecutor<'a> {
                 return result;
             },
         };
-        if self.verbose {
-            println!("  {} {}... {}", "→".cyan(), step.name, label.blue());
-        }
-        unexecuted_step(step, status)
+        self.not_run(step, status)
     }
 
     /// Mark the start of an executed step with the driver (the bridge-log
@@ -841,6 +878,14 @@ impl<'a> ScenarioExecutor<'a> {
         );
         println!("  Duration: {:.2}s", result.duration.as_secs_f64());
         println!("  Steps: {}/{}", result.steps_completed, result.steps_total);
+        let host_only = result
+            .step_results
+            .iter()
+            .filter(|r| is_real_host_only(r))
+            .count();
+        if host_only > 0 {
+            println!("  Real host only: {host_only} step(s) not run on preview");
+        }
 
         if let Some(error) = &result.error {
             println!("  Error: {}", error.red());
@@ -853,6 +898,11 @@ impl<'a> ScenarioExecutor<'a> {
 /// True when a step runs on the preview host (see [`step_runs_on_preview`])
 fn runs_here(step: &TestStep) -> bool {
     step_runs_on_preview(&step.hosts, &step.operation)
+}
+
+/// True for the result of a step recorded `real_host_only` (not run on preview)
+fn is_real_host_only(result: &StepResult) -> bool {
+    result.status == Some(StepStatus::RealHostOnly)
 }
 
 /// The result of a step that was not run: no response, no substitution
@@ -1659,8 +1709,63 @@ mod tests {
         let mut executor = ScenarioExecutor::new(&mut tester, false).with_ui_driver(&mut driver);
         let result = executor.execute(w6_w8()).await.expect("execute");
         assert!(result.success, "{:?}", result.error);
-        assert_eq!(result.step_results.len(), 11, "judges are not run");
-        assert!(result.step_results.iter().all(|s| s.status.is_none()));
+        assert_eq!(
+            result.step_results.len(),
+            15,
+            "judges are reported, not run"
+        );
+        let (judged, ran): (Vec<_>, Vec<_>) = result
+            .step_results
+            .iter()
+            .partition(|s| s.status == Some(StepStatus::RealHostOnly));
+        assert_eq!(judged.len(), 4, "every judge is real_host_only");
+        assert!(judged.iter().all(|s| s.response.is_none()));
+        assert_eq!(ran.len(), 11);
+        assert!(ran.iter().all(|s| s.status.is_none()));
+        assert_eq!(result.steps_completed, 11);
+    }
+
+    /// H6: legacy `execute` records a step that only a real host can run as
+    /// `real_host_only` (main and cleanup alike) instead of dropping it; the
+    /// step never fails the scenario and is not counted as completed
+    #[tokio::test]
+    async fn legacy_execute_reports_host_only_step() {
+        let mut b = wait_step("b");
+        b["hosts"] = json!(["chatgpt"]);
+        let mut tidy = wait_step("tidy");
+        tidy["hosts"] = json!(["claude"]);
+        let scenario: TestScenario = serde_json::from_value(json!({
+            "name": "legacy host-only",
+            "steps": [wait_step("a"), b, wait_step("c")],
+            "cleanup": [tidy],
+        }))
+        .unwrap();
+        assert!(!scenario.requires_ui());
+        let mut tester = offline_tester();
+        let mut executor = ScenarioExecutor::new(&mut tester, false);
+        let result = executor.execute(scenario).await.expect("execute");
+        assert_eq!(
+            statuses(&result),
+            vec![
+                ("a".to_string(), None),
+                ("b".to_string(), Some(StepStatus::RealHostOnly)),
+                ("c".to_string(), None),
+                ("tidy".to_string(), Some(StepStatus::RealHostOnly)),
+            ]
+        );
+        for name in ["b", "tidy"] {
+            assert!(
+                step(&result, name).response.is_none(),
+                "{name} must not run"
+            );
+        }
+        for name in ["a", "c"] {
+            assert!(step(&result, name).success, "{name}");
+        }
+        assert!(result.success, "{:?}", result.error);
+        assert!(result.error.is_none());
+        assert_eq!(result.steps_completed, 2);
+        assert_eq!(result.steps_total, 4);
     }
 
     #[tokio::test]

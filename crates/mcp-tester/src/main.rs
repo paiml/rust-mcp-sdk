@@ -1401,19 +1401,7 @@ async fn run_scenario(
     let mut report = TestReport::new();
 
     for step_result in scenario_result.step_results {
-        let test_result = crate::report::TestResult {
-            name: step_result.step_name,
-            category: crate::report::TestCategory::Tools,
-            status: if step_result.success {
-                crate::report::TestStatus::Passed
-            } else {
-                crate::report::TestStatus::Failed
-            },
-            duration: step_result.duration,
-            error: step_result.error,
-            details: step_result.response.map(|r| r.to_string()),
-        };
-        report.add_test(test_result);
+        report.add_test(scenario_step_test_result(step_result));
     }
 
     if let Some(error) = scenario_result.error {
@@ -1430,10 +1418,79 @@ async fn run_scenario(
     Ok(report)
 }
 
+/// One scenario step as a report entry: Passed when it succeeded, Skipped when
+/// only a real host can run it (H6), else Failed
+fn scenario_step_test_result(step: scenario::StepResult) -> report::TestResult {
+    let (status, details) = if step.status == Some(visual_core::StepStatus::RealHostOnly) {
+        (
+            report::TestStatus::Skipped,
+            Some("needs a real host: not run on preview".to_string()),
+        )
+    } else if step.success {
+        (
+            report::TestStatus::Passed,
+            step.response.map(|r| r.to_string()),
+        )
+    } else {
+        (
+            report::TestStatus::Failed,
+            step.response.map(|r| r.to_string()),
+        )
+    };
+    report::TestResult {
+        name: step.step_name,
+        category: report::TestCategory::Tools,
+        status,
+        duration: step.duration,
+        error: step.error,
+        details,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    fn step_result(name: &str, success: bool) -> scenario::StepResult {
+        scenario::StepResult {
+            step_name: name.to_string(),
+            success,
+            duration: Duration::ZERO,
+            response: None,
+            assertion_results: vec![],
+            error: None,
+            status: None,
+            intent: None,
+            hosts: vec![],
+            artifacts: vec![],
+        }
+    }
+
+    /// H6: a step not run because only a real host can run it is Skipped in
+    /// the binary's report, never Failed; passing and failing steps map as before
+    #[test]
+    fn scenario_step_result_maps_real_host_only_to_skipped() {
+        let mut host_only = step_result("judge", false);
+        host_only.status = Some(visual_core::StepStatus::RealHostOnly);
+        host_only.hosts = vec!["chatgpt".to_string()];
+        let skipped = scenario_step_test_result(host_only);
+        assert_eq!(skipped.status, report::TestStatus::Skipped);
+        let text = format!("{:?} {:?}", skipped.details, skipped.error);
+        assert!(text.contains("real host"), "{text}");
+
+        let passed = scenario_step_test_result(step_result("ok", true));
+        assert_eq!(passed.status, report::TestStatus::Passed);
+        let mut failing = step_result("bad", false);
+        failing.error = Some("boom".to_string());
+        let failed = scenario_step_test_result(failing);
+        assert_eq!(failed.status, report::TestStatus::Failed);
+        assert_eq!(failed.error.as_deref(), Some("boom"));
+
+        let mut report = TestReport::new();
+        report.add_test(skipped);
+        assert!(!report.has_failures(), "a skipped step is not a failure");
+    }
 
     /// clap's own consistency checks (duplicate long names and the like) run
     /// only in debug builds and only for the subcommand being parsed; asserting
