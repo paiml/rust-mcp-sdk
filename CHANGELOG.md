@@ -6,6 +6,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [Unreleased]
+
+### Added — visual testing for MCP Apps (Phase 130)
+
+A scenario file can now drive a real MCP App widget: open it in mcp-preview,
+tap it in Chrome, and check what it shows and what it sent to the host, with
+no model in the loop. `pmcp` itself is unchanged; the work is in the tooling
+crates (see each crate's own changelog):
+
+- `mcp-preview` 0.4.0 (breaking): widgets load in a `sandbox="allow-scripts"`
+  iframe by default and are reached only by `postMessage`;
+  `PreviewConfig.widget_sandbox` and `--unsandboxed-widget` restore the old
+  behaviour. CORS is limited to `/assets` and `/wasm`, and cross-origin
+  `/api/*` requests get a 403. The bridge log is readable through a frozen
+  `previewRuntime.automation` API, a Model Context tab shows the widget's
+  latest context, and `isError` results reach the widget.
+- `mcp-tester` 0.9.0 (breaking): eight UI operations in the scenario format,
+  the `visual` feature with a Chrome DevTools Protocol driver,
+  `execute_reported` and a per-step report with typed statuses. Scenarios
+  without UI steps keep their 0.8.x semantics; the default binary refuses a
+  visual scenario before step 1.
+- `cargo-pmcp` 0.31.0: `cargo pmcp test run` runs visual scenarios end to end
+  (`--format json`, `--headed`, `--artifacts`, exit codes 0/1/2),
+  `cargo pmcp test generate --visual` writes a scenario skeleton, `app new`
+  emits test hooks and an `AGENTS.md`, and `test upload` skips visual
+  scenarios.
+- `pmcp-server` 0.2.6: moves its `mcp-tester` requirement to 0.9.0. No
+  behaviour change.
+- A required CI job, `visual-scenarios`, runs the shortlist fixture's visual
+  scenario in real Chrome on every PR.
+
+### Changed — release order
+
+- `.github/workflows/release.yml` now publishes `mcp-tester` after `pmcp` and
+  its leaf crates, ahead of `pmcp-server-toolkit`, `pmcp-sql-server`,
+  `pmcp-openapi-server` and `pmcp-workbook-server`, whose `mcp-tester`
+  dev-dependency carries a version and so must resolve on crates.io when they
+  publish. A new step waits until the crates.io index shows the new
+  `mcp-tester` version. `scripts/check-release-coverage.sh` enforces both (its
+  PHASE-130 region).
+
+
 ## [2.24.1] - 2026-12-08
 
 A packaging release: no `pmcp` code change since 2.24.0. It publishes the

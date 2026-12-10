@@ -71,6 +71,19 @@ legacy scenario can see.
   element's `name`, as the bracket form `items[0].name` already did. On an
   object, a key spelled `"0"` still wins.
 - A malformed bracket path such as `a[` returns no value instead of panicking.
+- The `scenario` subcommand's `--detailed` flag no longer carries a `verbose`
+  alias. It collided with the global `-v/--verbose`, and clap's debug
+  assertions aborted every debug build of `mcp-tester scenario` on it. The
+  global `--verbose` now also turns on detailed scenario output.
+
+### The `mcp-tester` binary
+
+- The default binary has no browser driver. `mcp-tester scenario <url> <file>`
+  loads the file first and refuses a visual scenario before step 1, before
+  OAuth discovery or any connection to the server, naming the first UI step
+  and pointing at `cargo pmcp test run`.
+- The `TestReport` JSON shape printed by the binary's other commands is
+  unchanged.
 
 ## [0.8.1] - 2026-12-08
 
