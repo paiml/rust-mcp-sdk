@@ -41,7 +41,7 @@ use self::browser::ProfileDir;
 use self::frame::{
     attr_history, click_at, context_is_live, eval_host, eval_in, host_center, host_progress,
     live_context, log_since, mark, mark_widgets_stale, settle, tap_in_widget, unmark_widgets_stale,
-    wait_host, wait_host_call_done, wait_live_context, widget_context,
+    wait_host, wait_host_call_done, wait_live_context, widget_context, HostProgress, Mark,
 };
 
 /// The state recorder installed in every document before its scripts run
@@ -272,6 +272,13 @@ impl ChromeUiDriver {
     /// the cached widget. When it loaded none, the previous widget is current
     /// again; `open` (`CallKind::Open`) then fails at once with a `NotFound`
     /// selector error for its `ready`, while a host call carries on.
+    ///
+    /// A call that fails before the host reports the run finished (an
+    /// unknown tool, a run button that stays disabled, a run the host never
+    /// reports finished, a failed log mark) clears the stale marks unless a
+    /// new document was loaded (`epoch()` advanced; an unreadable epoch
+    /// counts as unchanged), so the current widget stays usable and its
+    /// evidence capturable. The error is returned unchanged.
     async fn call_and_settle(
         &mut self,
         tool: &str,
@@ -282,9 +289,13 @@ impl ChromeUiDriver {
         let page = self.page()?;
         let start = host_progress(&page).await?;
         mark_widgets_stale(&page).await;
-        let before = mark(&page).await?;
-        self.run_host_tool(&page, tool, args).await?;
-        let done = wait_host_call_done(&page, start.calls_done, self.timeout).await?;
+        let (before, done) = match self.run_and_wait(&page, tool, args, start.calls_done).await {
+            Ok(ran) => ran,
+            Err(e) => {
+                restore_after_failed_call(&page, start.epoch).await;
+                return Err(e);
+            },
+        };
         if done.epoch == start.epoch {
             unmark_widgets_stale(&page).await;
             if kind == CallKind::Open {
@@ -295,6 +306,22 @@ impl ChromeUiDriver {
             self.adopt_new_document(&page, ready).await?;
         }
         settle(&page, before, self.settle_timeout).await
+    }
+
+    /// Every fallible step of a host call after the widgets are marked stale:
+    /// mark the log, run `tool` through the host, and wait for the host to
+    /// report a run finished beyond `calls_before`.
+    async fn run_and_wait(
+        &self,
+        page: &Page,
+        tool: &str,
+        args: &Value,
+        calls_before: u64,
+    ) -> anyhow::Result<(Mark, HostProgress)> {
+        let before = mark(page).await?;
+        self.run_host_tool(page, tool, args).await?;
+        let done = wait_host_call_done(page, calls_before, self.timeout).await?;
+        Ok((before, done))
     }
 
     /// Cache the new widget document: the one matching `ready` exactly once,
@@ -452,6 +479,17 @@ impl Drop for ChromeUiDriver {
         if let Some(handler) = self.handler.take() {
             handler.abort();
         }
+    }
+}
+
+/// After a host call that failed before the host reported the run finished:
+/// when `epoch()` moved past `start_epoch`, a new widget document was loaded
+/// and is already fresh, so the marks stay; otherwise (unchanged, or the epoch
+/// could not be read) clear them, so the previous widget is current again.
+async fn restore_after_failed_call(page: &Page, start_epoch: u64) {
+    match host_progress(page).await {
+        Ok(now) if now.epoch != start_epoch => {},
+        _ => unmark_widgets_stale(page).await,
     }
 }
 
@@ -692,8 +730,13 @@ mod tests {
 </main></body></html>"#;
 
     /// A self-contained host page implementing the preview contract. The tool
-    /// item appears after `delay_ms`; selecting it enables the run button,
-    /// which loads `widget` into a sandboxed `#widget-frame`.
+    /// items appear after `delay_ms`:
+    ///
+    /// - `show`: selecting it enables the run button, which loads `widget`
+    ///   into a sandboxed `#widget-frame`;
+    /// - `locked`: selecting it leaves the run button disabled;
+    /// - `hang`: selecting it enables the run button, but the run never
+    ///   finishes (no new document, `hostCallsDone()` never moves).
     fn stub_host(widget: &str, delay_ms: u64) -> String {
         let widget_js = serde_json::to_string(widget).unwrap().replace("</", "<\\/");
         let html = format!(
@@ -710,14 +753,20 @@ window.previewRuntime = {{ automation: Object.freeze({{
   epoch: () => epoch, now: () => Date.now(), lastSeq: () => 0,
   hostCallsDone: () => calls,
 }}) }};
-setTimeout(() => {{
+function addTool(name, enables) {{
   const item = document.createElement('div');
-  item.className = 'tool-item'; item.dataset.name = 'show'; item.textContent = 'show';
-  item.addEventListener('click', () => {{ selected = 'show'; document.getElementById('execute-btn').disabled = false; }});
+  item.className = 'tool-item'; item.dataset.name = name; item.textContent = name;
+  item.addEventListener('click', () => {{ selected = name; document.getElementById('execute-btn').disabled = !enables; }});
   document.getElementById('tools').appendChild(item);
+}}
+setTimeout(() => {{
+  addTool('show', true);
+  addTool('locked', false);
+  addTool('hang', true);
 }}, {delay_ms});
 document.getElementById('execute-btn').addEventListener('click', () => {{
   if (!selected) return;
+  if (selected === 'hang') return;
   const f = document.getElementById('widget-frame');
   f.setAttribute('sandbox', 'allow-scripts');
   epoch += 1;
@@ -911,6 +960,69 @@ document.getElementById('execute-btn').addEventListener('click', () => {{
             .unwrap();
         let html = std::fs::read_to_string(dir.path().join("widget.html")).unwrap();
         assert!(html.contains("data-testid=\"card\""), "{html}");
+        d.close().await.unwrap();
+    }
+
+    /// After a failed call: the current widget is still live, its evidence is
+    /// capturable, and a count on it returns at once with the 10 s timeout.
+    async fn assert_widget_usable(d: &mut ChromeUiDriver, case: &str) {
+        assert!(
+            d.has_frame().await.unwrap(),
+            "after a failed {case}, has_frame() is false: the failed call left the widget marked stale"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        d.capture_evidence(dir.path(), None, 0)
+            .await
+            .unwrap_or_else(|e| panic!("after a failed {case}, evidence capture failed: {e:#}"));
+        let html = std::fs::read_to_string(dir.path().join("widget.html"))
+            .unwrap_or_else(|e| panic!("after a failed {case}, no widget.html: {e}"));
+        assert!(
+            html.contains("data-testid=\"card\""),
+            "after a failed {case}, widget.html lacks the cards: {html}"
+        );
+        d.timeout = Duration::from_secs(10);
+        let started = std::time::Instant::now();
+        let n = d.count("[data-testid=\"card\"]").await.unwrap();
+        let took = started.elapsed();
+        d.timeout = Duration::from_millis(1500);
+        assert_eq!(n, 3, "after a failed {case}, count saw {n} cards");
+        assert!(
+            took < Duration::from_secs(3),
+            "after a failed {case}, count took {took:?}: it waited for a live widget"
+        );
+    }
+
+    /// Review-2 WR-01 (130-21): a host call or open that fails before the
+    /// host reports the run finished (unknown tool, run button that stays
+    /// disabled, a run that never finishes) leaves the current widget usable.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chrome_driver_failed_host_call_keeps_widget() {
+        let Some(mut d) = launch_for_tests().await else {
+            return;
+        };
+        d.timeout = Duration::from_millis(1500);
+        d.open_host(&stub_host(CARDS_WIDGET, 0)).await.unwrap();
+        let ready = "[data-testid=\"shortlist\"]";
+        let no_args = serde_json::json!({});
+        d.open("show", &no_args, ready).await.unwrap();
+        for (tool, fragment) in [
+            ("no-such-tool", "not found"),
+            ("locked", "still disabled"),
+            ("hang", "did not finish running the tool"),
+        ] {
+            let err = d.host_call(tool, &no_args).await.unwrap_err();
+            assert!(
+                format!("{err:#}").contains(fragment),
+                "host_call({tool}) failed with an unexpected error: {err:#}"
+            );
+            assert_widget_usable(&mut d, &format!("host_call({tool})")).await;
+        }
+        let err = d.open("no-such-tool", &no_args, ready).await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("not found"),
+            "open(no-such-tool) failed with an unexpected error: {err:#}"
+        );
+        assert_widget_usable(&mut d, "open(no-such-tool)").await;
         d.close().await.unwrap();
     }
 }
