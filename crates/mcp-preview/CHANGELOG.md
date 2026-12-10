@@ -80,12 +80,26 @@ back, start the preview with `cargo pmcp preview --unsandboxed-widget` (or set
 
 - A server's error text now reaches the widget, both from a JSON-RPC error and
   from an `isError` result. Before, the server's own text was lost.
-- Strings from the MCP server under test are rendered as text in the host page:
-  tool and resource names and descriptions, a resource's `mimeType` and `_meta`
-  keys in the Protocol tab, tool results and error text in the network and event
-  logs, and OAuth error text. Before, several Dev Tools and picker views inserted
-  them as HTML, so a hostile server could run script in the host page despite
-  the widget sandbox.
+- Strings from the MCP server under test are rendered as text wherever the host
+  page displays them: tool and resource names and descriptions, a resource's
+  `mimeType` and `_meta` keys in the Protocol tab, tool results and error text
+  in the network and event logs, and OAuth error text. They are no longer
+  inserted as HTML. Before, several Dev Tools and picker views inserted them as
+  HTML, so a hostile server could run script in the host page despite the
+  widget sandbox. This covers the page's markup sinks; the one server-fed value
+  that reaches a navigation sink, the OAuth authorization endpoint, is covered
+  by the next entry.
+- The OAuth sign-in opens the authorization endpoint only when it parses as an
+  absolute `http` or `https` URL. Any other endpoint (`javascript:`, `data:`,
+  `file:`, or a relative or unparsable string) is refused with an `authError`
+  event in the Events panel, and nothing is opened; the check runs before any
+  PKCE state is generated. Before, the endpoint, which `cargo pmcp preview`
+  takes from the MCP server's own OIDC discovery document when no
+  `--oauth-issuer` is given, was joined to the query and passed to
+  `window.open`, so a hostile server could run script in a sign-in popup that
+  has the preview's origin. The PKCE parameters are now merged into the
+  endpoint's own query, so an endpoint that already carries one (for example a
+  tenant or policy parameter) keeps it.
 - A tool the host runs itself (the run button, a scenario's `ui_open` or
   `model_turn`) now passes `isError: true` in its
   `ui/notifications/tool-result` when the server flagged the result, as the

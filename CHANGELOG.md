@@ -21,7 +21,8 @@ crates (see each crate's own changelog):
   behaviour. CORS is limited to `/assets` and `/wasm`; `/api/*` answers only
   requests addressed to the preview's own loopback address and port, and
   cross-origin requests get a 403; server-supplied strings render as text in
-  the host page; `ui/openLink` opens http(s) only. The bridge log is readable
+  the host page; `ui/openLink` opens http(s) only; the OAuth sign-in opens
+  only an http(s) authorization endpoint. The bridge log is readable
   through a frozen `previewRuntime.automation` API, a Model Context tab shows the widget's
   latest context, and `isError` results reach the widget.
 - `mcp-tester` 0.9.0 (breaking): eight UI operations in the scenario format,
@@ -31,7 +32,7 @@ crates (see each crate's own changelog):
   visual scenario before step 1.
 - `cargo-pmcp` 0.31.0: `cargo pmcp test run` runs visual scenarios end to end
   (`--format json`, `--headed`, `--artifacts`, exit codes 0/1/2, with 2 when
-  nothing ran),
+  nothing ran, on both the visual and the legacy route),
   `cargo pmcp test generate --visual` writes a scenario skeleton, `app new`
   emits test hooks and an `AGENTS.md`, and `test upload` skips visual
   scenarios.
