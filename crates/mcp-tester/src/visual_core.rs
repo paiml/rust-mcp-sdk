@@ -402,11 +402,16 @@ impl RunTotals {
     }
 }
 
-/// The process exit code (D-16): 2 for a selector error or a parse error
-/// ("fix the test"), else 1 for any fail or blocked step ("fix the app"),
-/// else 0. `real_host_only` never changes it.
+/// The process exit code (D-16).
+///
+/// - 2 ("fix the test or its invocation"): a selector error, a parse error,
+///   or nothing ran (`executed == 0`): a run that tests nothing never passes
+///   (D-10). An empty or missing scenario path, or a scenario whose every step
+///   is `real_host_only`, lands here.
+/// - 1 ("fix the app"): any fail or blocked step.
+/// - 0 otherwise. `real_host_only` never changes it.
 pub fn exit_code(totals: &RunTotals, parse_error: bool) -> i32 {
-    if parse_error || totals.selector_error > 0 {
+    if parse_error || totals.selector_error > 0 || totals.executed == 0 {
         2
     } else if totals.fail > 0 || totals.blocked > 0 {
         1
@@ -830,6 +835,11 @@ mod tests {
     #[test]
     fn visual_core_exit_codes() {
         let mut t = RunTotals::default();
+        // Nothing ran: a run that tests nothing never passes (D-10)
+        assert_eq!(exit_code(&t, false), 2);
+        assert_eq!(exit_code(&t, true), 2);
+        t.executed = 1;
+        t.pass = 1;
         assert_eq!(exit_code(&t, false), 0);
         assert_eq!(exit_code(&t, true), 2);
         t.real_host_only = 4;

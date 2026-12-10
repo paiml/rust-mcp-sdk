@@ -475,10 +475,23 @@ mod visual_decisions {
             prop_assert_eq!(state, SettleState::Truncated { dropped });
         }
 
-        /// A selector error or a parse error is exit 2 whatever else is set.
+        /// A run in which no step executed is exit 2 (D-10): a run that tests
+        /// nothing never passes, whatever else is set.
+        #[test]
+        fn exit_code_zero_executed_is_2(totals in any_totals(), parse in any::<bool>()) {
+            let mut nothing_ran = totals;
+            nothing_ran.pass = 0;
+            nothing_ran.fail = 0;
+            nothing_ran.selector_error = 0;
+            nothing_ran.executed = 0;
+            prop_assert_eq!(exit_code(&nothing_ran, parse), 2);
+        }
+
+        /// A selector error or a parse error is exit 2 whatever else is set,
+        /// and so is a run that executed nothing.
         #[test]
         fn exit_code_selector_error_dominates(mut totals in any_totals(), parse in any::<bool>()) {
-            let expected = if parse || totals.selector_error > 0 {
+            let expected = if parse || totals.selector_error > 0 || totals.executed == 0 {
                 2
             } else if totals.fail > 0 || totals.blocked > 0 {
                 1

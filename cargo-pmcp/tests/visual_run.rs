@@ -533,8 +533,9 @@ async fn visual_run_warns_on_non_testid_selector() {
     );
 }
 
+/// A run in which no step executed exits 2 (D-10): every step is real_host_only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn visual_run_zero_executed_warns() {
+async fn visual_run_zero_executed_exits_2() {
     let fixture = start_fixture(0, SAVE_DELAY_MS)
         .await
         .expect("start fixture");
@@ -542,12 +543,35 @@ async fn visual_run_zero_executed_warns() {
     let Some((run, report)) = run_json(&fixture, "hosts-only.visual.yaml", yaml).await else {
         return;
     };
-    assert_eq!(run.code, 0, "{}", describe(&run));
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    assert_eq!(report["exit_code"], 2, "{report:#}");
     assert_eq!(report["totals"]["executed"], 0, "{report:#}");
     assert_eq!(report["totals"]["real_host_only"], 1);
     let warnings = report["warnings"].to_string();
     assert!(warnings.contains("no step ran on preview"), "{warnings}");
     assert!(run.stderr.contains("no step ran on preview"));
+}
+
+/// The URL of a server no test run contacts (nothing is discovered, so no
+/// scenario connects).
+const UNCONTACTED_URL: &str = "http://127.0.0.1:9/mcp";
+
+/// An empty scenario directory in json mode: one report, exit 2 (D-10).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_empty_dir_json_exits_2() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let run = run_cli(
+        url_args(UNCONTACTED_URL, dir.path(), &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["exit_code"], 2, "{report:#}");
+    assert_eq!(report["totals"]["executed"], 0, "{report:#}");
+    let warnings = report["warnings"].to_string();
+    assert!(warnings.contains("no scenario files found"), "{warnings}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -136,7 +136,8 @@ fn discover_file(path: PathBuf) -> DiscoveredScenario {
 ///
 /// `main` downcasts it and exits with `code` unchanged (D-16): 1 means fix the
 /// app (a fail or a blocked step), 2 means fix the test or its setup (a
-/// selector error, a scenario parse error, or a runner setup failure).
+/// selector error, a scenario parse error, a runner setup failure, or a run
+/// in which no step executed).
 #[derive(Debug)]
 pub struct VisualExit {
     /// The process exit code (1 or 2)
@@ -270,10 +271,11 @@ pub async fn run_discovered(
         run.error,
     );
     if report.totals.executed == 0 {
-        // Exit code unchanged: CI asserts executed > 0 on its own (T-130-21).
+        // A run that tests nothing never passes (D-10): `exit_code` is already
+        // 2 when executed is 0; this warning names why.
         report.warnings.push(
-            "no step ran on preview (0 executed); check each step's hosts and that the \
-             scenario has UI or tool steps"
+            "no step ran on preview (0 executed), so the run exits 2; check the scenario \
+             path, each step's hosts, and that the scenario has UI or tool steps"
                 .to_string(),
         );
     }
