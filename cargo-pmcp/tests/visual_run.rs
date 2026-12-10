@@ -830,6 +830,145 @@ async fn visual_run_legacy_host_only_step_reported() {
     );
 }
 
+/// A legacy scenario whose two main steps both name `hosts: [chatgpt]`: on
+/// preview it can run nothing.
+const ALL_HOST_ONLY_YAML: &str = "name: chatgpt only\nsteps:\n  - name: first on chatgpt\n    hosts: [chatgpt]\n    operation: { type: tool_call, tool: show_shortlist, arguments: {} }\n    assertions:\n      - { type: success }\n  - name: second on chatgpt\n    hosts: [chatgpt]\n    operation: { type: tool_call, tool: show_shortlist, arguments: {} }\n    assertions:\n      - { type: success }\n";
+
+/// Review-2 WR-02 (130-21): a legacy run in which no scenario ran a main step
+/// on preview exits 2, says why without `--verbose`, and never prints "All
+/// tests passed!". The report route agrees on the same file (D-10, D-16).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_legacy_all_host_only_exits_2() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(dir.path(), "chatgpt-only.yaml", ALL_HOST_ONLY_YAML);
+    let run = run_cli(
+        run_args(&fixture, &file, &["--transport", "jsonrpc"]),
+        target.path(),
+    )
+    .await;
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    for line in [
+        "2 step(s) need a real host and were not run",
+        "no main step of scenario",
+    ] {
+        assert!(run.stdout.contains(line), "{line}\n{}", describe(&run));
+    }
+    assert!(
+        run.stderr
+            .contains("nothing ran: no scenario ran a main step on preview"),
+        "{}",
+        describe(&run)
+    );
+    assert!(
+        !run.stdout.contains("All tests passed!"),
+        "{}",
+        describe(&run)
+    );
+    assert_eq!(
+        fixture.state.calls_to("show_shortlist").len(),
+        0,
+        "a host-only step reached the server\n{}",
+        describe(&run)
+    );
+    let json = run_cli(
+        run_args(&fixture, &file, &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    if skipped_without_chrome(&json) {
+        return;
+    }
+    assert_eq!(json.code, 2, "{}", describe(&json));
+    let report = single_report(&json);
+    assert_eq!(report["exit_code"], 2, "{report:#}");
+    assert_eq!(report["totals"]["executed"], 0, "{report:#}");
+    assert_eq!(report["totals"]["real_host_only"], 2, "{report:#}");
+}
+
+/// Review-2 WR-02 (130-21): the host-only count prints without `--verbose`;
+/// the verbose-only `REAL HOST ONLY` label does not, and the run still passes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_legacy_host_only_step_printed_without_verbose() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let yaml = "name: host-only legacy\nsteps:\n  - name: show over JSON-RPC\n    operation: { type: tool_call, tool: show_shortlist, arguments: {} }\n    assertions:\n      - { type: success }\n  - name: chatgpt only\n    hosts: [chatgpt]\n    operation: { type: tool_call, tool: show_shortlist, arguments: {} }\n    assertions:\n      - { type: success }\n";
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(dir.path(), "host-only.yaml", yaml);
+    let run = run_cli(
+        run_args(&fixture, &file, &["--transport", "jsonrpc"]),
+        target.path(),
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    for line in [
+        "1 step(s) need a real host and were not run",
+        "All tests passed!",
+    ] {
+        assert!(run.stdout.contains(line), "{line}\n{}", describe(&run));
+    }
+    assert!(
+        !run.stdout.contains("REAL HOST ONLY"),
+        "the verbose-only label printed without --verbose\n{}",
+        describe(&run)
+    );
+    assert_eq!(
+        fixture.state.calls_to("show_shortlist").len(),
+        1,
+        "the host-only step must not run\n{}",
+        describe(&run)
+    );
+}
+
+/// Review-2 WR-02 (130-21): in a directory where another scenario executed, a
+/// nothing-ran scenario is reported and does not change the exit (D-16); the
+/// report route agrees.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_legacy_dir_host_only_scenario_does_not_fail_run() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    write_file(dir.path(), "a.yaml", &legacy_yaml("success"));
+    write_file(dir.path(), "b.yaml", ALL_HOST_ONLY_YAML);
+    let run = run_cli(
+        run_args(&fixture, dir.path(), &["--transport", "jsonrpc"]),
+        target.path(),
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    for line in [
+        "no main step of scenario",
+        "1 scenario(s) ran no main step on preview",
+        "All tests passed!",
+    ] {
+        assert!(run.stdout.contains(line), "{line}\n{}", describe(&run));
+    }
+    assert_eq!(
+        fixture.state.calls_to("show_shortlist").len(),
+        1,
+        "only a.yaml's step reaches the server\n{}",
+        describe(&run)
+    );
+    let json = run_cli(
+        run_args(&fixture, dir.path(), &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    if skipped_without_chrome(&json) {
+        return;
+    }
+    assert_eq!(json.code, 0, "{}", describe(&json));
+    let report = single_report(&json);
+    assert_eq!(report["exit_code"], 0, "{report:#}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn visual_run_mixed_tool_call_and_ui() {
     let fixture = start_fixture(0, SAVE_DELAY_MS)

@@ -91,7 +91,7 @@ pub fn execute(
     print_legacy_banner(server.as_deref(), port, &target_url, global_flags);
 
     let legacy_files: Vec<PathBuf> = discovered.into_iter().map(|d| d.path).collect();
-    let test_result: Result<bool> = run_scenario_files(
+    let test_result: Result<LegacyTally> = run_scenario_files(
         &scenarios_dir,
         &legacy_files,
         &target_url,
@@ -131,10 +131,49 @@ fn print_legacy_banner(
     println!("  {} Target: {}", "→".blue(), target_url);
 }
 
+/// How one legacy scenario file ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacyOutcome {
+    /// It ran and passed
+    Passed,
+    /// It failed (or could not be run)
+    Failed,
+    /// It succeeded while none of its main steps ran on preview
+    /// ([`mcp_tester::NothingRan`])
+    NothingRan,
+}
+
+/// The legacy route's per-run count of scenario outcomes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LegacyTally {
+    /// Scenario files run
+    scenarios: usize,
+    /// Scenarios that failed
+    failed: usize,
+    /// Scenarios that ran no main step on preview
+    nothing_ran: usize,
+}
+
+impl LegacyTally {
+    fn add(&mut self, outcome: LegacyOutcome) {
+        self.scenarios += 1;
+        match outcome {
+            LegacyOutcome::Passed => {},
+            LegacyOutcome::Failed => self.failed += 1,
+            LegacyOutcome::NothingRan => self.nothing_ran += 1,
+        }
+    }
+}
+
 /// Print the legacy route's closing lines and turn its outcome into the
-/// command result: `Ok` when every scenario passed, else "Tests failed".
+/// command result (D-10, D-16):
+///
+/// - no scenario ran a main step on preview: exit 2 through [`VisualExit`]
+///   (2 dominates 1, as in the report route's `exit_code`);
+/// - any scenario failed: "Tests failed";
+/// - else `Ok`, with a line counting the scenarios that ran nothing.
 fn report_legacy_result(
-    test_result: Result<bool>,
+    test_result: Result<LegacyTally>,
     scenarios_dir: &Path,
     global_flags: &GlobalFlags,
 ) -> Result<()> {
@@ -142,28 +181,63 @@ fn report_legacy_result(
         println!();
         println!("{}", "═════════════════════════════════════".bright_cyan());
     }
-
-    match test_result {
-        Ok(true) => {
-            if global_flags.should_output() {
-                println!("{} All tests passed!", "✓".green().bold());
-                println!("{}", "═════════════════════════════════════".bright_cyan());
-            }
-            Ok(())
-        },
-        Ok(false) => {
-            println!("{} Some tests failed", "✗".red().bold());
-            if global_flags.should_output() {
-                println!("{}", "═════════════════════════════════════".bright_cyan());
-                println!("\n{}", "Troubleshooting:".bright_white().bold());
-                println!("  - Review scenario files in {}", scenarios_dir.display());
-                println!("  - Check server logs for errors");
-                println!("  - Run with --verbose for more output");
-            }
-            anyhow::bail!("Tests failed");
-        },
-        Err(e) => Err(e),
+    let tally = test_result?;
+    if tally.nothing_ran == tally.scenarios {
+        return Err(nothing_ran_anywhere(tally.scenarios, global_flags));
     }
+    if tally.failed > 0 {
+        print_legacy_failed(scenarios_dir, global_flags);
+        anyhow::bail!("Tests failed");
+    }
+    print_legacy_passed(tally.nothing_ran, global_flags);
+    Ok(())
+}
+
+/// The closing line and the exit-2 error for a legacy run in which no
+/// scenario ran a main step on preview (review-2 WR-02).
+fn nothing_ran_anywhere(scenarios: usize, global_flags: &GlobalFlags) -> anyhow::Error {
+    if global_flags.should_output() {
+        println!(
+            "{} Nothing ran on preview: every main step needs a real host",
+            "✗".red().bold()
+        );
+        println!("{}", "═════════════════════════════════════".bright_cyan());
+    }
+    VisualExit {
+        code: 2,
+        message: format!(
+            "nothing ran: no scenario ran a main step on preview ({scenarios} scenario(s); \
+             every main step needs a real host)"
+        ),
+    }
+    .into()
+}
+
+/// The closing lines of a legacy run with a failed scenario.
+fn print_legacy_failed(scenarios_dir: &Path, global_flags: &GlobalFlags) {
+    println!("{} Some tests failed", "✗".red().bold());
+    if global_flags.should_output() {
+        println!("{}", "═════════════════════════════════════".bright_cyan());
+        println!("\n{}", "Troubleshooting:".bright_white().bold());
+        println!("  - Review scenario files in {}", scenarios_dir.display());
+        println!("  - Check server logs for errors");
+        println!("  - Run with --verbose for more output");
+    }
+}
+
+/// The closing lines of a passing legacy run, counting the scenarios that
+/// ran no main step on preview (reported, not failing: D-16).
+fn print_legacy_passed(nothing_ran: usize, global_flags: &GlobalFlags) {
+    if !global_flags.should_output() {
+        return;
+    }
+    println!("{} All tests passed!", "✓".green().bold());
+    if nothing_ran > 0 {
+        println!(
+            "  {nothing_ran} scenario(s) ran no main step on preview (every main step needs a real host)"
+        );
+    }
+    println!("{}", "═════════════════════════════════════".bright_cyan());
 }
 
 /// The hint and the exit-2 error for a `--scenarios` path that gave no
@@ -197,7 +271,7 @@ fn nothing_discovered(scenarios_dir: &Path, global_flags: &GlobalFlags) -> anyho
 }
 
 /// Run the discovered legacy scenario files via `run_scenario_with_transport`,
-/// returning whether all passed. `scenarios_dir` may be a single file.
+/// returning how each ended. `scenarios_dir` may be a single file.
 fn run_scenario_files(
     scenarios_dir: &Path,
     scenarios: &[PathBuf],
@@ -205,7 +279,7 @@ fn run_scenario_files(
     transport: Option<&str>,
     detailed: bool,
     global_flags: &GlobalFlags,
-) -> Result<bool> {
+) -> Result<LegacyTally> {
     if global_flags.should_output() {
         println!(
             "  {} Running {} scenario file(s) from {}",
@@ -215,16 +289,19 @@ fn run_scenario_files(
         );
     }
 
-    let mut all_passed = true;
+    let mut tally = LegacyTally::default();
     for scenario_path in scenarios {
         if global_flags.should_output() {
             println!("\n  Testing: {}", scenario_path.display());
         }
-        if !run_single_scenario(scenario_path, target_url, transport, detailed)? {
-            all_passed = false;
-        }
+        tally.add(run_single_scenario(
+            scenario_path,
+            target_url,
+            transport,
+            detailed,
+        )?);
     }
-    Ok(all_passed)
+    Ok(tally)
 }
 
 /// Run every discovered file through the visual runner on ONE multi-thread
@@ -257,13 +334,14 @@ fn run_visual_route(
     VisualExit::check(&report)
 }
 
-/// Execute a single scenario file and log pass/fail; return whether it passed.
+/// Execute a single scenario file and log how it ended: passed, failed, or
+/// nothing ran (a [`mcp_tester::NothingRan`] from `run_scenario_with_transport`).
 fn run_single_scenario(
     scenario_path: &std::path::Path,
     target_url: &str,
     transport: Option<&str>,
     detailed: bool,
-) -> Result<bool> {
+) -> Result<LegacyOutcome> {
     let result = tokio::runtime::Runtime::new()?.block_on(async {
         run_scenario_with_transport(
             scenario_path.to_str().unwrap(),
@@ -274,14 +352,23 @@ fn run_single_scenario(
         .await
     });
 
+    Ok(legacy_outcome(result))
+}
+
+/// Log a scenario's result and classify it.
+fn legacy_outcome(result: Result<()>) -> LegacyOutcome {
     match result {
-        Ok(_) => {
+        Ok(()) => {
             println!("  {} Passed", "✓".green());
-            Ok(true)
+            LegacyOutcome::Passed
+        },
+        Err(e) if e.downcast_ref::<mcp_tester::NothingRan>().is_some() => {
+            println!("  {} {}", "⚠".yellow(), e);
+            LegacyOutcome::NothingRan
         },
         Err(e) => {
             println!("  {} Failed: {}", "✗".red(), e);
-            Ok(false)
+            LegacyOutcome::Failed
         },
     }
 }

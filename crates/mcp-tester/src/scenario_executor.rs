@@ -900,6 +900,44 @@ fn runs_here(step: &TestStep) -> bool {
     step_runs_on_preview(&step.hosts, &step.operation)
 }
 
+/// True when no main step of `scenario` runs on preview: every entry of
+/// `steps` is a `judge` or names `hosts` without `preview`.
+///
+/// Such a scenario can test nothing on preview, so even when every step it
+/// did run (setup, cleanup) succeeds it is not a pass on the legacy route
+/// (review-2 WR-02, D-10). Validation guarantees at least one main step, so
+/// an empty `steps` list never reaches this check.
+pub fn runs_no_main_step(scenario: &TestScenario) -> bool {
+    !scenario.steps.iter().any(runs_here)
+}
+
+/// The legacy route's verdict for a scenario that succeeded while none of
+/// its main steps ran on preview (see [`runs_no_main_step`]): it tested
+/// nothing, so it is never reported as passed (review-2 WR-02, D-10, D-16).
+///
+/// Returned (inside an [`anyhow::Error`]) by
+/// [`crate::run_scenario_with_transport`]; recover it with
+/// `err.downcast_ref::<NothingRan>()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NothingRan {
+    /// The scenario's name
+    pub scenario: String,
+    /// How many of its steps need a real host and were not run
+    pub host_only: usize,
+}
+
+impl std::fmt::Display for NothingRan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "nothing ran: no main step of scenario '{}' runs on preview ({} step(s) need a real host)",
+            self.scenario, self.host_only
+        )
+    }
+}
+
+impl std::error::Error for NothingRan {}
+
 /// True for the result of a step recorded `real_host_only` (not run on preview)
 fn is_real_host_only(result: &StepResult) -> bool {
     result.status == Some(StepStatus::RealHostOnly)
@@ -1767,6 +1805,92 @@ mod tests {
         assert!(result.error.is_none());
         assert_eq!(result.steps_completed, 2);
         assert_eq!(result.steps_total, 4);
+    }
+
+    /// A scenario from `steps` (main) plus optional `setup` and `cleanup`.
+    fn legacy_scenario(setup: Value, steps: Value, cleanup: Value) -> TestScenario {
+        serde_json::from_value(json!({
+            "name": "s",
+            "setup": setup,
+            "steps": steps,
+            "cleanup": cleanup,
+        }))
+        .unwrap()
+    }
+
+    fn on_hosts(name: &str, hosts: Value) -> Value {
+        let mut step = wait_step(name);
+        step["hosts"] = hosts;
+        step
+    }
+
+    /// Review-2 WR-02 (130-21): a scenario whose every main step needs a real
+    /// host runs no main step on preview; one preview-runnable main step (an
+    /// empty `hosts` included) is enough, and setup or cleanup never count.
+    #[test]
+    fn legacy_no_main_step_on_preview_detected() {
+        let judge = json!({ "name": "ask", "operation": { "type": "judge", "question": "ok?" } });
+        let chatgpt = || on_hosts("c", json!(["chatgpt"]));
+        let cases = [
+            (
+                "every main step on chatgpt",
+                json!([chatgpt(), on_hosts("d", json!(["claude"]))]),
+                json!([]),
+                true,
+            ),
+            (
+                "only judge main steps",
+                json!([judge.clone(), judge.clone()]),
+                json!([]),
+                true,
+            ),
+            (
+                "one main step on preview",
+                json!([chatgpt(), on_hosts("p", json!(["preview"]))]),
+                json!([]),
+                false,
+            ),
+            (
+                "hosts: [] runs everywhere",
+                json!([on_hosts("e", json!([]))]),
+                json!([]),
+                false,
+            ),
+            ("no hosts at all", json!([wait_step("w")]), json!([]), false),
+            (
+                "only cleanup is host-only",
+                json!([wait_step("w")]),
+                json!([chatgpt()]),
+                false,
+            ),
+        ];
+        for (case, steps, cleanup, expected) in cases {
+            let scenario = legacy_scenario(json!([]), steps, cleanup);
+            assert_eq!(runs_no_main_step(&scenario), expected, "{case}");
+        }
+        let setup_only = legacy_scenario(json!([chatgpt()]), json!([wait_step("w")]), json!([]));
+        assert!(
+            !runs_no_main_step(&setup_only),
+            "a host-only setup step leaves the main step runnable"
+        );
+    }
+
+    /// Review-2 WR-02 (130-21): the nothing-ran error names the scenario and
+    /// the host-only count, and is a `std::error::Error`.
+    #[test]
+    fn legacy_nothing_ran_names_scenario() {
+        let e = NothingRan {
+            scenario: "s".to_string(),
+            host_only: 2,
+        };
+        assert_eq!(
+            e.to_string(),
+            "nothing ran: no main step of scenario 's' runs on preview (2 step(s) need a real host)"
+        );
+        let err: anyhow::Error = e.clone().into();
+        assert_eq!(err.downcast_ref::<NothingRan>(), Some(&e));
+        let as_error: &dyn std::error::Error = &e;
+        assert!(as_error.source().is_none());
     }
 
     #[tokio::test]

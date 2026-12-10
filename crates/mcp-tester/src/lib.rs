@@ -85,7 +85,7 @@ pub use report::{
     TestSummary,
 };
 pub use scenario::TestScenario;
-pub use scenario_executor::ScenarioExecutor;
+pub use scenario_executor::{runs_no_main_step, NothingRan, ScenarioExecutor};
 pub use scenario_generator::ScenarioGenerator;
 pub use tester::{
     detect_eras, detect_eras_with_auth, no_era_spoken_report, unreachable_report, EraProbeAuth,
@@ -193,6 +193,12 @@ pub async fn generate_scenarios_with_transport(
 /// * `server_url` - URL of the MCP server to test
 /// * `detailed` - Whether to show detailed step-by-step output
 ///
+/// # Errors
+///
+/// As [`run_scenario_with_transport`]: a failed scenario is an error, and so
+/// is one that succeeded while none of its main steps ran on preview, which
+/// returns a [`NothingRan`] (recover it with `err.downcast_ref::<NothingRan>()`).
+///
 /// # Example
 ///
 /// ```no_run
@@ -219,6 +225,19 @@ pub async fn run_scenario(scenario_path: &str, server_url: &str, detailed: bool)
 /// * `server_url` - URL of the MCP server to test
 /// * `detailed` - Whether to show detailed step-by-step output
 /// * `transport` - Transport type: "http" (SSE), "jsonrpc" (POST), "stdio", or None for auto-detect
+///
+/// Every run prints `  N step(s) need a real host and were not run` when the
+/// scenario has steps only a real host can run (every `judge`, and any step
+/// whose `hosts` excludes `preview`), whether or not `detailed` is set.
+///
+/// # Errors
+///
+/// - the file cannot be read or parsed, or the tester cannot be built;
+/// - the scenario failed ("Scenario execution failed");
+/// - the scenario succeeded but none of its main steps ran on preview
+///   (see [`runs_no_main_step`]): it tested nothing, so instead of "Scenario
+///   passed!" it returns a [`NothingRan`] naming the scenario and the
+///   host-only count (review-2 WR-02, D-10).
 pub async fn run_scenario_with_transport(
     scenario_path: &str,
     server_url: &str,
@@ -259,16 +278,37 @@ pub async fn run_scenario_with_transport(
         );
     }
 
+    // Decided before `execute` takes the scenario
+    let no_main_step = runs_no_main_step(&scenario);
     let result = executor.execute(scenario).await?;
 
+    let host_only = result
+        .step_results
+        .iter()
+        .filter(|r| r.status == Some(visual_core::StepStatus::RealHostOnly))
+        .count();
+    if host_only > 0 {
+        println!("  {host_only} step(s) need a real host and were not run");
+    }
+
     // Report results
-    if result.success {
-        println!("\n{} Scenario passed!", "✓".green().bold());
-        Ok(())
-    } else {
+    if !result.success {
         println!("\n{} Scenario failed!", "✗".red().bold());
         anyhow::bail!("Scenario execution failed");
     }
+    if no_main_step {
+        println!(
+            "\n{} Scenario ran nothing: every main step needs a real host",
+            "⚠".yellow().bold()
+        );
+        return Err(NothingRan {
+            scenario: result.scenario_name,
+            host_only,
+        }
+        .into());
+    }
+    println!("\n{} Scenario passed!", "✓".green().bold());
+    Ok(())
 }
 
 /// Create a server tester instance
