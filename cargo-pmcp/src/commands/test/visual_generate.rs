@@ -534,3 +534,234 @@ pub fn execute(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mcp_tester::scenario::Operation;
+    use mcp_tester::TestScenario;
+    use proptest::prelude::*;
+
+    /// Write `yaml` to a temp `.yaml` file and parse it with the schema owner.
+    /// cargo-pmcp has no YAML crate of its own, by design.
+    fn parse(yaml: &str) -> TestScenario {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("skeleton.yaml");
+        std::fs::write(&path, yaml).expect("write skeleton");
+        let scenario = TestScenario::from_file(&path)
+            .unwrap_or_else(|e| panic!("skeleton does not parse: {e:#}\n{yaml}"));
+        scenario
+            .validate()
+            .unwrap_or_else(|e| panic!("skeleton does not validate: {e:#}\n{yaml}"));
+        scenario
+    }
+
+    /// `(tool, arguments, ready)` of every ui_open step.
+    fn opens(scenario: &TestScenario) -> Vec<(String, serde_json::Value, String)> {
+        scenario
+            .steps
+            .iter()
+            .filter_map(|s| match &s.operation {
+                Operation::UiOpen {
+                    tool,
+                    arguments,
+                    ready,
+                } => Some((tool.clone(), arguments.clone(), ready.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn widget(tool: &str, testids: &[&str]) -> LinkedWidget {
+        LinkedWidget {
+            tool: tool.to_string(),
+            uri: "ui://app/w".to_string(),
+            testids: testids.iter().map(|s| (*s).to_string()).collect(),
+            ..LinkedWidget::default()
+        }
+    }
+
+    #[test]
+    fn visual_generate_scan_double_and_single_quotes() {
+        let html = r#"<div data-testid="root"><p data-testid='status'></p></div>"#;
+        assert_eq!(scan_testids(html), vec!["root", "status"]);
+    }
+
+    #[test]
+    fn visual_generate_scan_dataset_assignment() {
+        let html = r#"card.dataset.testid = 'card'; row.dataset.testid="row";
+            x.dataset.testid   =   "spaced";"#;
+        assert_eq!(scan_testids(html), vec!["card", "row", "spaced"]);
+    }
+
+    #[test]
+    fn visual_generate_scan_dedupes_in_order() {
+        let html = r#"<a data-testid="b"></a><a data-testid="a"></a>
+            q('[data-testid="b"]'); el.dataset.testid = 'a'; <i data-testid="c">"#;
+        assert_eq!(scan_testids(html), vec!["b", "a", "c"]);
+    }
+
+    #[test]
+    fn visual_generate_scan_ignores_invalid() {
+        let html = r#"<a data-testid=""></a><a data-testid="has space"></a>
+            <a data-testid="quote'mix"></a><a data-testid="x.y"></a>
+            <a data-testid=unquoted></a><a data-testid="ok_1-2"></a>
+            <a data-testid="mismatched'></a>"#;
+        assert_eq!(scan_testids(html), vec!["ok_1-2"]);
+    }
+
+    #[test]
+    fn visual_generate_ready_candidates_once_in_attribute_form() {
+        let html = r#"<div data-testid="list"></div><b data-testid="once"></b>
+            q('[data-testid="list"]'); el.dataset.testid = 'dyn';"#;
+        // `list` appears twice and `dyn` only in script form.
+        assert_eq!(ready_candidates(html), vec!["once"]);
+        let many: String = (0..9)
+            .map(|i| format!(r#"<i data-testid="h{i}"></i>"#))
+            .collect();
+        assert_eq!(ready_candidates(&many).len(), MAX_READY_CANDIDATES);
+    }
+
+    #[test]
+    fn visual_generate_hostile_tool_name_round_trips() {
+        let tool = "evil\"\n  injected: true\n# ' \u{2028}x\u{85}y";
+        let arg = "a\"rg\nsteps: []";
+        let mut w = widget(tool, &["root"]);
+        w.required_args = vec![arg.to_string()];
+        w.ready_candidates = vec!["root".to_string()];
+        let yaml = build_visual_scenario("http://h\n  name: pwned", &[w]);
+        let scenario = parse(&yaml);
+        assert_eq!(scenario.name, "Visual scenario for http://h\n  name: pwned");
+        let opened = opens(&scenario);
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].0, tool, "the tool name survives intact");
+        assert_eq!(opened[0].2, format!("{tool}_ready"));
+        assert_eq!(opened[0].1[arg], serde_json::json!("FILL IN"));
+        assert!(scenario.selectors.contains_key(&format!("{tool}_ready")));
+        assert_eq!(scenario.steps[0].name, format!("open {tool}"));
+    }
+
+    #[test]
+    fn visual_generate_read_failure_keeps_step() {
+        let mut broken = widget("broken", &[]);
+        broken.read_error = Some("boom\nsteps: []\r\n# x\u{2028}y".to_string());
+        let ok = widget("fine", &["root"]);
+        let yaml = build_visual_scenario("http://s", &[broken, ok]);
+        let comment = yaml
+            .lines()
+            .find(|l| l.contains("# widget read failed:"))
+            .expect("read-failure comment");
+        assert_eq!(
+            comment.trim(),
+            "# widget read failed: boom steps: []  # x y; no hooks were seeded for this tool"
+        );
+        assert!(!yaml.lines().any(|l| l.starts_with("steps: []")));
+        let scenario = parse(&yaml);
+        let tools: Vec<String> = opens(&scenario).into_iter().map(|o| o.0).collect();
+        assert_eq!(
+            tools,
+            vec!["broken", "fine"],
+            "the failed widget keeps its step"
+        );
+        assert!(scenario.selectors.contains_key("broken_ready"));
+    }
+
+    #[test]
+    fn visual_generate_selector_comments_and_ready_placeholder() {
+        let mut a = widget("show", &["list", "card"]);
+        a.ready_candidates = vec!["list".to_string()];
+        a.required_args = vec!["id".to_string(), "page".to_string()];
+        let b = widget("save", &["card", "toggle"]);
+        let yaml = build_visual_scenario("http://s", &[a, b]);
+
+        let seeded: Vec<&str> = yaml
+            .lines()
+            .filter(|l| l.contains("'[data-testid="))
+            .collect();
+        assert_eq!(
+            seeded.len(),
+            3,
+            "list, card and toggle, deduplicated\n{yaml}"
+        );
+        for line in &seeded {
+            assert!(line.ends_with(MANY_NOTE), "{line}");
+        }
+        assert!(yaml.contains("hooks that appear once in its HTML: list"));
+        assert!(yaml.contains("Ready element for save: no hook appears exactly once"));
+
+        let scenario = parse(&yaml);
+        for (tool, _, ready) in opens(&scenario) {
+            assert_eq!(ready, format!("{tool}_ready"));
+            assert!(scenario.selectors[&ready].starts_with("FILL IN"));
+        }
+        // One intent and one ready per ui_open, plus one per required argument.
+        assert!(yaml.matches("FILL IN").count() >= 2 * 2 + 2);
+        assert_eq!(selector_count(&[widget("x", &[])]), 2);
+    }
+
+    #[test]
+    fn visual_generate_no_hooks_seeds_root() {
+        let yaml = build_visual_scenario("http://s", &[widget("bare", &[])]);
+        assert!(yaml.contains("No data-testid hooks were found"));
+        let scenario = parse(&yaml);
+        assert_eq!(scenario.selectors["root"], "body");
+    }
+
+    #[test]
+    fn visual_generate_testid_colliding_with_ready_key_is_skipped() {
+        let yaml = build_visual_scenario("http://s", &[widget("a", &["a_ready", "b"])]);
+        let scenario = parse(&yaml);
+        assert!(scenario.selectors["a_ready"].starts_with("FILL IN"));
+        assert!(scenario.selectors.contains_key("b"));
+    }
+
+    /// One hook occurrence written in form `form` (0..4).
+    fn hook(id: &str, form: u8) -> String {
+        match form % 4 {
+            0 => format!(r#"<div data-testid="{id}"></div>"#),
+            1 => format!("<div data-testid='{id}'></div>"),
+            2 => format!(r#"el.dataset.testid = "{id}";"#),
+            _ => format!("el.dataset.testid='{id}';"),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn visual_generate_prop_scan_both_forms(
+            hooks in prop::collection::vec(("[A-Za-z0-9_-]{1,12}", 0u8..4), 0..24)
+        ) {
+            let html: String = hooks
+                .iter()
+                .map(|(id, form)| format!("{}\n<p>filler</p>\n", hook(id, *form)))
+                .collect();
+            let mut expected: Vec<String> = Vec::new();
+            for (id, _) in &hooks {
+                if !expected.contains(id) {
+                    expected.push(id.clone());
+                }
+            }
+            prop_assert_eq!(scan_testids(&html), expected);
+        }
+
+        #[test]
+        fn visual_generate_prop_scan_ids_unique_and_present(
+            pieces in prop::collection::vec(
+                prop_oneof![
+                    ".{0,40}",
+                    ("[A-Za-z0-9_-]{0,6}", 0u8..4).prop_map(|(id, f)| hook(&id, f)),
+                ],
+                0..16,
+            )
+        ) {
+            let html = pieces.concat();
+            let ids = scan_testids(&html);
+            let unique: HashSet<&String> = ids.iter().collect();
+            prop_assert_eq!(unique.len(), ids.len(), "duplicate id in {:?}", ids);
+            for id in &ids {
+                prop_assert!(!id.is_empty());
+                prop_assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+                prop_assert!(html.contains(id.as_str()));
+            }
+        }
+    }
+}
