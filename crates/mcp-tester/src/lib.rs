@@ -285,7 +285,7 @@ pub async fn run_scenario_with_transport(
     let host_only = result
         .step_results
         .iter()
-        .filter(|r| r.status == Some(visual_core::StepStatus::RealHostOnly))
+        .filter(|r| scenario_executor::is_real_host_only(r))
         .count();
     if host_only > 0 {
         println!("  {host_only} step(s) need a real host and were not run");

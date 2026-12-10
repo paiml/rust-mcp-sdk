@@ -939,7 +939,7 @@ impl std::fmt::Display for NothingRan {
 impl std::error::Error for NothingRan {}
 
 /// True for the result of a step recorded `real_host_only` (not run on preview)
-fn is_real_host_only(result: &StepResult) -> bool {
+pub(crate) fn is_real_host_only(result: &StepResult) -> bool {
     result.status == Some(StepStatus::RealHostOnly)
 }
 
