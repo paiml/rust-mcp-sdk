@@ -109,6 +109,12 @@ jobs:
     # -> pmcp (depends on widget-utils + macros)
     # -> pmcp-workbook-runtime (depends on pmcp)
     # -> pmcp-workbook-dialect (workbook leaf)
+    # -> mcp-tester (depends on pmcp). It publishes HERE, then waits for the
+    #    crates.io index, because pmcp-server-toolkit, pmcp-sql-server,
+    #    pmcp-openapi-server and pmcp-workbook-server carry a VERSIONED mcp-tester
+    #    dev-dependency that must resolve when they publish (Phase 130, option A;
+    #    enforced by check-release-coverage.sh's PHASE-130 region — see CLAUDE.md
+    #    item 10 before moving it)
     # -> pmcp-server-toolkit (depends on pmcp + pmcp-code-mode)
     # -> pmcp-toolkit-postgres / -mysql / -athena (depend on the toolkit)
     # -> pmcp-sql-server (depends on toolkit + the three connectors)
@@ -117,7 +123,6 @@ jobs:
     #    pmcp-package — see CLAUDE.md item 9b before "fixing" it)
     # -> pmcp-workbook-compiler (depends on the workbook tree)
     # -> pmcp-workbook-server (depends on the toolkit's workbook + http features)
-    # -> mcp-tester (depends on pmcp)
     # -> mcp-preview (depends on widget-utils)
     # -> pmcp-package (standalone workspace-EXCLUDED leaf, published via
     #    --manifest-path, NOT -p. It publishes HERE, ahead of its four in-repo
