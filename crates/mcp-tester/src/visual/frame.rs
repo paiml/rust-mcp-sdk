@@ -13,7 +13,10 @@ use chromiumoxide::layout::Point;
 use chromiumoxide::Page;
 use serde_json::Value;
 
-use crate::visual_core::{SelectorError, SelectorErrorKind};
+use crate::visual_core::{
+    settle_decision, BridgeLogSlice, SelectorError, SelectorErrorKind, SettleState, TapPoint,
+    SETTLE_QUIET_MS,
+};
 
 /// How often waits poll the page.
 pub const POLL: Duration = Duration::from_millis(40);
@@ -195,5 +198,179 @@ fn truthy(v: &Value) -> bool {
         Value::Number(n) => n.as_f64() != Some(0.0),
         Value::String(s) => !s.is_empty(),
         _ => true,
+    }
+}
+
+/// The first child document that is not stale, for evidence and diagnostics.
+pub async fn live_context(page: &Page) -> anyhow::Result<Option<ExecutionContextId>> {
+    for ctx in child_contexts(page).await? {
+        let probe = "!window.__pmcpStale && typeof window.__pmcpStates === 'function'";
+        if matches!(eval_in(page, ctx, probe).await, Ok(Value::Bool(true))) {
+            return Ok(Some(ctx));
+        }
+    }
+    Ok(None)
+}
+
+/// Tap the first element matching `css` in the widget context `ctx` with a
+/// trusted CDP mouse click.
+///
+/// The element is scrolled into view and its centre taken in the widget's
+/// coordinates; the iframe's rect plus its client border (`clientLeft`,
+/// `clientTop`) in the host page translates that to top-page coordinates.
+/// Returns the point in widget-frame coordinates.
+pub async fn tap_in_widget(
+    page: &Page,
+    ctx: ExecutionContextId,
+    css: &str,
+) -> anyhow::Result<TapPoint> {
+    let sel = serde_json::to_string(css)?;
+    let inner = eval_in(
+        page,
+        ctx,
+        &format!(
+            "(() => {{ const el = document.querySelector({sel}); if (!el) return null; \
+             el.scrollIntoView({{block: 'center'}}); const r = el.getBoundingClientRect(); \
+             return {{x: r.left + r.width / 2, y: r.top + r.height / 2}}; }})()"
+        ),
+    )
+    .await?;
+    let inner =
+        point_of(&inner).ok_or_else(|| anyhow!("no element matches {css} in the widget"))?;
+    let origin = eval_host(
+        page,
+        "(() => { const f = document.getElementById('widget-frame'); if (!f) return null; \
+         const r = f.getBoundingClientRect(); return {x: r.left + f.clientLeft, y: r.top + f.clientTop}; })()",
+    )
+    .await?;
+    let origin = point_of(&origin).ok_or_else(|| anyhow!("the host page has no #widget-frame"))?;
+    click_at(
+        page,
+        Point {
+            x: origin.x + inner.x,
+            y: origin.y + inner.y,
+        },
+    )
+    .await?;
+    Ok(TapPoint {
+        x: inner.x,
+        y: inner.y,
+    })
+}
+
+/// Every value `attr` took on the element matching `css`, from the recorder:
+/// the initial value first, the current value last.
+pub async fn attr_history(
+    page: &Page,
+    ctx: ExecutionContextId,
+    css: &str,
+    attr: &str,
+) -> anyhow::Result<Vec<Value>> {
+    let sel = serde_json::to_string(css)?;
+    let name = serde_json::to_string(attr)?;
+    let v = eval_in(
+        page,
+        ctx,
+        &format!(
+            "(typeof window.__pmcpStates === 'function' ? window.__pmcpStates({sel}, {name}) : undefined)"
+        ),
+    )
+    .await?;
+    match v {
+        Value::Array(values) => Ok(values),
+        Value::Null => Err(anyhow!(
+            "no element matches {css}, or the state recorder is not installed in the widget"
+        )),
+        other => Err(anyhow!("state history of {css} returned {other}")),
+    }
+}
+
+/// The host automation log's position: the last `seq` and the page clock.
+#[derive(Debug, Clone, Copy)]
+pub struct Mark {
+    /// `automation.lastSeq()`
+    pub seq: u64,
+    /// `automation.now()`
+    pub now: u64,
+}
+
+const NO_AUTOMATION: &str = "the host page has no window.previewRuntime.automation";
+
+/// Read the host log position before an action.
+pub async fn mark(page: &Page) -> anyhow::Result<Mark> {
+    let v = eval_host(
+        page,
+        "(() => { const a = window.previewRuntime && window.previewRuntime.automation; \
+         return a ? {seq: a.lastSeq(), now: a.now()} : null; })()",
+    )
+    .await?;
+    match (v["seq"].as_u64(), v["now"].as_u64()) {
+        (Some(seq), Some(now)) => Ok(Mark { seq, now }),
+        _ => Err(anyhow!(NO_AUTOMATION)),
+    }
+}
+
+/// `automation.since(seq)`: the shared log slice after `seq`.
+pub async fn log_since(page: &Page, seq: u64) -> anyhow::Result<BridgeLogSlice> {
+    let v = eval_host(
+        page,
+        &format!(
+            "(() => {{ const a = window.previewRuntime && window.previewRuntime.automation; \
+             return a ? a.since({seq}) : null; }})()"
+        ),
+    )
+    .await?;
+    if v.is_null() {
+        return Err(anyhow!(NO_AUTOMATION));
+    }
+    Ok(serde_json::from_value(v)?)
+}
+
+/// One settle poll: the slice after `seq`, the current epoch and the clock.
+async fn settle_poll(page: &Page, seq: u64) -> anyhow::Result<(BridgeLogSlice, u64, u64)> {
+    let v = eval_host(
+        page,
+        &format!(
+            "(() => {{ const a = window.previewRuntime && window.previewRuntime.automation; \
+             return a ? {{slice: a.since({seq}), epoch: a.epoch(), now: a.now()}} : null; }})()"
+        ),
+    )
+    .await?;
+    if v.is_null() {
+        return Err(anyhow!(NO_AUTOMATION));
+    }
+    let slice: BridgeLogSlice = serde_json::from_value(v["slice"].clone())?;
+    let epoch = v["epoch"].as_u64().unwrap_or(0);
+    let now = v["now"].as_u64().unwrap_or(0);
+    Ok((slice, epoch, now))
+}
+
+/// Wait until the action taken at `before` has settled (D-04): every widget
+/// request in the current epoch is answered and the bridge has been quiet for
+/// [`SETTLE_QUIET_MS`] since the action.
+///
+/// Polls `automation.since(before.seq)` every 40 ms and decides with
+/// [`settle_decision`]. A truncated log fails at once; otherwise the wait
+/// fails after `timeout`, naming the unanswered methods.
+pub async fn settle(page: &Page, before: Mark, timeout: Duration) -> anyhow::Result<()> {
+    let deadline = Instant::now() + timeout;
+    let mut pending: Vec<String> = Vec::new();
+    loop {
+        let (slice, epoch, now) = settle_poll(page, before.seq).await?;
+        match settle_decision(&slice, epoch, before.now, now, SETTLE_QUIET_MS) {
+            SettleState::Settled => return Ok(()),
+            SettleState::Truncated { dropped } => {
+                return Err(anyhow!("bridge log truncated ({dropped} entries)"))
+            },
+            SettleState::Pending(methods) => pending = methods,
+            SettleState::NotQuiet => pending.clear(),
+        }
+        if Instant::now() >= deadline {
+            return Err(anyhow!(
+                "bridge did not settle within {} ms; unanswered widget requests: {pending:?}",
+                timeout.as_millis()
+            ));
+        }
+        tokio::time::sleep(POLL).await;
     }
 }

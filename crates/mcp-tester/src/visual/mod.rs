@@ -23,8 +23,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail};
+use chromiumoxide::cdp::browser_protocol::page::{CaptureScreenshotFormat, Viewport};
+use chromiumoxide::cdp::js_protocol::runtime::ExecutionContextId;
+use chromiumoxide::page::ScreenshotParams;
 use chromiumoxide::{Browser, Page};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
 use crate::visual_core::{
@@ -33,15 +36,20 @@ use crate::visual_core::{
 
 use self::browser::ProfileDir;
 use self::frame::{
-    click_at, eval_host, eval_in, host_center, mark_widgets_stale, wait_host, widget_context,
+    attr_history, click_at, eval_host, eval_in, host_center, live_context, log_since, mark,
+    mark_widgets_stale, settle, tap_in_widget, wait_host, widget_context,
 };
 
-/// The state recorder installed in every document before its scripts run.
-/// Replaced by `include_str!("recorder.js")` in Task 2 of plan 130-06.
-const RECORDER_JS: &str = "";
+/// The state recorder installed in every document before its scripts run
+/// (D-04): a `MutationObserver` over every attribute, lossless through the
+/// `oldValue` chain.
+const RECORDER_JS: &str = include_str!("recorder.js");
 
 /// How long `open` and `host_call` wait for the host and the widget.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a step waits to settle before it fails (D-04).
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How Chrome is launched.
 #[derive(Clone, Debug, Default)]
@@ -115,6 +123,7 @@ pub struct ChromeUiDriver {
     page: Option<Page>,
     ready_css: Option<String>,
     timeout: Duration,
+    settle_timeout: Duration,
 }
 
 impl ChromeUiDriver {
@@ -128,6 +137,7 @@ impl ChromeUiDriver {
             page: None,
             ready_css: None,
             timeout: DEFAULT_TIMEOUT,
+            settle_timeout: SETTLE_TIMEOUT,
         })
     }
 
@@ -143,14 +153,20 @@ impl ChromeUiDriver {
             .ok_or_else(|| anyhow!("no host page is open; call open_host first"))
     }
 
-    /// Open the host page at `url` in a new page, closing the previous one.
-    /// The state recorder is installed before any document loads.
+    /// Open the host page at `url` in a new page and close every other page
+    /// (the previous scenario's page and Chrome's start-up tab), so one driver
+    /// serving many scenarios keeps exactly one page open. The state recorder
+    /// is installed before any document loads.
     pub async fn open_host(&mut self, url: &str) -> anyhow::Result<()> {
-        if let Some(old) = self.page.take() {
-            old.close().await?;
-        }
         self.ready_css = None;
-        let page = self.browser()?.new_page("about:blank").await?;
+        self.page = None;
+        let browser = self.browser()?;
+        let page = browser.new_page("about:blank").await?;
+        for other in browser.pages().await? {
+            if other.target_id() != page.target_id() {
+                other.close().await?;
+            }
+        }
         page.evaluate_on_new_document(RECORDER_JS).await?;
         page.goto(url).await?;
         self.page = Some(page);
@@ -234,22 +250,129 @@ impl ChromeUiDriver {
         click_at(page, run).await
     }
 
-    async fn open_inner(&mut self, tool: &str, args: &Value, ready: &str) -> anyhow::Result<()> {
+    /// Run `tool` through the host, wait for the NEW widget document to
+    /// match `ready` exactly once (when given), then settle.
+    async fn call_and_settle(
+        &mut self,
+        tool: &str,
+        args: &Value,
+        ready: Option<&str>,
+    ) -> anyhow::Result<()> {
         let page = self.page()?;
         mark_widgets_stale(&page).await;
+        let before = mark(&page).await?;
         self.run_host_tool(&page, tool, args).await?;
-        widget_context(&page, ready, self.timeout).await?;
-        self.ready_css = Some(ready.to_string());
-        Ok(())
+        if let Some(ready) = ready {
+            widget_context(&page, ready, self.timeout).await?;
+            self.ready_css = Some(ready.to_string());
+        }
+        settle(&page, before, self.settle_timeout).await
     }
 
-    async fn count_inner(&self, css: &str) -> anyhow::Result<usize> {
+    async fn host_call_inner(&mut self, tool: &str, args: &Value) -> anyhow::Result<()> {
+        let ready = self.ready_css.clone();
+        self.call_and_settle(tool, args, ready.as_deref()).await
+    }
+
+    /// The host page and the current widget document's context.
+    async fn widget(&self) -> anyhow::Result<(Page, ExecutionContextId)> {
         let page = self.page()?;
         let ready = self
             .ready_css
             .as_deref()
-            .ok_or_else(|| anyhow!("no widget is open"))?;
+            .ok_or_else(|| anyhow!("no widget is open; run ui_open first"))?;
         let ctx = widget_context(&page, ready, self.timeout).await?;
+        Ok((page, ctx))
+    }
+
+    /// Evaluate `js` against the first element matching `css` (bound as
+    /// `el`); a `null` result means no element matched.
+    async fn on_element(&self, css: &str, js: &str) -> anyhow::Result<Value> {
+        let (page, ctx) = self.widget().await?;
+        let sel = serde_json::to_string(css)?;
+        let v = eval_in(
+            &page,
+            ctx,
+            &format!(
+                "(() => {{ const el = document.querySelector({sel}); return el ? ({js}) : null; }})()"
+            ),
+        )
+        .await?;
+        if v.is_null() {
+            bail!("no element matches {css} in the widget");
+        }
+        Ok(v)
+    }
+
+    async fn tap_inner(&self, css: &str) -> anyhow::Result<TapPoint> {
+        let (page, ctx) = self.widget().await?;
+        let before = mark(&page).await?;
+        let point = tap_in_widget(&page, ctx, css).await?;
+        settle(&page, before, self.settle_timeout).await?;
+        Ok(point)
+    }
+
+    async fn states_inner(&self, css: &str, attr: &str) -> anyhow::Result<Vec<Value>> {
+        let (page, ctx) = self.widget().await?;
+        attr_history(&page, ctx, css, attr).await
+    }
+
+    async fn attr_inner(&self, css: &str, attr: &str) -> anyhow::Result<Value> {
+        let name = serde_json::to_string(attr)?;
+        let v = self
+            .on_element(css, &format!("{{value: el.getAttribute({name})}}"))
+            .await?;
+        Ok(v.get("value").cloned().unwrap_or(Value::Null))
+    }
+
+    async fn text_inner(&self, css: &str) -> anyhow::Result<String> {
+        let v = self
+            .on_element(css, "(el.textContent || '').trim()")
+            .await?;
+        Ok(v.as_str().unwrap_or_default().to_string())
+    }
+
+    async fn bridge_log_inner(&self, since_seq: u64) -> anyhow::Result<BridgeLogSlice> {
+        log_since(&self.page()?, since_seq).await
+    }
+
+    async fn begin_step_inner(&self) -> anyhow::Result<u64> {
+        Ok(mark(&self.page()?).await?.seq)
+    }
+
+    async fn capture_inner(
+        &self,
+        dir: &Path,
+        target: Option<&str>,
+        since_seq: u64,
+    ) -> anyhow::Result<Vec<PathBuf>> {
+        tokio::fs::create_dir_all(dir).await?;
+        let page = self.page()?;
+        let (png, note) = screenshot_widget(&page).await;
+        let ctx = live_context(&page).await?;
+        let html = widget_html(&page, ctx).await?;
+        let mut bridge = serde_json::to_value(log_since(&page, since_seq).await?)?;
+        if let Some(note) = note {
+            bridge["note"] = Value::String(note);
+        }
+        let states = state_store(&page, ctx, target).await?;
+        let files = [
+            ("widget.png", png?),
+            ("widget.html", html.into_bytes()),
+            ("bridge.json", serde_json::to_vec_pretty(&bridge)?),
+            ("states.json", serde_json::to_vec_pretty(&states)?),
+        ];
+        let mut written = Vec::with_capacity(files.len());
+        for (name, bytes) in files {
+            let path = dir.join(name);
+            tokio::fs::write(&path, bytes).await?;
+            written.push(path);
+        }
+        Ok(written)
+    }
+
+    async fn count_inner(&self, css: &str) -> anyhow::Result<usize> {
+        let (page, ctx) = self.widget().await?;
         let sel = serde_json::to_string(css)?;
         let v = eval_in(
             &page,
@@ -276,10 +399,86 @@ impl Drop for ChromeUiDriver {
     }
 }
 
-fn not_yet<T>(method: &str) -> anyhow::Result<T> {
-    Err(anyhow!(
-        "ChromeUiDriver::{method} is implemented in Task 2 of plan 130-06"
-    ))
+/// A PNG of the widget frame, clipped to its rect; a full-page PNG when the
+/// clip is not possible, with the reason as a note for bridge.json.
+async fn screenshot_widget(page: &Page) -> (anyhow::Result<Vec<u8>>, Option<String>) {
+    let rect = eval_host(
+        page,
+        "(() => { const f = document.getElementById('widget-frame'); if (!f) return null; \
+         const r = f.getBoundingClientRect(); if (!(r.width > 0 && r.height > 0)) return null; \
+         return {x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height}; })()",
+    )
+    .await
+    .unwrap_or(Value::Null);
+    let note = match serde_json::from_value::<ClipRect>(rect) {
+        Ok(r) => {
+            let clip = Viewport {
+                x: r.x,
+                y: r.y,
+                width: r.width,
+                height: r.height,
+                scale: 1.0,
+            };
+            let params = ScreenshotParams::builder()
+                .format(CaptureScreenshotFormat::Png)
+                .clip(clip)
+                .build();
+            match page.screenshot(params).await {
+                Ok(png) => return (Ok(png), None),
+                Err(e) => {
+                    format!("clipped widget screenshot failed ({e}); full-page screenshot instead")
+                },
+            }
+        },
+        Err(_) => "no visible #widget-frame; full-page screenshot instead".to_string(),
+    };
+    let params = ScreenshotParams::builder()
+        .format(CaptureScreenshotFormat::Png)
+        .full_page(true)
+        .build();
+    (
+        page.screenshot(params).await.map_err(Into::into),
+        Some(note),
+    )
+}
+
+/// The widget frame's rect in page coordinates.
+#[derive(serde::Deserialize)]
+struct ClipRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// The widget document's outer HTML.
+async fn widget_html(page: &Page, ctx: Option<ExecutionContextId>) -> anyhow::Result<String> {
+    let Some(ctx) = ctx else {
+        return Ok("<!-- no live widget document -->".to_string());
+    };
+    let v = eval_in(page, ctx, "document.documentElement.outerHTML").await?;
+    Ok(v.as_str().unwrap_or_default().to_string())
+}
+
+/// The recorder store for `target`, or all of it.
+async fn state_store(
+    page: &Page,
+    ctx: Option<ExecutionContextId>,
+    target: Option<&str>,
+) -> anyhow::Result<Value> {
+    let Some(ctx) = ctx else {
+        return Ok(json!({ "target": target, "states": [] }));
+    };
+    let css = serde_json::to_string(&target)?;
+    let states = eval_in(
+        page,
+        ctx,
+        &format!(
+            "(typeof window.__pmcpStateStore === 'function' ? window.__pmcpStateStore({css}) : [])"
+        ),
+    )
+    .await?;
+    Ok(json!({ "target": target, "states": states }))
 }
 
 impl UiDriver for ChromeUiDriver {
@@ -289,35 +488,35 @@ impl UiDriver for ChromeUiDriver {
         arguments: &'a Value,
         ready_css: &'a str,
     ) -> UiFuture<'a, ()> {
-        Box::pin(self.open_inner(tool, arguments, ready_css))
+        Box::pin(self.call_and_settle(tool, arguments, Some(ready_css)))
     }
 
     fn count<'a>(&'a mut self, css: &'a str) -> UiFuture<'a, usize> {
         Box::pin(self.count_inner(css))
     }
 
-    fn tap<'a>(&'a mut self, _css: &'a str) -> UiFuture<'a, TapPoint> {
-        Box::pin(async { not_yet("tap") })
+    fn tap<'a>(&'a mut self, css: &'a str) -> UiFuture<'a, TapPoint> {
+        Box::pin(self.tap_inner(css))
     }
 
-    fn states<'a>(&'a mut self, _css: &'a str, _attr: &'a str) -> UiFuture<'a, Vec<Value>> {
-        Box::pin(async { not_yet("states") })
+    fn states<'a>(&'a mut self, css: &'a str, attr: &'a str) -> UiFuture<'a, Vec<Value>> {
+        Box::pin(self.states_inner(css, attr))
     }
 
-    fn attr<'a>(&'a mut self, _css: &'a str, _attr: &'a str) -> UiFuture<'a, Value> {
-        Box::pin(async { not_yet("attr") })
+    fn attr<'a>(&'a mut self, css: &'a str, attr: &'a str) -> UiFuture<'a, Value> {
+        Box::pin(self.attr_inner(css, attr))
     }
 
-    fn text<'a>(&'a mut self, _css: &'a str) -> UiFuture<'a, String> {
-        Box::pin(async { not_yet("text") })
+    fn text<'a>(&'a mut self, css: &'a str) -> UiFuture<'a, String> {
+        Box::pin(self.text_inner(css))
     }
 
-    fn bridge_log(&mut self, _since_seq: u64) -> UiFuture<'_, BridgeLogSlice> {
-        Box::pin(async { not_yet("bridge_log") })
+    fn bridge_log(&mut self, since_seq: u64) -> UiFuture<'_, BridgeLogSlice> {
+        Box::pin(self.bridge_log_inner(since_seq))
     }
 
-    fn host_call<'a>(&'a mut self, _tool: &'a str, _arguments: &'a Value) -> UiFuture<'a, ()> {
-        Box::pin(async { not_yet("host_call") })
+    fn host_call<'a>(&'a mut self, tool: &'a str, arguments: &'a Value) -> UiFuture<'a, ()> {
+        Box::pin(self.host_call_inner(tool, arguments))
     }
 
     fn has_frame(&mut self) -> UiFuture<'_, bool> {
@@ -326,16 +525,16 @@ impl UiDriver for ChromeUiDriver {
     }
 
     fn begin_step(&mut self) -> UiFuture<'_, u64> {
-        Box::pin(async { not_yet("begin_step") })
+        Box::pin(self.begin_step_inner())
     }
 
     fn capture_evidence<'a>(
         &'a mut self,
-        _dir: &'a Path,
-        _target_css: Option<&'a str>,
-        _since_seq: u64,
+        dir: &'a Path,
+        target_css: Option<&'a str>,
+        since_seq: u64,
     ) -> UiFuture<'a, Vec<PathBuf>> {
-        Box::pin(async { not_yet("capture_evidence") })
+        Box::pin(self.capture_inner(dir, target_css, since_seq))
     }
 }
 
