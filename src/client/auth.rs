@@ -124,7 +124,7 @@ impl AuthorizationServerExtras {
 /// its authorization, token and registration endpoints are on that host, but
 /// its `issuer` names the upstream provider. pmcp.run in front of Amazon
 /// Cognito is the measured case — Cognito signs tokens with `iss` set to the
-/// user pool, and MCP hosts (claude.ai, ChatGPT, the MCP Inspector) require
+/// user pool, and the MCP hosts that connect to such a server require
 /// `token.iss == metadata.issuer`, so the platform cannot change the declared
 /// issuer to match its own origin.
 ///

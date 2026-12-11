@@ -569,9 +569,10 @@ const POOL_ISSUER: &str = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1
 const HOSTED_DOMAIN: &str = "https://pmcp-tv-guide-example.auth.us-east-1.amazoncognito.com";
 
 /// The live pmcp.run document as measured 2026-12-10: served from the MCP host,
-/// declaring `declared_issuer`, with authorization/token/registration on the
-/// MCP host, userinfo/revocation/end_session on the Cognito hosted domain, jwks
-/// on cognito-idp, and no device authorization endpoint.
+/// declaring `declared_issuer`, with the authorization, token and registration
+/// endpoints on the MCP host, the userinfo, revocation and end-session
+/// endpoints on the Cognito hosted domain, the JWKS on `cognito-idp`, and no
+/// device authorization endpoint.
 fn measured_pmcp_run_shape(mcp_base: &str, declared_issuer: &str) -> Value {
     json!({
         "issuer": declared_issuer,
@@ -644,13 +645,13 @@ async fn accept_declared_accepts_the_measured_pmcp_run_shape_and_warns_naming_bo
         Some(format!("{anchor}/oauth2/register").as_str())
     );
 
-    let naming_both: Vec<String> = captured
+    let naming_both = captured
         .warnings()
-        .into_iter()
+        .iter()
         .filter(|message| message.contains(&anchor) && message.contains(POOL_ISSUER))
-        .collect();
+        .count();
     assert_eq!(
-        naming_both.len(),
+        naming_both,
         1,
         "exactly one warning must name both issuers; got {:?}",
         captured.warnings()
