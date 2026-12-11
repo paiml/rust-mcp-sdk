@@ -8,6 +8,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — opt-in OAuth issuer-mismatch policy (client)
+
+OAuth discovery can now, by explicit opt-in, complete against an OAuth proxy
+that serves its endpoints on the MCP server's own host but declares its
+upstream identity provider's issuer. pmcp.run in front of Amazon Cognito is
+the measured case: Cognito signs tokens with the user pool as `iss`, and MCP
+hosts require `token.iss == metadata.issuer`, so the proxy cannot change the
+issuer it declares.
+
+- `pmcp::client::auth::IssuerMismatchPolicy` (`#[non_exhaustive]`):
+  `Strict` is the default and behaves exactly as before (RFC 8414 section 3.3:
+  a mismatched `issuer` is refused, terminally). `AcceptDeclared` is the
+  opt-in.
+- `OidcDiscoveryClient::with_issuer_mismatch_policy` and
+  `OAuthHelper::with_issuer_mismatch_policy` select it. Neither touches
+  `OAuthConfig`, so struct literals keep compiling.
+- Under `AcceptDeclared`, a document whose `issuer` differs from the anchor is
+  accepted only when its `authorization_endpoint`, `token_endpoint`, and (when
+  present) `registration_endpoint` and `device_authorization_endpoint` are all
+  on the origin the document was fetched from, and only when the declared
+  issuer is itself a valid issuer identifier (`https`, or loopback `http`; no
+  userinfo, query or fragment). Anything else is refused terminally, with no
+  fallback to a later discovery candidate. Every other discovery check stays
+  strict. Endpoints the client never calls (`jwks_uri`, `userinfo_endpoint`,
+  `revocation_endpoint`, `end_session_endpoint`) are not guarded.
+- Each acceptance logs a `tracing` warning naming the fetch URL, the expected
+  issuer and the declared issuer, which is truncated at 256 characters.
+- The declared issuer is returned as `metadata.issuer`. It therefore anchors
+  RFC 9207 `iss` validation and keys stored credentials.
+- A document whose issuer matches is handled the same way under both policies.
+- New example: `c12_oauth_issuer_mismatch_policy` runs offline and shows the
+  default refusal, the opt-in acceptance and the off-origin refusal.
+
+Semver: additive only (a new `#[non_exhaustive]` enum and two builder
+methods), so it is minor-compatible. This change does not bump any crate
+version.
+
 ### Added — visual testing for MCP Apps (Phase 130)
 
 A scenario file can now drive a real MCP App widget: open it in mcp-preview,

@@ -14,6 +14,28 @@ feature, and `mcp-preview` 0.4.0.
 
 ### Added
 
+- **`--oauth-trust-declared-issuer` lets OAuth login work behind an OAuth
+  proxy.** The flag is on `cargo pmcp auth login` and on every command that
+  uses the shared auth flags (`preview`, `test`, `connect`, `pentest`,
+  `loadtest`, ...). It accepts a discovery document whose `issuer` differs
+  from the origin it was fetched from. That is the shape of an OAuth proxy,
+  such as pmcp.run in front of Amazon Cognito, that serves its endpoints on
+  the MCP server's own host but declares the upstream provider's issuer.
+  - It relaxes RFC 8414 section 3.3 for that origin only. The authorization,
+    token, registration and device endpoints must all still be on it, and the
+    declared issuer must be a valid issuer identifier. Otherwise the login is
+    refused. All other discovery checks stay strict.
+  - It is off by default and can only be set on the command line, never from
+    an environment variable. Every sibling OAuth flag also reads a variable,
+    but a variable set once in CI or a shell profile would silently weaken the
+    OAuth mix-up defence for every login in that environment. Tests check that
+    the flag has no environment binding.
+  - `auth login` prints an "Issuer check: relaxed" line when the flag is set.
+    The credentials are stored under the declared issuer, so cached-token use
+    and `auth refresh` need no flag.
+  - Requires the `pmcp` release that adds
+    `OAuthHelper::with_issuer_mismatch_policy`. This crate's `pmcp`
+    requirement must be raised to that release when both are published.
 - **`cargo pmcp test run` drives visual scenarios.** A scenario with a UI step
   (`ui_open`, `ui_tap`, `ui_observe_*`, `model_turn`, `judge`) runs through
   mcp-preview, booted in-process on `127.0.0.1:0`, and one Chrome per run, with
