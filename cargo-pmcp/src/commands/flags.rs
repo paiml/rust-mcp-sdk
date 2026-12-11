@@ -5,7 +5,27 @@
 
 use anyhow::Result;
 use clap::{Args, ValueEnum};
+use pmcp::client::auth::IssuerMismatchPolicy;
 use std::fmt;
+
+/// Help text for `--oauth-trust-declared-issuer`, shared by `auth login` and
+/// every command that flattens [`AuthFlags`] so the two can never disagree.
+pub const TRUST_DECLARED_ISSUER_HELP: &str = "Accept an OAuth discovery document whose `issuer` \
+     differs from the origin it was fetched from, for an OAuth proxy (such as pmcp.run) that \
+     serves its endpoints on the MCP server's own host but declares its upstream identity \
+     provider's issuer. This relaxes RFC 8414 section 3.3 for that origin only: the \
+     authorization, token, registration and device endpoints must still all be on it, or the \
+     login is refused. Off by default, and deliberately not settable from an environment \
+     variable.";
+
+/// The SDK discovery policy for the `--oauth-trust-declared-issuer` flag value.
+pub const fn issuer_mismatch_policy_for(trust_declared_issuer: bool) -> IssuerMismatchPolicy {
+    if trust_declared_issuer {
+        IssuerMismatchPolicy::AcceptDeclared
+    } else {
+        IssuerMismatchPolicy::Strict
+    }
+}
 
 /// Output format for commands that support structured output.
 ///
@@ -277,6 +297,18 @@ mod tests {
             AuthMethod::OAuth { no_cache, .. } => assert!(no_cache),
             other => panic!("Expected OAuth variant, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn issuer_mismatch_policy_for_trust_declared_issuer_maps_both_ways() {
+        assert_eq!(
+            issuer_mismatch_policy_for(false),
+            IssuerMismatchPolicy::Strict
+        );
+        assert_eq!(
+            issuer_mismatch_policy_for(true),
+            IssuerMismatchPolicy::AcceptDeclared
+        );
     }
 
     #[test]

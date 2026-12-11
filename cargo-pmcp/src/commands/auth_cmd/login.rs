@@ -9,6 +9,7 @@ use pmcp::client::oauth::{OAuthConfig, OAuthHelper};
 use crate::commands::auth_cmd::cache::{
     current_unix_secs, normalize_server_key, open_store, report_migration, CLI_ACCOUNT_SCOPE,
 };
+use crate::commands::flags::{issuer_mismatch_policy_for, TRUST_DECLARED_ISSUER_HELP};
 use crate::commands::GlobalFlags;
 
 /// `cargo pmcp auth login <url> [flags]`
@@ -46,6 +47,15 @@ pub struct LoginArgs {
     /// Localhost port for the OAuth redirect callback.
     #[arg(long, env = "MCP_OAUTH_REDIRECT_PORT", default_value = "8080")]
     pub oauth_redirect_port: u16,
+
+    // Deliberately NO `env = ...` binding, unlike every sibling flag above.
+    // This flag relaxes the OAuth mix-up defence (RFC 8414 section 3.3). A
+    // variable set once in a CI configuration or a shell profile would silently
+    // relax it for every login in that environment; the relaxation must be
+    // visible on each command line that uses it. Asserted by
+    // `login_trust_declared_issuer_has_no_env_binding`.
+    #[arg(long, help = TRUST_DECLARED_ISSUER_HELP)]
+    pub oauth_trust_declared_issuer: bool,
 }
 
 /// Execute the `login` subcommand — run the OAuth flow and persist the result.
@@ -102,6 +112,24 @@ pub async fn execute(args: LoginArgs, global_flags: &GlobalFlags) -> Result<()> 
                 "(explicit — discovery uses this, not a value derived from the URL above)".dimmed()
             );
         }
+        // Stated because it relaxes a security check; an operator must be able
+        // to see that the relaxation is in effect for this run.
+        if args.oauth_trust_declared_issuer {
+            let origin_of = if args.oauth_issuer.is_some() {
+                "--oauth-issuer"
+            } else {
+                "the URL above"
+            };
+            println!(
+                "  Issuer check: {} {}",
+                "relaxed (--oauth-trust-declared-issuer)".bright_yellow(),
+                format!(
+                    "— a declared issuer is accepted for the discovery origin of {origin_of}; \
+                     endpoints off that origin are still refused"
+                )
+                .dimmed()
+            );
+        }
         println!();
     }
 
@@ -109,7 +137,8 @@ pub async fn execute(args: LoginArgs, global_flags: &GlobalFlags) -> Result<()> 
     let helper = OAuthHelper::new(config.clone())
         .context("OAuth setup failed")?
         .with_credential_store(store.clone())
-        .with_account_scope(CLI_ACCOUNT_SCOPE);
+        .with_account_scope(CLI_ACCOUNT_SCOPE)
+        .with_issuer_mismatch_policy(issuer_mismatch_policy_for(args.oauth_trust_declared_issuer));
     let result = helper
         .authorize_with_details()
         .await
@@ -198,5 +227,53 @@ mod tests {
             "claude-desktop",
         ]);
         assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn login_trust_declared_issuer_defaults_off_and_parses() {
+        use clap::Parser;
+        #[derive(clap::Parser)]
+        struct TestCli {
+            #[command(flatten)]
+            args: LoginArgs,
+        }
+        let off = TestCli::try_parse_from(["test-cli", "https://x.example"]).expect("parses");
+        assert!(!off.args.oauth_trust_declared_issuer);
+
+        let on = TestCli::try_parse_from([
+            "test-cli",
+            "https://x.example",
+            "--oauth-trust-declared-issuer",
+        ])
+        .expect("parses");
+        assert!(on.args.oauth_trust_declared_issuer);
+    }
+
+    /// The flag relaxes the OAuth mix-up defence, so it must never be settable
+    /// from the environment. The `oauth_issuer` row is a positive control: it
+    /// proves this probe CAN see an env binding, so a `None` above is a real
+    /// absence rather than a probe that sees nothing.
+    #[test]
+    fn login_trust_declared_issuer_has_no_env_binding() {
+        use clap::Args as _;
+        let command = LoginArgs::augment_args(clap::Command::new("t"));
+        let arg = |id: &str| {
+            command
+                .get_arguments()
+                .find(|arg| arg.get_id() == id)
+                .unwrap_or_else(|| panic!("argument {id} exists"))
+                .clone()
+        };
+
+        let trust = arg("oauth_trust_declared_issuer");
+        assert_eq!(trust.get_env(), None);
+        let help = trust.get_help().expect("help text").to_string();
+        assert!(help.contains("RFC 8414"), "{help}");
+        assert!(help.contains("origin"), "{help}");
+
+        assert_eq!(
+            arg("oauth_issuer").get_env(),
+            Some(std::ffi::OsStr::new("MCP_OAUTH_ISSUER"))
+        );
     }
 }
