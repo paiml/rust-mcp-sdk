@@ -744,9 +744,13 @@ async fn accept_declared_leaves_a_matching_issuer_document_exactly_as_strict_doe
     }
 }
 
+/// One malformed-metadata row: its label and the mutation that breaks the
+/// measured document.
+type MalformedRow = (&'static str, fn(&mut Value));
+
 #[tokio::test]
 async fn accept_declared_still_refuses_malformed_security_metadata() {
-    let rows: [(&str, fn(&mut Value)); 4] = [
+    let rows: [MalformedRow; 4] = [
         ("absent issuer", |document| {
             document
                 .as_object_mut()
