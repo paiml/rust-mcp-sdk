@@ -1,14 +1,14 @@
 ---
-gsd_state_version: 1.0
+gsd_state_version: "1.0"
 milestone: v2.7
 milestone_name: SEP-2640 Skills Conformance & Positioning (Phase 125+)
 current_phase: 126
 status: completed
 stopped_at: Phase 126 complete — all phases complete
-last_updated: "2026-09-04T22:32:35.569Z"
-last_activity: 2026-09-04
+last_updated: "2026-12-11T07:19:22.955Z"
+last_activity: 2026-09-06
 last_activity_desc: Phase 126 complete
-state_head: e30131292eaa9dd72b585405343bac424dc20397
+state_head: 0eb26f98dc7111864256b522c2fd7c74f827dff3
 progress:
   total_phases: 2
   completed_phases: 2
@@ -35,7 +35,7 @@ See: `.planning/PROJECT.md` · `.planning/ROADMAP.md` (collapsed at the v2.6 clo
 Phase: 126
 Plan: Not started
 Status: All phases complete
-Last activity: 2026-09-06 - Completed quick task 260906-lx3: widen the workbook dialect (ROUNDDOWN/MAX/MIN/XLOOKUP, exact-match enforcement)
+Last activity: 2026-12-10 - Completed quick task 261210-s4h: opt-in OAuth issuer-mismatch policy (AcceptDeclared)
 
 **Phase 125 close-out:** UAT 3/3 passed, verification `passed`, `threats_open: 0`. Three human
 decisions recorded — CR-01 accepted as a D-01-scoped residual risk (an advertised skills
@@ -608,6 +608,7 @@ yet. (Research flags per phase to be surfaced during `/gsd:plan-phase`.)
 | # | Description | Date | Commit | Directory |
 |---|-------------|------|--------|-----------|
 | 260906-lx3 | Widen the workbook dialect: add ROUNDDOWN/MAX/MIN, add a constrained XLOOKUP, and enforce the exact-match contract VLOOKUP/MATCH already claim | 2026-09-06 | c0d84d14 | [260906-lx3-widen-the-workbook-dialect-add-rounddown](./quick/260906-lx3-widen-the-workbook-dialect-add-rounddown/) |
+| 261210-s4h | Opt-in OAuth issuer-mismatch policy (AcceptDeclared) + --oauth-trust-declared-issuer for pmcp.run proxy discovery | 2026-12-10 | 0eb26f98 | [261210-s4h-opt-in-oauth-issuer-mismatch-policy-acce](./quick/261210-s4h-opt-in-oauth-issuer-mismatch-policy-acce/) |
 
 ## Deferred Items
 
