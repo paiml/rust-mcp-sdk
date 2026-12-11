@@ -16,7 +16,7 @@ use super::auth_cmd::cache::{
     is_near_expiry, load_for_server, normalize_server_key, open_store, refresh_through_sdk,
     REFRESH_WINDOW_SECS,
 };
-use super::flags::AuthMethod;
+use super::flags::{issuer_mismatch_policy_for, AuthMethod};
 
 /// Look up an access token for `mcp_server_url` in the shared credential store.
 ///
@@ -26,6 +26,11 @@ use super::flags::AuthMethod;
 /// Returns `Ok(None)` when:
 /// - the credential file does not exist, OR
 /// - nothing is stored for the normalized URL.
+///
+/// `--oauth-trust-declared-issuer` is deliberately not consulted here. A
+/// refresh seeds discovery from the RECORDED issuer — after an opt-in login,
+/// the issuer the proxy declared — and that issuer's own document matches
+/// itself under the default strict policy, so the relaxation is not needed.
 async fn try_cache_token(mcp_server_url: &str) -> Result<Option<String>> {
     let store = open_store();
     let key = normalize_server_key(mcp_server_url)?;
@@ -62,6 +67,9 @@ fn bearer_chain(access_token: String) -> Arc<HttpMiddlewareChain> {
 ///
 /// Centralizes `OAuthConfig` construction so that `resolve_auth_middleware`
 /// and `resolve_auth_header` share a single code path.
+///
+/// `trust_declared_issuer` selects the SDK's discovery issuer-mismatch policy
+/// (`--oauth-trust-declared-issuer`).
 fn build_oauth_helper(
     mcp_server_url: &str,
     client_id: &str,
@@ -69,6 +77,7 @@ fn build_oauth_helper(
     scopes: &[String],
     no_cache: bool,
     redirect_port: u16,
+    trust_declared_issuer: bool,
 ) -> Result<OAuthHelper> {
     let cache_file = if no_cache {
         None
@@ -85,7 +94,11 @@ fn build_oauth_helper(
         cache_file,
         redirect_port,
     };
-    OAuthHelper::new(config).map_err(|e| anyhow::anyhow!("OAuth setup failed: {e}"))
+    OAuthHelper::new(config)
+        .map_err(|e| anyhow::anyhow!("OAuth setup failed: {e}"))
+        .map(|helper| {
+            helper.with_issuer_mismatch_policy(issuer_mismatch_policy_for(trust_declared_issuer))
+        })
 }
 
 /// Convert an [`AuthMethod`] into an optional HTTP middleware chain.
@@ -116,6 +129,7 @@ pub async fn resolve_auth_middleware(
             scopes,
             no_cache,
             redirect_port,
+            trust_declared_issuer,
         } => {
             let helper = build_oauth_helper(
                 mcp_server_url,
@@ -124,6 +138,7 @@ pub async fn resolve_auth_middleware(
                 scopes,
                 *no_cache,
                 *redirect_port,
+                *trust_declared_issuer,
             )?;
             let chain = helper
                 .create_middleware_chain()
@@ -158,6 +173,7 @@ pub async fn resolve_auth_header(
             scopes,
             no_cache,
             redirect_port,
+            trust_declared_issuer,
         } => {
             let helper = build_oauth_helper(
                 mcp_server_url,
@@ -166,6 +182,7 @@ pub async fn resolve_auth_header(
                 scopes,
                 *no_cache,
                 *redirect_port,
+                *trust_declared_issuer,
             )?;
             let token = helper
                 .get_access_token()
@@ -190,5 +207,63 @@ mod cache_fallback_tests {
             .await
             .unwrap();
         assert!(result.is_none());
+    }
+}
+
+#[cfg(test)]
+mod trust_declared_issuer_wiring_tests {
+    use super::*;
+
+    /// An OAuth proxy's discovery document: served from `base`, declaring an
+    /// upstream Cognito issuer, with every contacted endpoint on `base`.
+    fn proxy_shape(base: &str) -> String {
+        serde_json::json!({
+            "issuer": "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_example",
+            "authorization_endpoint": format!("{base}/oauth2/authorize"),
+            "token_endpoint": format!("{base}/oauth2/token"),
+            "registration_endpoint": format!("{base}/oauth2/register"),
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "code_challenge_methods_supported": ["S256"],
+        })
+        .to_string()
+    }
+
+    /// `--oauth-trust-declared-issuer` on the shared auth flags reaches
+    /// discovery through `build_oauth_helper`, and its absence leaves the
+    /// default strict refusal in place. `no_cache` keeps the filesystem out and
+    /// a preset client id keeps DCR and the browser out.
+    #[tokio::test]
+    async fn build_oauth_helper_trust_declared_issuer_reaches_discovery() {
+        let mut server = mockito::Server::new_async().await;
+        let base = server.url();
+        for path in [
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/openid-configuration",
+        ] {
+            server
+                .mock("GET", path)
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body(proxy_shape(&base))
+                .expect_at_least(0)
+                .create_async()
+                .await;
+        }
+
+        let accepted = build_oauth_helper(&base, "preset-client", &None, &[], true, 8080, true)
+            .expect("helper")
+            .test_resolve_client_id_from_discovery()
+            .await
+            .expect("the opt-in must accept the proxy shape");
+        assert_eq!(accepted, "preset-client");
+
+        let refused = build_oauth_helper(&base, "preset-client", &None, &[], true, 8080, false)
+            .expect("helper")
+            .test_resolve_client_id_from_discovery()
+            .await
+            .expect_err("without the opt-in the proxy shape must be refused");
+        assert!(refused.to_string().contains("RFC 8414"), "{refused}");
     }
 }
