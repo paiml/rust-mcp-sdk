@@ -58,6 +58,53 @@ pub struct LoginArgs {
     pub oauth_trust_declared_issuer: bool,
 }
 
+/// Print the pre-flow banner: what is being logged in to, and every override
+/// that changes how discovery runs.
+///
+/// Split out of [`execute`] to keep that function within the cognitive
+/// complexity cap.
+fn print_login_header(args: &LoginArgs) {
+    println!();
+    println!("{}", "OAuth Login".bright_cyan().bold());
+    println!("  URL: {}", args.url.bright_white());
+    if let Some(ref n) = args.client {
+        println!("  Client name (DCR): {}", n.bright_white());
+    }
+    if args.oauth_client_id.is_some() {
+        println!("  Client ID: (pre-registered, DCR skipped)");
+    }
+    // Stated explicitly because it changes WHERE discovery goes and which
+    // value the RFC 8414 section 3.3 anchor check is applied to. An
+    // operator overriding discovery should see that the override took
+    // effect rather than having to infer it.
+    if let Some(ref issuer) = args.oauth_issuer {
+        println!(
+            "  Issuer: {} {}",
+            issuer.bright_white(),
+            "(explicit — discovery uses this, not a value derived from the URL above)".dimmed()
+        );
+    }
+    // Stated because it relaxes a security check; an operator must be able
+    // to see that the relaxation is in effect for this run.
+    if args.oauth_trust_declared_issuer {
+        let origin_of = if args.oauth_issuer.is_some() {
+            "--oauth-issuer"
+        } else {
+            "the URL above"
+        };
+        println!(
+            "  Issuer check: {} {}",
+            "relaxed (--oauth-trust-declared-issuer)".bright_yellow(),
+            format!(
+                "— a declared issuer is accepted for the discovery origin of {origin_of}; \
+                 endpoints off that origin are still refused"
+            )
+            .dimmed()
+        );
+    }
+    println!();
+}
+
 /// Execute the `login` subcommand — run the OAuth flow and persist the result.
 ///
 /// Persistence happens inside the SDK, through the store injected below: there
@@ -92,45 +139,7 @@ pub async fn execute(args: LoginArgs, global_flags: &GlobalFlags) -> Result<()> 
     };
 
     if global_flags.should_output() {
-        println!();
-        println!("{}", "OAuth Login".bright_cyan().bold());
-        println!("  URL: {}", args.url.bright_white());
-        if let Some(ref n) = args.client {
-            println!("  Client name (DCR): {}", n.bright_white());
-        }
-        if args.oauth_client_id.is_some() {
-            println!("  Client ID: (pre-registered, DCR skipped)");
-        }
-        // Stated explicitly because it changes WHERE discovery goes and which
-        // value the RFC 8414 section 3.3 anchor check is applied to. An
-        // operator overriding discovery should see that the override took
-        // effect rather than having to infer it.
-        if let Some(ref issuer) = args.oauth_issuer {
-            println!(
-                "  Issuer: {} {}",
-                issuer.bright_white(),
-                "(explicit — discovery uses this, not a value derived from the URL above)".dimmed()
-            );
-        }
-        // Stated because it relaxes a security check; an operator must be able
-        // to see that the relaxation is in effect for this run.
-        if args.oauth_trust_declared_issuer {
-            let origin_of = if args.oauth_issuer.is_some() {
-                "--oauth-issuer"
-            } else {
-                "the URL above"
-            };
-            println!(
-                "  Issuer check: {} {}",
-                "relaxed (--oauth-trust-declared-issuer)".bright_yellow(),
-                format!(
-                    "— a declared issuer is accepted for the discovery origin of {origin_of}; \
-                     endpoints off that origin are still refused"
-                )
-                .dimmed()
-            );
-        }
-        println!();
+        print_login_header(&args);
     }
 
     let store = open_store();
