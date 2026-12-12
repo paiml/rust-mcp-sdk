@@ -60,6 +60,8 @@ pub async fn execute(
         auth_header,
         oauth_config,
         widget_sandbox: !unsandboxed_widget,
+        frame_width: None,
+        dir: None,
     };
 
     if unsandboxed_widget {

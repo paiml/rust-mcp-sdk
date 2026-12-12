@@ -2224,7 +2224,17 @@
           document.querySelectorAll('.theme-toggle button').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.theme === this.theme);
           });
-          document.getElementById('locale').value = this.locale;
+          this.showLocale(this.locale);
+
+          // A configured width or direction (`cargo pmcp preview --width
+          // --dir`, G-130-R3-01/02) goes through the same path as a
+          // scenario's. Only the keys the config carries are passed, so an
+          // absent one leaves the default (fill the container; direction
+          // from the locale).
+          const env = {};
+          if (config.frame_width != null) env.width = config.frame_width;
+          if (config.dir != null) env.dir = config.dir;
+          if (Object.keys(env).length) this.applyEnvironment(env);
 
           if (config.initial_tool) {
             this.initialTool = config.initial_tool;
@@ -2263,6 +2273,21 @@
         } catch (e) {
           console.error('Failed to load config:', e);
         }
+      }
+
+      // Show `locale` in the #locale control, adding an option for it when the
+      // control has none (a configured `--locale he`, say). The option is
+      // built as text, never markup: the locale is free CLI text (CR-02).
+      showLocale(locale) {
+        const select = document.getElementById('locale');
+        const known = Array.from(select.options).some((o) => o.value === locale);
+        if (!known) {
+          const option = document.createElement('option');
+          option.value = locale;
+          option.textContent = locale;
+          select.appendChild(option);
+        }
+        select.value = locale;
       }
 
       async initSession() {

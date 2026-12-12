@@ -25,4 +25,4 @@ mod proxy;
 mod server;
 pub mod wasm_builder;
 
-pub use server::{OAuthPreviewConfig, PreviewConfig, PreviewMode, PreviewServer};
+pub use server::{OAuthPreviewConfig, PreviewConfig, PreviewMode, PreviewServer, TextDirection};

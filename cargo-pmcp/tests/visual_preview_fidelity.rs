@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use fixture_server::{start_fixture, FailMode, Fixture, SAVE_FAILURE_TEXT};
-use mcp_preview::{OAuthPreviewConfig, PreviewConfig, PreviewMode, PreviewServer};
+use mcp_preview::{OAuthPreviewConfig, PreviewConfig, PreviewMode, PreviewServer, TextDirection};
 use mcp_tester::visual::{launch_for_tests, ChromeUiDriver};
 use mcp_tester::visual_core::{
     BridgeLogSlice, EntryKind, HostEnvironment, LogEntry, SelectorError, SelectorErrorKind,
@@ -1355,16 +1355,26 @@ const PROBE_READY: &str = r#"[data-testid="probe"][data-rendered]"#;
 /// `examples/fixtures/visual/widgets`, and a Chrome driver with the host page
 /// open. Nothing is written.
 async fn probe_preview() -> Option<ChromeUiDriver> {
+    probe_preview_with(probe_config()).await
+}
+
+/// The preview configuration [`probe_preview`] boots: a dead MCP URL, port 0,
+/// the shipped fixture widgets, sandboxed; everything else default.
+fn probe_config() -> PreviewConfig {
     let widgets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("examples/fixtures/visual/widgets");
-    let (_url, driver) = boot_preview_with(PreviewConfig {
+    PreviewConfig {
         mcp_url: "http://127.0.0.1:9/mcp".into(),
         port: 0,
         widgets_dir: Some(widgets),
         widget_sandbox: true,
         ..PreviewConfig::default()
-    })
-    .await?;
+    }
+}
+
+/// [`probe_preview`] booted from `config` instead of the default probe config.
+async fn probe_preview_with(config: PreviewConfig) -> Option<ChromeUiDriver> {
+    let (_url, driver) = boot_preview_with(config).await?;
     Some(driver)
 }
 
@@ -1647,6 +1657,112 @@ async fn environment_rtl_locale_implies_rtl() {
     assert_eq!(
         wait_probe(&mut driver, "data-lang", "he-IL").await,
         json!("he-IL")
+    );
+    assert_eq!(
+        driver
+            .attr(PROBE_ROOT, "data-dir")
+            .await
+            .expect("read data-dir"),
+        json!("ltr"),
+        "an explicit direction wins over the locale"
+    );
+    driver.close().await.expect("close Chrome");
+}
+
+/// The value the host page's `#locale` control shows once the page has loaded
+/// its config.
+async fn locale_control(driver: &ChromeUiDriver) -> Value {
+    driver
+        .host_eval(
+            "(async () => { await window.previewRuntime.initDone; \
+             return document.getElementById('locale').value; })()",
+        )
+        .await
+        .expect("read the locale control")
+}
+
+/// G-130-R3-01/02 (130-26): a preview CONFIG (what `cargo pmcp preview --width
+/// --dir` builds) sizes and orients the widget from the first load, through
+/// `/api/config` and the same page code a scenario uses: the widget's
+/// `innerWidth` is the width, its document is `dir="rtl"`, and `ui/initialize`
+/// reports `containerDimensions`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn preview_config_width_and_dir_reach_widget() {
+    let Some(mut driver) = probe_preview_with(PreviewConfig {
+        frame_width: Some(320),
+        dir: Some(TextDirection::Rtl),
+        ..probe_config()
+    })
+    .await
+    else {
+        return;
+    };
+    open_probe(&mut driver).await;
+    assert_eq!(
+        wait_probe(&mut driver, "data-width", "320").await,
+        json!("320"),
+        "the widget sees a 320 px frame"
+    );
+    assert_eq!(
+        wait_probe(&mut driver, "data-dir", "rtl").await,
+        json!("rtl"),
+        "the widget document is right to left"
+    );
+    let ctx = init_host_context(&driver).await;
+    assert_eq!(
+        ctx["containerDimensions"]["width"],
+        json!(320),
+        "ui/initialize reports the width: {ctx:#}"
+    );
+    driver.close().await.expect("close Chrome");
+}
+
+/// G-130-R3-02 (130-26): a configured RTL locale (`--locale he`) implies rtl
+/// and shows in the locale control even when the control has no option for
+/// it; an explicit configured direction wins over the locale.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn preview_config_rtl_locale_implies_rtl() {
+    let Some(mut driver) = probe_preview_with(PreviewConfig {
+        locale: "he".into(),
+        ..probe_config()
+    })
+    .await
+    else {
+        return;
+    };
+    assert_eq!(
+        locale_control(&driver).await,
+        json!("he"),
+        "the locale control shows the configured locale"
+    );
+    open_probe(&mut driver).await;
+    assert_eq!(
+        wait_probe(&mut driver, "data-lang", "he").await,
+        json!("he")
+    );
+    assert_eq!(
+        wait_probe(&mut driver, "data-dir", "rtl").await,
+        json!("rtl"),
+        "an RTL locale implies rtl"
+    );
+    driver.close().await.expect("close Chrome");
+
+    let Some(mut driver) = probe_preview_with(PreviewConfig {
+        locale: "he".into(),
+        dir: Some(TextDirection::Ltr),
+        ..probe_config()
+    })
+    .await
+    else {
+        return;
+    };
+    open_probe(&mut driver).await;
+    assert_eq!(
+        wait_probe(&mut driver, "data-lang", "he").await,
+        json!("he"),
+        "positive control: the widget is loaded with the configured locale"
     );
     assert_eq!(
         driver

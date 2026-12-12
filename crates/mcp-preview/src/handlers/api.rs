@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use crate::proxy::{McpRequestError, ToolCallResult, ToolInfo};
-use crate::server::AppState;
+use crate::server::{AppState, TextDirection};
 
 /// Configuration response
 #[derive(Serialize)]
@@ -27,6 +27,13 @@ pub struct ConfigResponse {
     /// OAuth configuration for browser-based PKCE flow (null when OAuth not configured).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oauth_config: Option<OAuthConfigResponse>,
+    /// Widget frame width in CSS pixels (G-130-R3-01); omitted when unset, so
+    /// a default preview's config is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_width: Option<u32>,
+    /// Direction of the widget document (G-130-R3-02); omitted when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<TextDirection>,
 }
 
 /// OAuth configuration exposed to the browser.
@@ -90,6 +97,8 @@ fn config_response(config: &crate::server::PreviewConfig) -> ConfigResponse {
         invocation_keys,
         widget_sandbox: config.widget_sandbox,
         oauth_config,
+        frame_width: config.frame_width,
+        dir: config.dir,
     }
 }
 
@@ -569,6 +578,40 @@ fn enrich_value_meta_for_chatgpt(resource: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// G-130-R3-01/02 (130-26): `frame_width` and `dir` reach `/api/config`
+    /// only when set, so a default preview's config body is unchanged.
+    #[test]
+    fn config_reports_environment_only_when_set() {
+        let body = serde_json::to_value(config_response(&crate::server::PreviewConfig::default()))
+            .unwrap();
+        let obj = body.as_object().expect("a JSON object");
+        assert!(
+            obj.contains_key("widget_sandbox"),
+            "positive control: the body carries its usual keys: {body}"
+        );
+        assert!(!obj.contains_key("frame_width"), "no frame_width: {body}");
+        assert!(!obj.contains_key("dir"), "no dir: {body}");
+
+        let sized = crate::server::PreviewConfig {
+            frame_width: Some(390),
+            dir: Some(crate::server::TextDirection::Rtl),
+            ..Default::default()
+        };
+        let body = serde_json::to_value(config_response(&sized)).unwrap();
+        assert_eq!(body["frame_width"], json!(390));
+        assert_eq!(body["dir"], json!("rtl"));
+        let ltr = crate::server::PreviewConfig {
+            dir: Some(crate::server::TextDirection::Ltr),
+            ..Default::default()
+        };
+        let body = serde_json::to_value(config_response(&ltr)).unwrap();
+        assert_eq!(body["dir"], json!("ltr"));
+        assert!(
+            body.get("frame_width").is_none(),
+            "width stays unset: {body}"
+        );
+    }
 
     #[test]
     fn config_reports_widget_sandbox() {

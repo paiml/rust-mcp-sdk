@@ -9,6 +9,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
+use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -57,6 +58,19 @@ impl std::fmt::Display for PreviewMode {
     }
 }
 
+/// Text direction of the widget document (G-130-R3-02).
+///
+/// Serialized lowercase (`"ltr"`, `"rtl"`), the values of the HTML `dir`
+/// attribute the preview sets on the widget's `<html>` element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextDirection {
+    /// Left to right.
+    Ltr,
+    /// Right to left.
+    Rtl,
+}
+
 /// Configuration for the preview server
 #[derive(Debug, Clone)]
 pub struct PreviewConfig {
@@ -95,6 +109,19 @@ pub struct PreviewConfig {
     /// Set it to `false` only for legacy widgets that touch `window.parent`;
     /// `cargo pmcp preview --unsandboxed-widget` does that.
     pub widget_sandbox: bool,
+    /// Width of the widget frame in CSS pixels (G-130-R3-01). `None` (the
+    /// default) lets the frame fill its container, as before.
+    ///
+    /// The host page sizes the frame element, as a host constrains its iframe,
+    /// so the widget's `window.innerWidth` is this width, and the host context
+    /// reports it as `containerDimensions.width`. The page accepts 100..=4096
+    /// and ignores anything else. Its presets (320, 390, 700) are provisional:
+    /// the widths claude.ai and ChatGPT really give a widget are unmeasured.
+    pub frame_width: Option<u32>,
+    /// Direction of the widget document (G-130-R3-02). `None` (the default)
+    /// leaves it to the locale: a locale whose language is written right to
+    /// left (he, ar, fa, ur) implies `rtl`, any other sets no `dir` at all.
+    pub dir: Option<TextDirection>,
 }
 
 impl Default for PreviewConfig {
@@ -110,6 +137,8 @@ impl Default for PreviewConfig {
             auth_header: None,
             oauth_config: None,
             widget_sandbox: true,
+            frame_width: None,
+            dir: None,
         }
     }
 }
