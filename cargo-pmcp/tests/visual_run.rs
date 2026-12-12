@@ -1289,3 +1289,40 @@ async fn visual_run_widget_path_missing_exits_2() {
         "{report:#}"
     );
 }
+
+/// G-130-R3-03: the Podcast Coach harness states, shipped as a fixture,
+/// render and pass in real Chrome from one scenario file and one widget file,
+/// with no MCP server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_episode_states_serverless() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let fixtures = manifest_dir().join("examples/fixtures/visual");
+    let run = run_cli(
+        serverless_args(
+            Some(&fixtures.join("widgets")),
+            &fixtures.join("episode-states.visual.yaml"),
+            &["--format", "json"],
+        ),
+        target.path(),
+    )
+    .await;
+    if skipped_without_chrome(&run) {
+        return;
+    }
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["totals"]["pass"], 22, "{report:#}");
+    assert_eq!(report["totals"]["fail"], 0, "{report:#}");
+    assert_eq!(report["totals"]["selector_error"], 0, "{report:#}");
+    assert_eq!(report["totals"]["executed"], 22, "{report:#}");
+    let steps = statuses(&report);
+    assert_eq!(steps.len(), 22, "{report:#}");
+    assert!(
+        steps.iter().all(|(_, status)| status == "pass"),
+        "{steps:?}"
+    );
+    assert!(
+        !warnings(&report).iter().any(|w| w.contains("data-testid")),
+        "{report:#}"
+    );
+}
