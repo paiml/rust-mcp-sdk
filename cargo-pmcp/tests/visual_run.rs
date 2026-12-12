@@ -1227,9 +1227,11 @@ async fn visual_run_no_url_without_serverless_scenario_keeps_error() {
     let run = run_cli(serverless_args(None, &file, &[]), target.path()).await;
     assert_eq!(run.code, 1, "{}", describe(&run));
     assert_eq!(run.stdout, "", "{}", describe(&run));
+    // Only the error line is compared: with RUST_BACKTRACE set (the quality
+    // gate sets it) anyhow appends a stack backtrace after it.
     assert_eq!(
-        run.stderr.trim_end(),
-        "Error: Either a URL or --server must be specified",
+        run.stderr.lines().next(),
+        Some("Error: Either a URL or --server must be specified"),
         "{}",
         describe(&run)
     );
