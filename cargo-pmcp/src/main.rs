@@ -401,7 +401,8 @@ enum Commands {
     #[command(after_long_help = "Examples:
   cargo pmcp preview http://localhost:3000 --open
   cargo pmcp preview http://localhost:3000 --mode chatgpt --open
-  cargo pmcp preview http://localhost:3000 --widgets-dir ./widgets")]
+  cargo pmcp preview http://localhost:3000 --widgets-dir ./widgets
+  cargo pmcp preview http://localhost:3000 --width 320 --dir rtl")]
     Preview {
         /// URL of the running MCP server
         url: String,
@@ -443,10 +444,43 @@ enum Commands {
         #[arg(long)]
         unsandboxed_widget: bool,
 
+        /// Widget frame width in CSS pixels (100-4096); default: fill the preview
+        ///
+        /// The widget sees this as its window width and as containerDimensions.width
+        /// in its host context. Presets in the page: 320, 390, 700; these are
+        /// provisional, real host widths are unmeasured.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(100..=4096))]
+        width: Option<u32>,
+
+        /// Text direction of the widget document (ltr or rtl)
+        ///
+        /// An RTL --locale (he, ar, fa, ur) implies rtl unless --dir is given.
+        #[arg(long, value_enum)]
+        dir: Option<DirValue>,
+
         /// Authentication flags for the target MCP server
         #[command(flatten)]
         auth_flags: AuthFlags,
     },
+}
+
+/// `cargo pmcp preview --dir`: the text direction of the widget document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum DirValue {
+    /// Left to right
+    Ltr,
+    /// Right to left
+    Rtl,
+}
+
+impl DirValue {
+    /// The preview server's direction for this flag value.
+    fn into_text_direction(self) -> mcp_preview::TextDirection {
+        match self {
+            Self::Ltr => mcp_preview::TextDirection::Ltr,
+            Self::Rtl => mcp_preview::TextDirection::Rtl,
+        }
+    }
 }
 
 impl Commands {
@@ -737,6 +771,8 @@ fn dispatch_trait_based(command: Commands, global_flags: &GlobalFlags) -> Option
             widgets_dir,
             mode,
             unsandboxed_widget,
+            width,
+            dir,
             auth_flags,
         } => execute_preview(
             url,
@@ -748,6 +784,8 @@ fn dispatch_trait_based(command: Commands, global_flags: &GlobalFlags) -> Option
             widgets_dir,
             mode,
             unsandboxed_widget,
+            width,
+            dir.map(DirValue::into_text_direction),
             auth_flags,
             global_flags,
         ),
@@ -1054,6 +1092,8 @@ fn execute_preview(
     widgets_dir: Option<String>,
     mode: String,
     unsandboxed_widget: bool,
+    width: Option<u32>,
+    dir: Option<mcp_preview::TextDirection>,
     auth_flags: commands::flags::AuthFlags,
     global_flags: &GlobalFlags,
 ) -> Result<()> {
@@ -1068,6 +1108,8 @@ fn execute_preview(
         widgets_dir,
         mode,
         unsandboxed_widget,
+        width,
+        dir,
         &auth_flags,
         global_flags,
     ))

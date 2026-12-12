@@ -16,6 +16,8 @@ pub async fn execute(
     widgets_dir: Option<String>,
     mode: String,
     unsandboxed_widget: bool,
+    width: Option<u32>,
+    dir: Option<mcp_preview::TextDirection>,
     auth_flags: &AuthFlags,
     global_flags: &crate::commands::GlobalFlags,
 ) -> Result<()> {
@@ -25,13 +27,18 @@ pub async fn execute(
         mcp_preview::PreviewMode::Standard
     };
 
-    print_preview_header(
-        &url,
-        port,
-        widgets_dir.as_deref(),
-        &preview_mode,
-        global_flags,
-    );
+    if global_flags.should_output() {
+        for line in preview_header_lines(
+            &url,
+            port,
+            widgets_dir.as_deref(),
+            &preview_mode,
+            width,
+            dir,
+        ) {
+            println!("{line}");
+        }
+    }
 
     // Resolve authentication method from CLI flags
     let auth_method = auth_flags.resolve();
@@ -60,8 +67,8 @@ pub async fn execute(
         auth_header,
         oauth_config,
         widget_sandbox: !unsandboxed_widget,
-        frame_width: None,
-        dir: None,
+        frame_width: width,
+        dir,
     };
 
     if unsandboxed_widget {
@@ -86,38 +93,55 @@ pub async fn execute(
     mcp_preview::PreviewServer::start(config).await
 }
 
-/// Print the "Starting MCP Apps Preview" banner (URL + port + mode + widgets).
-fn print_preview_header(
+/// The "Starting MCP Apps Preview" banner (URL + port + mode + widgets), one
+/// entry per printed line. The frame width and the direction are named only
+/// when set, so a preview without `--width` and `--dir` prints what it always
+/// did.
+fn preview_header_lines(
     url: &str,
     port: u16,
     widgets_dir: Option<&str>,
     preview_mode: &mcp_preview::PreviewMode,
-    global_flags: &crate::commands::GlobalFlags,
-) {
-    if !global_flags.should_output() {
-        return;
-    }
-    println!("\n{}", "Starting MCP Apps Preview".bright_cyan().bold());
-    println!("{}", "─────────────────────────────────".bright_cyan());
-    println!("  {} MCP Server: {}", "→".blue(), url.bright_yellow());
-    println!(
-        "  {} Preview URL: {}",
-        "→".blue(),
-        format!("http://localhost:{}", port).bright_green()
-    );
+    width: Option<u32>,
+    dir: Option<mcp_preview::TextDirection>,
+) -> Vec<String> {
+    let mut lines = vec![
+        String::new(),
+        "Starting MCP Apps Preview".bright_cyan().bold().to_string(),
+        "─────────────────────────────────"
+            .bright_cyan()
+            .to_string(),
+        format!("  {} MCP Server: {}", "→".blue(), url.bright_yellow()),
+        format!(
+            "  {} Preview URL: {}",
+            "→".blue(),
+            format!("http://localhost:{}", port).bright_green()
+        ),
+    ];
     if let Some(dir) = widgets_dir {
-        println!(
+        lines.push(format!(
             "  {} Widgets Dir: {} (hot-reload)",
             "→".blue(),
             dir.bright_magenta()
-        );
+        ));
     }
     let mode_display = match preview_mode {
         mcp_preview::PreviewMode::ChatGpt => "ChatGPT Strict".bright_red().bold(),
         mcp_preview::PreviewMode::Standard => "Standard".bright_green().bold(),
     };
-    println!("  {} Mode:        {}", "→".blue(), mode_display);
-    println!();
+    lines.push(format!("  {} Mode:        {}", "→".blue(), mode_display));
+    if let Some(width) = width {
+        lines.push(format!("  {} Frame width: {} px", "→".blue(), width));
+    }
+    if let Some(dir) = dir {
+        let name = match dir {
+            mcp_preview::TextDirection::Ltr => "ltr",
+            mcp_preview::TextDirection::Rtl => "rtl",
+        };
+        lines.push(format!("  {} Direction: {}", "→".blue(), name));
+    }
+    lines.push(String::new());
+    lines
 }
 
 /// Attempt OIDC discovery for the browser OAuth PKCE flow. Returns None on
@@ -282,6 +306,54 @@ fn require_web_endpoint(field: &str, value: &str) -> Result<String> {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// The bytes [`preview_header_lines`] prints, one `println!` per line.
+    fn printed(lines: &[String]) -> String {
+        lines.iter().map(|l| format!("{l}\n")).collect()
+    }
+
+    /// G-130-R3-01/02 (130-26): the header names the frame width and the
+    /// direction only when they are set; with neither it is byte-identical to
+    /// the header at 8770ffde, captured (NO_COLOR) from the unchanged binary
+    /// as `cargo-pmcp pmcp preview http://127.0.0.1:9/mcp --port 18765`
+    /// (W/target/phase-130/130-26-header-before.txt).
+    #[test]
+    fn preview_header_shows_environment_only_when_set() {
+        colored::control::set_override(false);
+        let standard = mcp_preview::PreviewMode::Standard;
+        let before = "\nStarting MCP Apps Preview\n\
+                      ─────────────────────────────────\n  \
+                      → MCP Server: http://127.0.0.1:9/mcp\n  \
+                      → Preview URL: http://localhost:18765\n  \
+                      → Mode:        Standard\n\n";
+        let plain =
+            preview_header_lines("http://127.0.0.1:9/mcp", 18765, None, &standard, None, None);
+        assert_eq!(printed(&plain), before, "the default header is unchanged");
+
+        let set = preview_header_lines(
+            "http://127.0.0.1:9/mcp",
+            18765,
+            None,
+            &standard,
+            Some(320),
+            Some(mcp_preview::TextDirection::Rtl),
+        );
+        let set = printed(&set);
+        assert!(set.contains("Frame width: 320 px"), "{set}");
+        assert!(set.contains("Direction: rtl"), "{set}");
+        assert!(set.starts_with(before.trim_end_matches('\n')), "{set}");
+
+        let dir_only = printed(&preview_header_lines(
+            "http://127.0.0.1:9/mcp",
+            18765,
+            None,
+            &standard,
+            None,
+            Some(mcp_preview::TextDirection::Ltr),
+        ));
+        assert!(dir_only.contains("Direction: ltr"), "{dir_only}");
+        assert!(!dir_only.contains("Frame width"), "{dir_only}");
+    }
 
     /// A one-shot HTTP server on `127.0.0.1:0` that answers its first request
     /// with `body` as JSON, then closes. Returns its base URL.

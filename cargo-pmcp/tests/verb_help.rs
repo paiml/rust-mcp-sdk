@@ -297,3 +297,115 @@ fn package_help_carries_the_three_direction_preamble() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// `cargo pmcp preview --width` and `--dir` (Phase 130 plan 26, G-130-R3-01 and
+// G-130-R3-02). They live in this file, not a new one, because this binary is
+// the one `make test-cargo-pmcp-integration` names (see the header): a new file
+// would run in no gate.
+// ---------------------------------------------------------------------------
+
+/// Render `cargo pmcp preview --help` (the long help) and return its stdout.
+fn preview_help() -> String {
+    let output = Command::cargo_bin("cargo-pmcp")
+        .expect("cargo-pmcp binary must be available")
+        .args(["preview", "--help"])
+        .output()
+        .expect("`preview --help` must run");
+    assert!(
+        output.status.success(),
+        "`preview --help` exited non-zero: {:?}",
+        output.status
+    );
+    String::from_utf8(output.stdout).expect("`preview --help` must emit UTF-8")
+}
+
+/// The help text of the option `flag` (`--width`): from its own line up to the
+/// next option line, so a word elsewhere in the help cannot satisfy a check.
+fn option_help(help: &str, flag: &str) -> String {
+    let lines: Vec<&str> = help.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| {
+            let t = l.trim_start();
+            t.starts_with(flag) && t[flag.len()..].starts_with([' ', '='].as_slice())
+        })
+        .unwrap_or_else(|| panic!("`preview --help` has no `{flag}` option line:\n{help}"));
+    let mut block = vec![lines[start]];
+    for line in &lines[start + 1..] {
+        if line.trim_start().starts_with('-') {
+            break;
+        }
+        block.push(line);
+    }
+    block.join("\n")
+}
+
+/// `preview --help` lists `--width` (naming its range and that the page's
+/// presets are provisional) and `--dir` (naming `ltr` and `rtl`).
+#[test]
+fn preview_help_lists_width_and_dir() {
+    let help = preview_help();
+    let width = option_help(&help, "--width");
+    for needle in ["100", "4096", "provisional"] {
+        assert!(
+            width.contains(needle),
+            "the `--width` help must name {needle:?}:\n{width}"
+        );
+    }
+    let dir = option_help(&help, "--dir");
+    for needle in ["ltr", "rtl"] {
+        assert!(
+            dir.contains(needle),
+            "the `--dir` help must name {needle:?}:\n{dir}"
+        );
+    }
+    assert!(
+        option_help(&help, "--theme").contains("theme"),
+        "positive control: the existing --theme option still renders"
+    );
+}
+
+/// An out-of-range `--width` is refused by clap (exit 2) before anything runs.
+#[test]
+fn preview_rejects_out_of_range_width() {
+    let output = Command::cargo_bin("cargo-pmcp")
+        .expect("cargo-pmcp binary must be available")
+        .args(["preview", "http://127.0.0.1:9/mcp", "--width", "50"])
+        .timeout(std::time::Duration::from_secs(30))
+        .output()
+        .expect("`preview --width 50` must run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("--width"),
+        "stderr names --width:\n{stderr}"
+    );
+    // A value error, not "unexpected argument": the flag exists and its range
+    // refused 50.
+    assert!(
+        stderr.contains("invalid value") && stderr.contains("100..=4096"),
+        "clap refuses the value by its range:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("Starting MCP Apps Preview"),
+        "nothing started:\n{stdout}"
+    );
+}
+
+/// An unknown `--dir` is refused by clap (exit 2), listing the accepted values.
+#[test]
+fn preview_rejects_unknown_dir() {
+    let output = Command::cargo_bin("cargo-pmcp")
+        .expect("cargo-pmcp binary must be available")
+        .args(["preview", "http://127.0.0.1:9/mcp", "--dir", "up"])
+        .timeout(std::time::Duration::from_secs(30))
+        .output()
+        .expect("`preview --dir up` must run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr:\n{stderr}");
+    for needle in ["ltr", "rtl"] {
+        assert!(stderr.contains(needle), "stderr lists {needle}:\n{stderr}");
+    }
+}
