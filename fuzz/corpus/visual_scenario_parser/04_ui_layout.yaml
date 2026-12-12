@@ -1,0 +1,28 @@
+name: ui layout checks
+selectors:
+  root: '[data-testid="root"]'
+  card: '[data-testid="card-{n}"]'
+  title: '[data-testid="title"]'
+viewport: { width: 640, height: 480 }
+steps:
+  - name: open the widget
+    operation: { type: ui_open, tool: show_cards, arguments: { n: "${n}" }, ready: root }
+  - name: whole widget at a narrow width
+    operation:
+      type: ui_layout
+      viewport: { width: 320 }
+      checks:
+        - { check: root_overflow }
+        - { check: interactive_visible }
+        - { check: tap_targets, min_tap_px: 24 }
+        - { check: clamp, target: title, max_lines: 2 }
+        - { check: accessible_names }
+  - name: one card
+    operation:
+      type: ui_layout
+      target: card
+      with: { n: 2 }
+      checks: [{ check: root_overflow }, { check: tap_targets, min_tap_px: 44 }]
+    assertions:
+      - { type: equals, path: "count", value: 0 }
+      - { type: exists, path: "findings[0].measured" }

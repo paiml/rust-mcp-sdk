@@ -41,6 +41,10 @@
 //! 4. `substitute_str`, `substitute_json`, `interpolate_assertion`,
 //!    `get_value_at_path` and `evaluate_assertion` return without panicking in
 //!    both `SubstitutionMode::Legacy` and `SubstitutionMode::Visual`.
+//! 5. (130-27) When a scenario with a `ui_layout` step validates, the step's
+//!    `target` and every `clamp` check's `target` are selector names of the
+//!    scenario, and every threshold lies in its range (`MIN_TAP_PX_RANGE`,
+//!    `MAX_LINES_RANGE`).
 //!
 //! # Seeds
 //!
@@ -57,7 +61,9 @@ use mcp_tester::assertions::{
     evaluate_assertion, get_value_at_path, interpolate_assertion, substitute_json, substitute_str,
     SubstitutionMode,
 };
-use mcp_tester::scenario::{Assertion, Operation, TestStep};
+use mcp_tester::scenario::{
+    Assertion, LayoutCheck, Operation, TestStep, MAX_LINES_RANGE, MIN_TAP_PX_RANGE,
+};
 use mcp_tester::visual_core::{path_slug, resolve_selector, MAX_SLUG_LEN};
 use mcp_tester::TestScenario;
 use serde_json::{json, Value};
@@ -110,7 +116,9 @@ fn variables_for(scenario: &TestScenario) -> HashMap<String, Value> {
 }
 
 fn check_scenario(scenario: &TestScenario, response: &Value) {
-    let _ = scenario.validate();
+    if scenario.validate().is_ok() {
+        check_valid_layouts(scenario);
+    }
     let _ = scenario.requires_ui();
     let _ = scenario.first_ui_step();
     let vars = variables_for(scenario);
@@ -154,11 +162,53 @@ fn step_with(op: &Operation) -> BTreeMap<String, Value> {
         Operation::UiTap { with_, .. }
         | Operation::UiObserveStates { with_, .. }
         | Operation::UiObserveAttr { with_, .. }
-        | Operation::UiObserveText { with_, .. } => Some(with_.clone()),
+        | Operation::UiObserveText { with_, .. }
+        | Operation::UiLayout { with_, .. } => Some(with_.clone()),
         _ => None,
     };
     own.filter(|m| !m.is_empty())
         .unwrap_or_else(|| BTreeMap::from([("n".to_string(), json!(1))]))
+}
+
+/// Invariant 5: what a valid scenario's `ui_layout` steps name exists, and
+/// every threshold is in range.
+fn check_valid_layouts(scenario: &TestScenario) {
+    let steps = scenario
+        .setup
+        .iter()
+        .chain(scenario.steps.iter())
+        .chain(scenario.cleanup.iter());
+    for step in steps {
+        let Operation::UiLayout { target, checks, .. } = &step.operation else {
+            continue;
+        };
+        if let Some(target) = target {
+            assert!(
+                scenario.selectors.contains_key(target),
+                "step {:?}: target {target:?} is not a selector name",
+                step.name
+            );
+        }
+        for check in checks {
+            match check {
+                LayoutCheck::Clamp { target, max_lines } => {
+                    assert!(
+                        scenario.selectors.contains_key(target),
+                        "step {:?}: clamp target {target:?} is not a selector name",
+                        step.name
+                    );
+                    assert!(MAX_LINES_RANGE.contains(max_lines), "max_lines {max_lines}");
+                },
+                LayoutCheck::TapTargets { min_tap_px } => {
+                    assert!(
+                        MIN_TAP_PX_RANGE.contains(min_tap_px),
+                        "min_tap_px {min_tap_px}"
+                    );
+                },
+                _ => {},
+            }
+        }
+    }
 }
 
 /// Every JSON value an operation carries that interpolation reaches.

@@ -633,3 +633,277 @@ mod visual_decisions {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Phase 130-27 (VIS-22): the round-3 scenario format. The widget form of
+// `ui_open` (130-23), the host environment (130-25) and the `ui_layout` step
+// (130-27): what validates, what round-trips, and that a scenario using none
+// of them serializes exactly as it did before round 3.
+// ---------------------------------------------------------------------------
+
+mod visual_format {
+    use mcp_tester::scenario::{
+        LayoutCheck, Operation, TestScenario, Viewport, MAX_FRAME_PX, MAX_LINES_RANGE,
+        MIN_FRAME_PX, MIN_TAP_PX_RANGE,
+    };
+    use proptest::prelude::*;
+    use serde_json::{json, Map, Value};
+    use std::collections::BTreeSet;
+
+    /// The keys round 3 added to the format: none may appear in a scenario
+    /// that does not use them.
+    const ROUND_3_KEYS: [&str; 9] = [
+        "ui_layout",
+        "checks",
+        "viewport",
+        "theme",
+        "dir",
+        "widget",
+        "result",
+        "malformed_result",
+        "loading",
+    ];
+
+    /// A scenario from its JSON form: selectors `probe` and `title`, then
+    /// `steps`, with the scenario-level `extra` keys merged in.
+    fn scenario(steps: Vec<Value>, extra: Map<String, Value>) -> TestScenario {
+        let mut doc = json!({
+            "name": "round 3",
+            "selectors": {
+                "probe": "[data-testid=\"probe\"]",
+                "title": "[data-testid=\"title\"]",
+            },
+            "steps": steps,
+        });
+        doc.as_object_mut().unwrap().extend(extra);
+        serde_json::from_value(doc).expect("the generated scenario parses")
+    }
+
+    fn step(name: &str, operation: Value) -> Value {
+        json!({ "name": name, "operation": operation })
+    }
+
+    /// A tool-form open of `probe`
+    fn tool_open() -> Value {
+        step(
+            "open",
+            json!({ "type": "ui_open", "tool": "show", "ready": "probe" }),
+        )
+    }
+
+    /// Every object key in `value`, at any depth
+    fn keys(value: &Value, out: &mut BTreeSet<String>) {
+        match value {
+            Value::Object(map) => {
+                for (k, v) in map {
+                    out.insert(k.clone());
+                    keys(v, out);
+                }
+            },
+            Value::Array(items) => items.iter().for_each(|v| keys(v, out)),
+            _ => {},
+        }
+    }
+
+    fn in_frame(px: u32) -> bool {
+        (MIN_FRAME_PX..=MAX_FRAME_PX).contains(&px)
+    }
+
+    /// Frame sizes around and well beyond both bounds
+    fn frame_px() -> impl Strategy<Value = u32> {
+        prop_oneof![
+            0u32..=200,
+            4000u32..=4200,
+            MIN_FRAME_PX..=MAX_FRAME_PX,
+            Just(u32::MAX),
+        ]
+    }
+
+    /// A layout check with in-range thresholds; clamp targets are selector
+    /// names of [`scenario`].
+    fn any_check() -> impl Strategy<Value = LayoutCheck> {
+        prop_oneof![
+            Just(LayoutCheck::RootOverflow {}),
+            Just(LayoutCheck::InteractiveVisible {}),
+            MIN_TAP_PX_RANGE.prop_map(|min_tap_px| LayoutCheck::TapTargets { min_tap_px }),
+            (
+                prop::sample::select(vec!["probe", "title"]),
+                MAX_LINES_RANGE
+            )
+                .prop_map(|(target, max_lines)| LayoutCheck::Clamp {
+                    target: target.to_string(),
+                    max_lines,
+                }),
+            Just(LayoutCheck::AccessibleNames {}),
+        ]
+    }
+
+    /// A pre-round-3 operation: JSON-only or W6-W8 visual
+    fn legacy_operation(visual: bool) -> BoxedStrategy<Value> {
+        let name = "[a-z]{1,10}";
+        if visual {
+            prop_oneof![
+                Just(json!({ "type": "ui_tap", "target": "probe" })),
+                Just(json!({ "type": "ui_observe_text", "target": "title" })),
+                name.prop_map(
+                    |attr| json!({ "type": "ui_observe_attr", "target": "probe", "attr": attr })
+                ),
+                name.prop_map(
+                    |attr| json!({ "type": "ui_observe_states", "target": "probe", "attr": attr })
+                ),
+                name.prop_map(|m| json!({ "type": "ui_observe_bridge", "method": m })),
+            ]
+            .boxed()
+        } else {
+            prop_oneof![
+                (name, "k_[a-z]{1,6}", any::<i64>()).prop_map(|(tool, k, v)| json!({
+                    "type": "tool_call", "tool": tool, "arguments": { k: v }
+                })),
+                Just(json!({ "type": "list_tools" })),
+                name.prop_map(
+                    |uri| json!({ "type": "read_resource", "uri": format!("file://{uri}") })
+                ),
+            ]
+            .boxed()
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// FALSIFY (130-23 widget form): a `ui_open` validates exactly when it
+        /// has one source and the deliveries its form allows: none for
+        /// `tool`, exactly one of result, malformed_result and loading for
+        /// `widget`.
+        #[test]
+        fn prop_ui_open_exactly_one_source_and_delivery(
+            has_tool in any::<bool>(),
+            has_widget in any::<bool>(),
+            result in any::<bool>(),
+            malformed in any::<bool>(),
+            loading in any::<bool>(),
+        ) {
+            let mut open = json!({ "type": "ui_open", "ready": "probe" });
+            let op = open.as_object_mut().unwrap();
+            if has_tool { op.insert("tool".into(), json!("show")); }
+            if has_widget { op.insert("widget".into(), json!("ui://app/probe")); }
+            if result { op.insert("result".into(), json!({ "structuredContent": { "n": 1 } })); }
+            if malformed { op.insert("malformed_result".into(), json!({ "content": "x" })); }
+            if loading { op.insert("loading".into(), json!(true)); }
+            let deliveries = [result, malformed, loading].iter().filter(|d| **d).count();
+            let expected = match (has_tool, has_widget) {
+                (true, false) => deliveries == 0,
+                (false, true) => deliveries == 1,
+                _ => false,
+            };
+            let s = scenario(vec![step("open", open)], Map::new());
+            prop_assert_eq!(s.validate().is_ok(), expected, "{:?}", s.validate().err());
+        }
+
+        /// FALSIFY (130-25 and 130-27): a scenario `viewport` and a
+        /// `ui_layout` step `viewport` validate exactly when the width, and
+        /// the height when given, lie in MIN_FRAME_PX..=MAX_FRAME_PX.
+        #[test]
+        fn prop_environment_bounds(
+            width in frame_px(),
+            height in prop::option::of(frame_px()),
+            on_step in any::<bool>(),
+        ) {
+            let viewport = serde_json::to_value(Viewport { width, height }).unwrap();
+            let expected = in_frame(width) && height.is_none_or(in_frame);
+            let layout = json!({ "type": "ui_layout", "checks": [{ "check": "root_overflow" }] });
+            let s = if on_step {
+                let mut layout = layout;
+                layout["viewport"] = viewport;
+                scenario(vec![tool_open(), step("layout", layout)], Map::new())
+            } else {
+                let mut extra = Map::new();
+                extra.insert("viewport".into(), viewport);
+                scenario(vec![tool_open(), step("layout", layout)], extra)
+            };
+            let verdict = s.validate();
+            prop_assert_eq!(verdict.is_ok(), expected, "{:?}", verdict.err());
+        }
+
+        /// A `ui_layout` step of any in-range checks serializes to YAML,
+        /// parses back to the same checks and validates.
+        #[test]
+        fn prop_ui_layout_round_trips(
+            checks in prop::collection::vec(any_check(), 1..6),
+            target in prop::option::of(prop::sample::select(vec!["probe", "title"])),
+            viewport in prop::option::of((MIN_FRAME_PX..=MAX_FRAME_PX, prop::option::of(MIN_FRAME_PX..=MAX_FRAME_PX))),
+        ) {
+            let mut layout = json!({ "type": "ui_layout", "checks": checks });
+            if let Some(target) = target { layout["target"] = json!(target); }
+            if let Some((width, height)) = viewport {
+                layout["viewport"] = serde_json::to_value(Viewport { width, height }).unwrap();
+            }
+            let s = scenario(vec![tool_open(), step("layout", layout)], Map::new());
+            prop_assert!(s.validate().is_ok(), "{:?}", s.validate().err());
+            let yaml = serde_yaml::to_string(&s).unwrap();
+            let back: TestScenario = serde_yaml::from_str(&yaml).expect("re-parse");
+            prop_assert!(back.validate().is_ok());
+            let Operation::UiLayout { checks: got, target: got_target, viewport: got_viewport, .. } =
+                &back.steps[1].operation else {
+                return Err(TestCaseError::fail("not a ui_layout after the round trip"));
+            };
+            prop_assert_eq!(got, &checks);
+            prop_assert_eq!(got_target.as_deref(), target);
+            prop_assert_eq!(*got_viewport, viewport.map(|(width, height)| Viewport { width, height }));
+            prop_assert_eq!(serde_yaml::to_string(&back).unwrap(), yaml);
+        }
+
+        /// FALSIFY (owner decision 5): any `min_tap_px` or `max_lines`
+        /// outside its range fails validation naming the field; any inside
+        /// passes.
+        #[test]
+        fn prop_layout_threshold_bounds(
+            value in prop_oneof![0u32..=210, Just(u32::MAX)],
+            clamp in any::<bool>(),
+        ) {
+            let (check, field, range) = if clamp {
+                (json!({ "check": "clamp", "target": "title", "max_lines": value }), "max_lines", MAX_LINES_RANGE)
+            } else {
+                (json!({ "check": "tap_targets", "min_tap_px": value }), "min_tap_px", MIN_TAP_PX_RANGE)
+            };
+            let layout = json!({ "type": "ui_layout", "checks": [check] });
+            let s = scenario(vec![tool_open(), step("layout", layout)], Map::new());
+            match s.validate() {
+                Ok(()) => prop_assert!(range.contains(&value), "{field} {value} passed"),
+                Err(e) => {
+                    prop_assert!(!range.contains(&value), "{field} {value} failed: {e:#}");
+                    prop_assert!(format!("{e:#}").contains(field), "{e:#}");
+                },
+            }
+        }
+
+        /// A legacy (JSON-only) or W6-W8 (tool-form visual) scenario that uses
+        /// no round-3 field serializes without any round-3 key, and
+        /// serializes identically after a round trip.
+        #[test]
+        fn prop_scenarios_without_new_fields_serialize_unchanged(
+            visual in any::<bool>(),
+            ops in prop::collection::vec(any::<bool>(), 1..6),
+            seed in prop::collection::vec(legacy_operation(false), 6),
+            seed_ui in prop::collection::vec(legacy_operation(true), 6),
+        ) {
+            let mut steps = Vec::new();
+            if visual { steps.push(tool_open()); }
+            for (i, _) in ops.iter().enumerate() {
+                let op = if visual { seed_ui[i].clone() } else { seed[i].clone() };
+                steps.push(step(&format!("step {i}"), op));
+            }
+            let s = scenario(steps, Map::new());
+            prop_assert!(s.validate().is_ok(), "{:?}", s.validate().err());
+            let out = serde_json::to_value(&s).unwrap();
+            let mut found = BTreeSet::new();
+            keys(&out, &mut found);
+            for key in ROUND_3_KEYS {
+                prop_assert!(!found.contains(key), "`{key}` serialized: {out}");
+            }
+            prop_assert!(!out.to_string().contains("\"ui_layout\""), "{out}");
+            let back: TestScenario = serde_json::from_value(out.clone()).unwrap();
+            prop_assert_eq!(serde_json::to_value(&back).unwrap(), out);
+        }
+    }
+}

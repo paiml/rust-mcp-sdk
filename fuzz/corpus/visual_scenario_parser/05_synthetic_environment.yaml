@@ -1,0 +1,40 @@
+name: synthetic results in a dark rtl frame
+selectors:
+  root: '[data-testid="root"]'
+  error: '[data-testid="error"]'
+  spinner: '[data-testid="spinner"]'
+viewport: { width: 400, height: 300 }
+theme: dark
+dir: rtl
+steps:
+  - name: render a result
+    operation:
+      type: ui_open
+      widget: ui://app/cards
+      result:
+        structuredContent: { items: [{ id: "ep-1", title: "${s}" }] }
+        content: [{ type: text, text: "one item" }]
+        _meta: { "openai/outputTemplate": "ui://app/cards" }
+      ready: root
+  - name: render an error result
+    operation:
+      type: ui_open
+      widget: ui://app/cards
+      result: { content: [{ type: text, text: "failed" }], isError: true }
+      ready: error
+  - name: malformed result
+    operation:
+      type: ui_open
+      widget: ui://app/cards
+      malformed_result: { structuredContent: "not an object", content: 7 }
+      ready: root
+  - name: loading state
+    operation: { type: ui_open, widget: ui://app/cards, loading: true, ready: spinner }
+  - name: a widget file
+    operation:
+      type: ui_open
+      widget: widgets/cards.html
+      result: { structuredContent: {} }
+      ready: root
+    assertions:
+      - { type: exists, path: "text" }
