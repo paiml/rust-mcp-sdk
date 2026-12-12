@@ -222,6 +222,13 @@ impl ChromeUiDriver {
         eval_host(&self.page()?, js).await
     }
 
+    /// Evaluate a read-only expression in the live widget document (tests
+    /// and diagnostics only; never used to act on the widget).
+    pub async fn widget_eval(&mut self, js: &str) -> anyhow::Result<Value> {
+        let (page, ctx) = self.widget().await?;
+        eval_in(&page, ctx, js).await
+    }
+
     /// How many pages the browser has open.
     pub async fn open_page_count(&self) -> anyhow::Result<usize> {
         Ok(self.browser()?.pages().await?.len())
@@ -1098,6 +1105,58 @@ document.getElementById('execute-btn').addEventListener('click', () => {{
         assert_eq!(observed["findings"], serde_json::json!([]));
         assert_eq!(observed["width"], 600, "{observed}");
         d.close().await.unwrap();
+    }
+
+    /// G-130-R3-04 (130-27, T-130-108): the layout script reads geometry and
+    /// computed styles only. Positive control: it does read
+    /// `getBoundingClientRect`. It names no DOM, style, scroll or focus write,
+    /// and it is plain ASCII, so no invisible or bidi character hides in it.
+    #[test]
+    fn layout_js_is_read_only() {
+        assert!(
+            LAYOUT_JS.contains("getBoundingClientRect"),
+            "positive control: the layout script measures geometry"
+        );
+        assert!(
+            LAYOUT_JS.contains("getComputedStyle"),
+            "positive control: the layout script reads computed styles"
+        );
+        for write in [
+            "appendChild",
+            "removeChild",
+            "insertBefore",
+            "replaceChild",
+            "replaceChildren",
+            "setAttribute",
+            "removeAttribute",
+            "toggleAttribute",
+            "innerHTML",
+            "outerHTML =",
+            "textContent =",
+            "innerText =",
+            ".style.",
+            "dataset",
+            "classList",
+            "scrollTo",
+            "scrollBy",
+            "scrollIntoView",
+            "scrollTop =",
+            "scrollLeft =",
+            "focus(",
+            "blur(",
+            "click(",
+            "dispatchEvent",
+            "document.write",
+        ] {
+            assert!(
+                !LAYOUT_JS.contains(write),
+                "the layout script must not contain `{write}`"
+            );
+        }
+        assert!(
+            LAYOUT_JS.is_ascii(),
+            "the layout script must be plain ASCII"
+        );
     }
 
     /// Parts that all succeed, for the evidence tests to break one at a time.

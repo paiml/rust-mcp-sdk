@@ -359,7 +359,34 @@ pub enum LayoutCheck {
     /// The scope is wider than its box (`scrollWidth > clientWidth`); the
     /// elements that cross its edge, outside any scroller, are listed
     RootOverflow {},
+    /// A rendered interactive element is cut off by an ancestor whose
+    /// overflow is `hidden` or `clip`, or lies left or right of the frame
+    /// outside any horizontal scroller (at least 1 CSS pixel)
+    InteractiveVisible {},
+    /// A rendered interactive element whose smaller side is below
+    /// `min_tap_px` CSS pixels (`MIN_TAP_PX_RANGE`)
+    TapTargets {
+        /// The smallest tap size accepted, in CSS pixels
+        min_tap_px: u32,
+    },
+    /// An element of the `target` selector name (at least one match) taller
+    /// than `max_lines` line boxes (`MAX_LINES_RANGE`)
+    Clamp {
+        /// The selector name of the elements to measure
+        target: String,
+        /// The most line boxes accepted
+        max_lines: u32,
+    },
+    /// A rendered interactive element without an accessible name (an
+    /// approximation of the accessible-name computation)
+    AccessibleNames {},
 }
+
+/// The `min_tap_px` values a `tap_targets` check accepts, in CSS pixels.
+pub const MIN_TAP_PX_RANGE: std::ops::RangeInclusive<u32> = 1..=200;
+
+/// The `max_lines` values a `clamp` check accepts.
+pub const MAX_LINES_RANGE: std::ops::RangeInclusive<u32> = 1..=100;
 
 /// One scripted tool call that stands in for a model's action in preview
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -452,7 +479,14 @@ impl Operation {
             | Self::UiObserveStates { target, .. }
             | Self::UiObserveAttr { target, .. }
             | Self::UiObserveText { target, .. } => vec![target.as_str()],
-            Self::UiLayout { target, .. } => target.iter().map(String::as_str).collect(),
+            Self::UiLayout { target, checks, .. } => target
+                .iter()
+                .map(String::as_str)
+                .chain(checks.iter().filter_map(|check| match check {
+                    LayoutCheck::Clamp { target, .. } => Some(target.as_str()),
+                    _ => None,
+                }))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -902,18 +936,53 @@ fn validate_ui_open(section: &str, step: &TestStep) -> Result<()> {
     }
 }
 
-/// The rules of a `ui_layout` step (G-130-R3-04): at least one check.
+/// The rules of a `ui_layout` step (G-130-R3-04): at least one check, every
+/// threshold within its range (owner decision 5: each is stated by the step),
+/// and a step `viewport` within the frame bounds. Selector names (`target`
+/// and each `clamp` target) are checked with every other step's.
 fn validate_ui_layout(section: &str, step: &TestStep) -> Result<()> {
-    let Operation::UiLayout { checks, .. } = &step.operation else {
+    let Operation::UiLayout {
+        checks, viewport, ..
+    } = &step.operation
+    else {
         return Ok(());
     };
+    let name = &step.name;
     if checks.is_empty() {
-        anyhow::bail!(
-            "{section} step '{}': `ui_layout` needs at least one check in `checks`",
-            step.name
-        );
+        anyhow::bail!("{section} step '{name}': `ui_layout` needs at least one check in `checks`");
+    }
+    for check in checks {
+        check_layout_threshold(check)
+            .map_err(|reason| anyhow::anyhow!("{section} step '{name}': {reason}"))?;
+    }
+    if let Some(viewport) = viewport {
+        check_frame_px("viewport.width", viewport.width)
+            .and_then(|()| {
+                viewport
+                    .height
+                    .map_or(Ok(()), |h| check_frame_px("viewport.height", h))
+            })
+            .map_err(|e| anyhow::anyhow!("{section} step '{name}': {e}"))?;
     }
     Ok(())
+}
+
+/// A layout check's threshold must lie in its range; the reason otherwise.
+fn check_layout_threshold(check: &LayoutCheck) -> std::result::Result<(), String> {
+    let (field, value, range) = match check {
+        LayoutCheck::TapTargets { min_tap_px } => ("min_tap_px", *min_tap_px, MIN_TAP_PX_RANGE),
+        LayoutCheck::Clamp { max_lines, .. } => ("max_lines", *max_lines, MAX_LINES_RANGE),
+        _ => return Ok(()),
+    };
+    if range.contains(&value) {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{field}` is {value}; it must be {}..={}",
+            range.start(),
+            range.end()
+        ))
+    }
 }
 
 /// The URI rule for a widget-form `ui_open`'s `widget` (T-130-100): a URI
@@ -1665,5 +1734,96 @@ steps:
         let err = layout_scenario("checks: [{ check: root_overflow, depth: 2 }]")
             .expect_err("an unknown field of a check");
         assert!(err.contains("depth"), "{err}");
+    }
+
+    /// G-130-R3-04 (130-27): every threshold is stated by the step (owner
+    /// decision 5): a missing one fails naming the field, and each must lie in
+    /// its range; a clamp target must be a selector name.
+    #[test]
+    fn visual_layout_thresholds_are_explicit() {
+        for (bad, field) in [
+            ("checks: [{ check: tap_targets }]", "min_tap_px"),
+            ("checks: [{ check: clamp, target: title }]", "max_lines"),
+            ("checks: [{ check: clamp, max_lines: 2 }]", "target"),
+            (
+                "checks: [{ check: tap_targets, min_tap_px: 0 }]",
+                "min_tap_px",
+            ),
+            (
+                "checks: [{ check: tap_targets, min_tap_px: 201 }]",
+                "min_tap_px",
+            ),
+            (
+                "checks: [{ check: clamp, target: title, max_lines: 0 }]",
+                "max_lines",
+            ),
+            (
+                "checks: [{ check: clamp, target: title, max_lines: 101 }]",
+                "max_lines",
+            ),
+            (
+                "checks: [{ check: clamp, target: nope, max_lines: 2 }]",
+                "'nope'",
+            ),
+            (
+                "checks: [{ check: interactive_visible, min_tap_px: 24 }]",
+                "min_tap_px",
+            ),
+        ] {
+            let err = layout_scenario(bad).expect_err(bad);
+            assert!(err.contains(field), "{bad}: {err}");
+        }
+        let err = layout_scenario("checks: [{ check: tap_targets, min_tap_px: 201 }]").unwrap_err();
+        assert!(err.contains("1..=200"), "{err}");
+        let err = layout_scenario("checks: [{ check: clamp, target: title, max_lines: 101 }]")
+            .unwrap_err();
+        assert!(err.contains("1..=100"), "{err}");
+        let all = layout_scenario(
+            "checks: [{ check: root_overflow }, { check: interactive_visible }, \
+             { check: tap_targets, min_tap_px: 1 }, { check: tap_targets, min_tap_px: 200 }, \
+             { check: clamp, target: title, max_lines: 1 }, \
+             { check: clamp, target: title, max_lines: 100 }, { check: accessible_names }]",
+        )
+        .expect("every check within range");
+        let Operation::UiLayout { checks, .. } = &all.steps[1].operation else {
+            panic!("a ui_layout");
+        };
+        assert_eq!(checks.len(), 7);
+        assert_eq!(
+            checks[4],
+            LayoutCheck::Clamp {
+                target: "title".into(),
+                max_lines: 1
+            }
+        );
+    }
+
+    /// G-130-R3-04 (130-27): a step `viewport` uses the scenario bounds
+    /// (`MIN_FRAME_PX..=MAX_FRAME_PX`) for its width and height.
+    #[test]
+    fn visual_layout_step_viewport_bounds() {
+        for ok in [
+            "viewport: { width: 100 }",
+            "viewport: { width: 4096 }",
+            "viewport: { width: 320, height: 100 }",
+            "viewport: { width: 320, height: 4096 }",
+        ] {
+            let layout = format!("{ok}, checks: [{{ check: root_overflow }}]");
+            layout_scenario(&layout).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for (bad, field) in [
+            ("viewport: { width: 99 }", "viewport.width"),
+            ("viewport: { width: 4097 }", "viewport.width"),
+            ("viewport: { width: 320, height: 99 }", "viewport.height"),
+            ("viewport: { width: 320, height: 4097 }", "viewport.height"),
+            ("viewport: { height: 320 }", "width"),
+        ] {
+            let layout = format!("{bad}, checks: [{{ check: root_overflow }}]");
+            let err = layout_scenario(&layout).expect_err(bad);
+            assert!(err.contains(field), "{bad}: {err}");
+        }
+        let err = layout_scenario("viewport: { width: 99 }, checks: [{ check: root_overflow }]")
+            .unwrap_err();
+        assert!(err.contains("100..=4096"), "{err}");
     }
 }

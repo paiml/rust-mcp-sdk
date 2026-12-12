@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use mcp_tester::visual::{launch_for_tests, ChromeUiDriver};
-use mcp_tester::visual_core::{EntryKind, SelectorError, SelectorErrorKind, UiDriver};
+use mcp_tester::visual_core::{EntryKind, LayoutSpec, SelectorError, SelectorErrorKind, UiDriver};
 use serde_json::{json, Value};
 
 const SHORTLIST: &str = "[data-testid=\"shortlist\"]";
@@ -85,7 +85,12 @@ $('phase-btn').addEventListener('click', () => {
 /// The stub host page as a `data:` URL. With `evict`, every widget request
 /// makes the host pretend its log evicted everything up to that request.
 fn stub_host_html(evict: bool) -> String {
-    let widget = serde_json::to_string(WIDGET).unwrap().replace("</", "<\\/");
+    stub_host_with(WIDGET, evict)
+}
+
+/// [`stub_host_html`] serving `widget` instead of [`WIDGET`].
+fn stub_host_with(widget: &str, evict: bool) -> String {
+    let widget = serde_json::to_string(widget).unwrap().replace("</", "<\\/");
     let html = format!(
         r#"<!doctype html><html><body>
 <div id="tools"></div>
@@ -437,4 +442,274 @@ async fn chrome_driver_three_scenarios_leave_one_page() {
     let started = Instant::now();
     d.close().await.unwrap();
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+// ---------------------------------------------------------------------------
+// 130-27: the ui_layout checks in real Chrome (G-130-R3-04). The stub frame is
+// 640x480 with a 3 px border; each widget is opened with `show` and checked
+// through `UiDriver::layout`.
+// ---------------------------------------------------------------------------
+
+/// Launch, open the stub host serving `widget` and open it with `ready`.
+async fn opened_with(widget: &str, ready: &str) -> Option<ChromeUiDriver> {
+    let mut d = launch_for_tests().await?;
+    d.open_host(&stub_host_with(widget, false)).await.unwrap();
+    d.open("show", &json!({}), ready).await.unwrap();
+    Some(d)
+}
+
+/// The layout observation for `checks` over the whole widget document.
+async fn layout_of(d: &mut ChromeUiDriver, checks: Vec<Value>) -> Value {
+    let observed = d
+        .layout(None, &LayoutSpec { checks })
+        .await
+        .expect("layout");
+    assert!(observed["findings"].is_array(), "{observed}");
+    observed
+}
+
+/// The findings of `observed` whose element names `needle`.
+fn findings_naming<'v>(observed: &'v Value, needle: &str) -> Vec<&'v Value> {
+    observed["findings"]
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter(|f| f["element"].as_str().unwrap_or("").contains(needle))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+const LAYOUT_ROOT: &str = "[data-testid=\"root\"]";
+
+/// A button pushed 80 px past an `overflow: hidden` card, the same button in
+/// an `overflow-x: auto` scroller, and a button 200 px left of the frame.
+const CLIPPED_WIDGET: &str = r#"<!doctype html><html><body style="margin:8px">
+<main data-testid="root">
+  <div data-testid="card" style="width:200px;overflow:hidden">
+    <div style="width:400px"><button data-testid="clipped" style="margin-left:160px;width:120px;box-sizing:border-box">Clipped</button></div>
+  </div>
+  <div data-testid="scroller" style="width:200px;overflow-x:auto">
+    <div style="width:400px"><button data-testid="scrolled" style="margin-left:160px;width:120px;box-sizing:border-box">Scrolled</button></div>
+  </div>
+  <button data-testid="left" style="margin-left:-200px;width:120px;box-sizing:border-box">Left</button>
+</main></body></html>"#;
+
+/// G-130-R3-04 (130-27): `interactive_visible` finds the button an
+/// `overflow: hidden` card cuts 80 px off and the one left of the frame, and
+/// not the one inside an intentional scroller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chrome_driver_layout_interactive_clipped() {
+    let Some(mut d) = opened_with(CLIPPED_WIDGET, LAYOUT_ROOT).await else {
+        return;
+    };
+    let observed = layout_of(&mut d, vec![json!({"check": "interactive_visible"})]).await;
+    println!("chrome_driver_layout_interactive_clipped: {observed}");
+    assert_eq!(observed["count"], 2, "{observed}");
+    let clipped = findings_naming(&observed, "clipped");
+    assert_eq!(clipped.len(), 1, "{observed}");
+    assert_eq!(clipped[0]["check"], "interactive_visible");
+    assert_eq!(clipped[0]["measured"], 80, "{observed}");
+    assert_eq!(clipped[0]["limit"], 0, "{observed}");
+    assert!(
+        clipped[0]["detail"].as_str().unwrap_or("").contains("card"),
+        "the detail names the clipping card: {observed}"
+    );
+    let left = findings_naming(&observed, "left");
+    assert_eq!(left.len(), 1, "{observed}");
+    assert_eq!(
+        left[0]["measured"], 192,
+        "8 px body margin - 200 px: {observed}"
+    );
+    assert!(
+        findings_naming(&observed, "scrolled").is_empty(),
+        "{observed}"
+    );
+    d.close().await.unwrap();
+}
+
+/// A 16x16 and a 48x48 button.
+const TAP_WIDGET: &str = r#"<!doctype html><html><body>
+<main data-testid="root">
+  <button data-testid="small" style="width:16px;height:16px;padding:0;border:0">s</button>
+  <button data-testid="big" style="width:48px;height:48px;padding:0;border:0">Big</button>
+</main></body></html>"#;
+
+/// G-130-R3-04 (130-27): `tap_targets` reports only what is below the step's
+/// own `min_tap_px`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chrome_driver_layout_tap_targets_threshold_is_explicit() {
+    let Some(mut d) = opened_with(TAP_WIDGET, LAYOUT_ROOT).await else {
+        return;
+    };
+    let observed = layout_of(
+        &mut d,
+        vec![json!({"check": "tap_targets", "min_tap_px": 24})],
+    )
+    .await;
+    println!("chrome_driver_layout_tap_targets_threshold_is_explicit (24): {observed}");
+    assert_eq!(observed["count"], 1, "{observed}");
+    let small = &observed["findings"][0];
+    assert!(
+        small["element"].as_str().unwrap_or("").contains("small"),
+        "{observed}"
+    );
+    assert_eq!(small["measured"], 16, "{observed}");
+    assert_eq!(small["limit"], 24, "{observed}");
+    let observed = layout_of(
+        &mut d,
+        vec![json!({"check": "tap_targets", "min_tap_px": 10})],
+    )
+    .await;
+    println!("chrome_driver_layout_tap_targets_threshold_is_explicit (10): {observed}");
+    assert_eq!(observed["count"], 0, "{observed}");
+    d.close().await.unwrap();
+}
+
+/// A title of four 20 px lines, and the same text clamped to two lines.
+const CLAMP_WIDGET: &str = r#"<!doctype html><html><body>
+<main data-testid="root">
+  <p data-testid="title" style="line-height:20px;margin:0">one<br>two<br>three<br>four</p>
+  <p data-testid="clamped" style="line-height:20px;margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">one<br>two<br>three<br>four</p>
+</main></body></html>"#;
+
+/// G-130-R3-04 (130-27): `clamp` counts line boxes against the step's
+/// `max_lines`, and a CSS line clamp keeps a title within it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chrome_driver_layout_clamp_max_lines() {
+    let Some(mut d) = opened_with(CLAMP_WIDGET, LAYOUT_ROOT).await else {
+        return;
+    };
+    let title = "[data-testid=\"title\"]";
+    let clamped = "[data-testid=\"clamped\"]";
+    let observed = layout_of(
+        &mut d,
+        vec![json!({"check": "clamp", "css": title, "max_lines": 2})],
+    )
+    .await;
+    println!("chrome_driver_layout_clamp_max_lines (title, 2): {observed}");
+    assert_eq!(observed["count"], 1, "{observed}");
+    assert_eq!(observed["findings"][0]["check"], "clamp");
+    assert_eq!(observed["findings"][0]["measured"], 4, "{observed}");
+    assert_eq!(observed["findings"][0]["limit"], 2, "{observed}");
+    let observed = layout_of(
+        &mut d,
+        vec![json!({"check": "clamp", "css": title, "max_lines": 4})],
+    )
+    .await;
+    assert_eq!(observed["count"], 0, "max_lines 4: {observed}");
+    let observed = layout_of(
+        &mut d,
+        vec![json!({"check": "clamp", "css": clamped, "max_lines": 2})],
+    )
+    .await;
+    println!("chrome_driver_layout_clamp_max_lines (clamped, 2): {observed}");
+    assert_eq!(observed["count"], 0, "a line-clamped title: {observed}");
+    d.close().await.unwrap();
+}
+
+/// One icon-only button without a name, and controls named each other way.
+const NAMES_WIDGET: &str = r#"<!doctype html><html><body>
+<main data-testid="root">
+  <button data-testid="icon"><svg width="16" height="16"></svg></button>
+  <button data-testid="text">Save</button>
+  <button data-testid="aria" aria-label="Close"><svg width="16" height="16"></svg></button>
+  <span id="lbl">Delete</span><button data-testid="labelledby" aria-labelledby="lbl"><svg width="16" height="16"></svg></button>
+  <button data-testid="titled" title="Help"><svg width="16" height="16"></svg></button>
+  <button data-testid="img"><img alt="Search" width="16" height="16" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></button>
+  <label for="q">Query</label><input id="q" data-testid="labelled-input">
+</main></body></html>"#;
+
+/// G-130-R3-04 (130-27): `accessible_names` finds the unnamed icon button
+/// and none of the controls named by text, aria-label, aria-labelledby,
+/// title, an image's alt or a label.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chrome_driver_layout_accessible_names() {
+    let Some(mut d) = opened_with(NAMES_WIDGET, LAYOUT_ROOT).await else {
+        return;
+    };
+    let observed = layout_of(&mut d, vec![json!({"check": "accessible_names"})]).await;
+    println!("chrome_driver_layout_accessible_names: {observed}");
+    assert_eq!(observed["count"], 1, "{observed}");
+    let icon = &observed["findings"][0];
+    assert_eq!(icon["check"], "accessible_names");
+    assert!(
+        icon["element"].as_str().unwrap_or("").contains("icon"),
+        "{observed}"
+    );
+    d.close().await.unwrap();
+}
+
+/// Every problem at once, a scrolled document and a widget script, for the
+/// read-only check.
+const EVERYTHING_WIDGET: &str = r#"<!doctype html><html><body style="margin:8px">
+<main data-testid="root" style="height:1400px">
+  <div data-testid="wide" style="width:900px;height:20px">wide</div>
+  <div style="width:200px;overflow:hidden"><div style="width:400px"><button data-testid="clipped" style="margin-left:160px;width:120px">Clipped</button></div></div>
+  <button data-testid="small" style="width:16px;height:16px;padding:0;border:0"><svg width="8" height="8"></svg></button>
+  <p data-testid="title" style="line-height:20px;margin:0">one<br>two<br>three<br>four</p>
+</main>
+<script>window.scrollTo(37, 120);</script>
+</body></html>"#;
+
+/// G-130-R3-04 (130-27, T-130-108): a layout step with all five checks
+/// leaves the widget document and its scroll position exactly as they were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chrome_driver_layout_leaves_widget_unchanged() {
+    let Some(mut d) = opened_with(EVERYTHING_WIDGET, LAYOUT_ROOT).await else {
+        return;
+    };
+    let snapshot = "[document.documentElement.outerHTML, window.scrollX, window.scrollY, \
+                    document.activeElement ? document.activeElement.tagName : null]";
+    let before = d.widget_eval(snapshot).await.expect("snapshot before");
+    assert_eq!(
+        before[1], 37,
+        "positive control: the widget scrolled: {before}"
+    );
+    assert_eq!(
+        before[2], 120,
+        "positive control: the widget scrolled: {before}"
+    );
+    let observed = layout_of(
+        &mut d,
+        vec![
+            json!({"check": "root_overflow"}),
+            json!({"check": "interactive_visible"}),
+            json!({"check": "tap_targets", "min_tap_px": 24}),
+            json!({"check": "clamp", "css": "[data-testid=\"title\"]", "max_lines": 2}),
+            json!({"check": "accessible_names"}),
+        ],
+    )
+    .await;
+    println!("chrome_driver_layout_leaves_widget_unchanged: {observed}");
+    for check in [
+        "root_overflow",
+        "interactive_visible",
+        "tap_targets",
+        "clamp",
+        "accessible_names",
+    ] {
+        assert!(
+            observed["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["check"] == check),
+            "positive control: {check} found something: {observed}"
+        );
+    }
+    let wide = findings_naming(&observed, "wide");
+    assert_eq!(
+        wide.first().map(|f| f["check"].clone()),
+        Some(json!("root_overflow")),
+        "the scrolled document still names the wide block: {observed}"
+    );
+    assert_eq!(wide[0]["measured"], 908, "8 px margin + 900 px: {observed}");
+    assert!(
+        findings_naming(&observed, "body").is_empty(),
+        "a scroll offset is not an overflow: {observed}"
+    );
+    let after = d.widget_eval(snapshot).await.expect("snapshot after");
+    assert_eq!(before, after, "the layout step changed the widget");
+    d.close().await.unwrap();
 }

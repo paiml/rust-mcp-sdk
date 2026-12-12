@@ -9,14 +9,14 @@ use crate::assertions::{self, SubstitutionMode};
 use crate::scenario::{
     check_widget_uri, is_widget_path, no_browser_driver_refusal, Assertion, AssertionResult,
     LayoutCheck, Operation, PreviewCall, ScenarioResult, StepResult, SyntheticResult, TestScenario,
-    TestStep,
+    TestStep, Viewport,
 };
 use crate::tester::ServerTester;
 use crate::visual_core::{
     bridge_observation, classify_match_count, disposition, evidence_dir, halts_after,
     resolve_selector, should_capture, step_runs_on_preview, ArtifactPolicy, Disposition,
-    LayoutSpec, SelectorError, StepStatus, SyntheticDelivery, SyntheticOpen, UiDriver,
-    WidgetSource,
+    HostEnvironment, LayoutSpec, SelectorError, SelectorErrorKind, StepStatus, SyntheticDelivery,
+    SyntheticOpen, UiDriver, WidgetSource,
 };
 use std::path::{Path, PathBuf};
 
@@ -56,6 +56,9 @@ pub struct ScenarioExecutor<'a> {
     warnings: Vec<String>,
     /// Layout findings fail their step (`with_strict`)
     strict: bool,
+    /// The scenario's own frame size, restored after a `ui_layout` step
+    /// that sets its own `viewport` (loaded by `prepare`)
+    frame: Option<Viewport>,
 }
 
 impl<'a> ScenarioExecutor<'a> {
@@ -70,6 +73,7 @@ impl<'a> ScenarioExecutor<'a> {
             artifacts: None,
             warnings: Vec::new(),
             strict: false,
+            frame: None,
         }
     }
 
@@ -118,6 +122,7 @@ impl<'a> ScenarioExecutor<'a> {
     fn prepare(&mut self, scenario: &TestScenario) {
         self.variables = scenario.variables.clone();
         self.selectors = scenario.selectors.clone();
+        self.frame = scenario.viewport;
         self.mode = if scenario.requires_ui() {
             SubstitutionMode::Visual
         } else {
@@ -690,8 +695,16 @@ impl<'a> ScenarioExecutor<'a> {
                 target,
                 with_,
                 checks,
-                ..
-            } => ui_layout(driver, selectors, target.as_deref(), with_, checks).await,
+                viewport,
+            } => {
+                let step = LayoutStep {
+                    target: target.as_deref(),
+                    with_,
+                    checks,
+                    viewport: *viewport,
+                };
+                ui_layout(driver, selectors, &step, self.frame, &mut self.warnings).await
+            },
             Operation::ModelTurn {
                 say,
                 preview_script,
@@ -1214,32 +1227,120 @@ fn layout_summary(response: &Value) -> String {
         .join("; ")
 }
 
+/// The parts of a `ui_layout` step, after variable substitution
+struct LayoutStep<'s> {
+    target: Option<&'s str>,
+    with_: &'s BTreeMap<String, Value>,
+    checks: &'s [LayoutCheck],
+    viewport: Option<Viewport>,
+}
+
 /// Run a `ui_layout` step's checks (G-130-R3-04): resolve its `target` to
-/// exactly one element when given, resolve the checks into the
-/// [`LayoutSpec`] the driver evaluates, and observe what the driver reports.
+/// exactly one element when given and each `clamp` target to at least one
+/// (D-03), apply the step's own `viewport` when it has one, observe what the
+/// driver reports, then restore the scenario's frame size (`frame`). A
+/// failure to restore is a run warning in `warnings`.
 async fn ui_layout(
     driver: &mut dyn UiDriver,
     selectors: &BTreeMap<String, String>,
-    target: Option<&str>,
-    with_: &BTreeMap<String, Value>,
-    checks: &[LayoutCheck],
+    step: &LayoutStep<'_>,
+    frame: Option<Viewport>,
+    warnings: &mut Vec<String>,
 ) -> Result<UiOutcome> {
-    let scope = match target {
-        Some(name) => match locate(driver, selectors, name, with_).await? {
+    let scope = match step.target {
+        Some(name) => match locate(driver, selectors, name, step.with_).await? {
             Ok(css) => Some(css),
             Err(e) => return Ok(UiOutcome::Selector(e)),
         },
         None => None,
     };
-    let spec = LayoutSpec {
-        checks: checks
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<std::result::Result<_, _>>()?,
+    let spec = match layout_spec(driver, selectors, step.with_, step.checks).await? {
+        Ok(spec) => spec,
+        Err(e) => return Ok(UiOutcome::Selector(e)),
     };
-    match driver.layout(scope.as_deref(), &spec).await {
+    let Some(viewport) = step.viewport else {
+        return run_layout(driver, scope.as_deref(), &spec, step.target).await;
+    };
+    driver
+        .set_environment(&frame_environment(Some(viewport)))
+        .await
+        .map_err(|e| anyhow::anyhow!("the step viewport could not be applied: {e:#}"))?;
+    let outcome = run_layout(driver, scope.as_deref(), &spec, step.target).await;
+    if let Err(e) = driver.set_environment(&frame_environment(frame)).await {
+        warnings.push(format!(
+            "layout: the scenario's frame size could not be restored after a step viewport: {e:#}"
+        ));
+    }
+    outcome
+}
+
+/// Ask the driver for the layout observation
+async fn run_layout(
+    driver: &mut dyn UiDriver,
+    scope: Option<&str>,
+    spec: &LayoutSpec,
+    target: Option<&str>,
+) -> Result<UiOutcome> {
+    match driver.layout(scope, spec).await {
         Ok(observed) => Ok(UiOutcome::Observed(observed)),
         Err(e) => driver_error(e, target.unwrap_or_default()),
+    }
+}
+
+/// The frame size `viewport` asks for (`None`: no size, the frame fills its
+/// container), leaving the theme and direction as they are
+fn frame_environment(viewport: Option<Viewport>) -> HostEnvironment {
+    HostEnvironment {
+        width: viewport.map(|v| v.width),
+        height: viewport.and_then(|v| v.height),
+        ..HostEnvironment::default()
+    }
+}
+
+/// The [`LayoutSpec`] of `checks`: each check as the JSON the in-frame
+/// script reads, a `clamp` naming the CSS its target resolves to (with
+/// `with_`) instead of the name. A clamp target that matches nothing is a
+/// `NotFound` selector error; any positive count is allowed.
+async fn layout_spec(
+    driver: &mut dyn UiDriver,
+    selectors: &BTreeMap<String, String>,
+    with_: &BTreeMap<String, Value>,
+    checks: &[LayoutCheck],
+) -> Result<std::result::Result<LayoutSpec, SelectorError>> {
+    let mut resolved = Vec::with_capacity(checks.len());
+    for check in checks {
+        let LayoutCheck::Clamp { target, max_lines } = check else {
+            resolved.push(serde_json::to_value(check)?);
+            continue;
+        };
+        let css = match locate_some(driver, selectors, target, with_).await? {
+            Ok(css) => css,
+            Err(e) => return Ok(Err(e)),
+        };
+        resolved.push(json!({ "check": "clamp", "css": css, "max_lines": max_lines }));
+    }
+    Ok(Ok(LayoutSpec { checks: resolved }))
+}
+
+/// Resolve `name` and require at least one match (a `clamp` target)
+async fn locate_some(
+    driver: &mut dyn UiDriver,
+    selectors: &BTreeMap<String, String>,
+    name: &str,
+    with_: &BTreeMap<String, Value>,
+) -> Result<std::result::Result<String, SelectorError>> {
+    let css = match resolve_selector(selectors, name, with_) {
+        Ok(css) => css,
+        Err(e) => return Ok(Err(e)),
+    };
+    match driver.count(&css).await {
+        Ok(0) => Ok(Err(SelectorError::new(
+            name,
+            &css,
+            SelectorErrorKind::NotFound,
+        ))),
+        Ok(_) => Ok(Ok(css)),
+        Err(e) => as_selector_error(e, name).map(Err),
     }
 }
 
@@ -3068,6 +3169,128 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(step(&result, "after").status, Some(StepStatus::Pass));
         assert_eq!(report(vec![result]).exit_code, 0);
+    }
+
+    /// G-130-R3-04 (130-27): a clamp target that matches nothing is a
+    /// `selector_error` (not_found); one that matches several is allowed and
+    /// reaches the driver as its CSS, with the step's `with`.
+    #[tokio::test]
+    async fn visual_exec_layout_clamp_target_must_match() {
+        let title = format!("{CARD} [data-testid=\"card-title\"]");
+        let clamp = || {
+            let mut scenario = layout_visual(json!({
+                "with": { "n": 2 },
+                "checks": [{ "check": "clamp", "target": "title", "max_lines": 2 }],
+            }));
+            scenario.selectors.insert("title".into(), title.clone());
+            scenario
+        };
+        let css = w_css("card-title", 2);
+
+        let mut driver = ScriptedDriver::w6_w8();
+        driver.counts.insert(css.clone(), 0);
+        let scenario = clamp();
+        let (result, _) = run_layout(scenario, &mut driver, false).await;
+        let layout = step(&result, "check layout");
+        assert_eq!(layout.status, Some(StepStatus::SelectorError));
+        let error = layout.error.clone().unwrap_or_default();
+        assert!(error.contains("title"), "{error}");
+        assert!(error.contains("matched 0 elements"), "{error}");
+        assert!(driver.layouts.is_empty(), "the checks never ran");
+        assert_eq!(report(vec![result]).exit_code, 2);
+
+        let mut driver = ScriptedDriver::w6_w8();
+        driver.counts.insert(css.clone(), 3);
+        let scenario = clamp();
+        let (result, _) = run_layout(scenario, &mut driver, false).await;
+        assert_eq!(step(&result, "check layout").status, Some(StepStatus::Pass));
+        let (scope, spec) = &driver.layouts[0];
+        assert_eq!(scope, &None);
+        assert_eq!(
+            spec.checks,
+            vec![json!({ "check": "clamp", "css": css, "max_lines": 2 })]
+        );
+    }
+
+    /// G-130-R3-04 (130-27): a step target must match exactly once.
+    #[tokio::test]
+    async fn visual_exec_layout_step_target_exactly_one() {
+        let css = w_css("", 1);
+        let mut driver = ScriptedDriver::w6_w8();
+        driver.counts.insert(css.clone(), 2);
+        let mut scenario = layout_visual(json!({ "target": "card", "with": { "n": 1 } }));
+        scenario.selectors.insert("card".into(), CARD.to_string());
+        let (result, _) = run_layout(scenario.clone(), &mut driver, false).await;
+        assert_eq!(
+            step(&result, "check layout").status,
+            Some(StepStatus::SelectorError)
+        );
+        assert!(driver.layouts.is_empty());
+
+        let mut driver = ScriptedDriver::w6_w8();
+        let (result, _) = run_layout(scenario, &mut driver, false).await;
+        assert_eq!(step(&result, "check layout").status, Some(StepStatus::Pass));
+        assert_eq!(driver.layouts[0].0, Some(css));
+    }
+
+    /// The `set_environment` widths and the `layout` calls, in call order
+    fn environment_and_layout_calls(driver: &ScriptedDriver) -> Vec<String> {
+        let mut envs = driver.environments.iter();
+        driver
+            .calls
+            .iter()
+            .filter_map(|call| match call.as_str() {
+                "set_environment" => envs
+                    .next()
+                    .map(|(_, env)| format!("env:{}", json!(env.width))),
+                "layout" => Some("layout".to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// G-130-R3-04 (130-27): a step `viewport` is applied before the checks
+    /// and the scenario's own frame size restored after them (or no size
+    /// when the scenario sets none).
+    #[tokio::test]
+    async fn visual_exec_layout_step_viewport_set_and_restored() {
+        let mut scenario = layout_visual(json!({ "viewport": { "width": 320 } }));
+        scenario.viewport = Some(Viewport {
+            width: 700,
+            height: None,
+        });
+        let mut driver = ScriptedDriver::w6_w8();
+        let (result, warnings) = run_layout(scenario, &mut driver, false).await;
+        assert_eq!(step(&result, "check layout").status, Some(StepStatus::Pass));
+        assert_eq!(
+            environment_and_layout_calls(&driver),
+            vec!["env:700", "env:320", "layout", "env:700"]
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let scenario = layout_visual(json!({ "viewport": { "width": 320, "height": 640 } }));
+        let mut driver = ScriptedDriver::w6_w8();
+        let (result, _) = run_layout(scenario, &mut driver, false).await;
+        assert_eq!(step(&result, "check layout").status, Some(StepStatus::Pass));
+        assert_eq!(
+            environment_and_layout_calls(&driver),
+            vec!["env:320", "layout", "env:null"]
+        );
+        let restored = &driver.environments.last().unwrap().1;
+        assert_eq!(restored, &HostEnvironment::default());
+        assert_eq!(
+            driver.environments[0].1,
+            HostEnvironment {
+                width: Some(320),
+                height: Some(640),
+                ..HostEnvironment::default()
+            }
+        );
+
+        let scenario = layout_visual(json!({}));
+        let mut driver = ScriptedDriver::w6_w8();
+        run_layout(scenario, &mut driver, false).await;
+        assert_eq!(environment_and_layout_calls(&driver), vec!["layout"]);
     }
 
     /// G-130-R3-04 (130-27): strict mode changes nothing for a scenario
