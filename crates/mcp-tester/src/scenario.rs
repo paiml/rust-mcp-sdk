@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::visual_core::StepStatus;
+use crate::visual_core::{step_runs_on_preview, StepStatus};
 
 /// Represents a test scenario file that defines a sequence of MCP operations
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,13 +138,31 @@ pub enum Operation {
     #[serde(rename = "set_variable")]
     SetVariable { name: String, value: Value },
 
-    /// Call a tool whose result renders a widget, and wait until `ready`
-    /// (a selector name) matches exactly one element in the widget frame
+    /// Render a widget, and wait until `ready` (a selector name) matches
+    /// exactly one element in the widget frame.
+    ///
+    /// The tool form (`tool`) calls a tool whose result renders the widget.
+    /// The widget form (`widget`, a resource URI) renders that widget with a
+    /// synthetic tool result and calls NO tool (G-130-R3-03): `arguments` is
+    /// delivered as the tool input, then exactly one of `result` (the parts a
+    /// server returns), `malformed_result` (sent verbatim as the tool-result
+    /// params) or `loading: true` (no tool result at all). Exactly one of
+    /// `tool` and `widget` is given; [`TestScenario::validate`] checks both
+    /// rules.
     #[serde(rename = "ui_open")]
     UiOpen {
-        tool: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        widget: Option<String>,
         #[serde(default)]
         arguments: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<SyntheticResult>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        malformed_result: Option<Value>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        loading: bool,
         ready: String,
     },
 
@@ -200,6 +218,34 @@ pub enum Operation {
     Judge { question: String },
 }
 
+/// The tool-result parts a widget-form `ui_open` delivers (G-130-R3-03): what
+/// a server returns from `tools/call`. The host builds the tool-result params
+/// from them with the rule it applies to a host-run result.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyntheticResult {
+    /// The result's `structuredContent`
+    #[serde(
+        default,
+        rename = "structuredContent",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub structured_content: Option<Value>,
+    /// The result's `content` blocks
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<Value>,
+    /// The result's `_meta`
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+    /// The result's `isError` flag
+    #[serde(
+        default,
+        rename = "isError",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_error: bool,
+}
+
 /// One scripted tool call that stands in for a model's action in preview
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreviewCall {
@@ -246,6 +292,32 @@ impl Operation {
             Self::UiObserveBridge { .. } => "ui_observe_bridge",
             Self::ModelTurn { .. } => "model_turn",
             Self::Judge { .. } => "judge",
+        }
+    }
+
+    /// True when running this operation on preview needs an MCP server: a
+    /// JSON-RPC operation, a tool-form `ui_open` or a `model_turn` whose
+    /// `preview_script` calls a tool. A widget-form `ui_open` and the other
+    /// UI operations act on the widget only.
+    pub fn needs_server(&self) -> bool {
+        match self {
+            Self::ToolCall { .. }
+            | Self::ListTools
+            | Self::ListResources
+            | Self::ReadResource { .. }
+            | Self::ListPrompts
+            | Self::GetPrompt { .. }
+            | Self::Custom { .. } => true,
+            Self::UiOpen { widget, .. } => widget.is_none(),
+            Self::ModelTurn { preview_script, .. } => !preview_script.is_empty(),
+            Self::Wait { .. }
+            | Self::SetVariable { .. }
+            | Self::UiTap { .. }
+            | Self::UiObserveStates { .. }
+            | Self::UiObserveAttr { .. }
+            | Self::UiObserveText { .. }
+            | Self::UiObserveBridge { .. }
+            | Self::Judge { .. } => false,
         }
     }
 
@@ -459,6 +531,7 @@ impl TestScenario {
             for step in steps {
                 self.validate_step_selectors(section, step)?;
                 validate_step_hosts(section, step)?;
+                validate_ui_open(section, step)?;
             }
         }
 
@@ -532,6 +605,105 @@ impl TestScenario {
     pub fn ui_refusal_message(&self) -> Option<String> {
         self.first_ui_step()
             .map(|(op_type, step)| no_browser_driver_refusal(op_type, Some(step)))
+    }
+
+    /// True when running this scenario on preview needs an MCP server: some
+    /// setup, main or cleanup step that runs on preview (its `hosts` is empty
+    /// or names `preview`, and it is not a `judge`) calls one, per
+    /// [`Operation::needs_server`]. A scenario of widget-form `ui_open`s and
+    /// widget operations needs none (G-130-R3-03).
+    pub fn needs_server(&self) -> bool {
+        self.server_step().is_some()
+    }
+
+    /// The first step that makes [`TestScenario::needs_server`] true,
+    /// scanning setup, then steps, then cleanup: `(step name, operation type)`.
+    pub fn server_step(&self) -> Option<(&str, &'static str)> {
+        self.sections()
+            .into_iter()
+            .flat_map(|(_, steps)| steps.iter())
+            .find(|step| {
+                step_runs_on_preview(&step.hosts, &step.operation) && step.operation.needs_server()
+            })
+            .map(|step| (step.name.as_str(), step.operation.type_name()))
+    }
+}
+
+/// The form rules of a `ui_open` step (G-130-R3-03): exactly one of `tool`
+/// and `widget`; the delivery fields only in the widget form, and there
+/// exactly one of `result`, `malformed_result` or `loading: true`; `widget`
+/// a URI whose `ui://app/` name is a plain stem ([`check_widget_uri`]).
+fn validate_ui_open(section: &str, step: &TestStep) -> Result<()> {
+    let Operation::UiOpen {
+        tool,
+        widget,
+        result,
+        malformed_result,
+        loading,
+        ..
+    } = &step.operation
+    else {
+        return Ok(());
+    };
+    let name = &step.name;
+    let deliveries = [
+        ("result", result.is_some()),
+        ("malformed_result", malformed_result.is_some()),
+        ("loading", *loading),
+    ];
+    match (tool, widget) {
+        (Some(_), None) => match deliveries.iter().find(|(_, given)| *given) {
+            Some((field, _)) => anyhow::bail!(
+                "{section} step '{name}': `{field}` belongs to the widget form of `ui_open` \
+                 (`widget`), not the tool form (`tool`)"
+            ),
+            None => Ok(()),
+        },
+        (None, Some(widget)) => {
+            if deliveries.iter().filter(|(_, given)| *given).count() != 1 {
+                anyhow::bail!(
+                    "{section} step '{name}': the widget form of `ui_open` takes exactly one of \
+                     result, malformed_result or loading"
+                );
+            }
+            // A `${var}` is checked after substitution, by the executor.
+            if widget.contains("${") {
+                return Ok(());
+            }
+            check_widget_uri(widget)
+                .map_err(|reason| anyhow::anyhow!("{section} step '{name}': {reason}"))
+        },
+        _ => anyhow::bail!(
+            "{section} step '{name}': `ui_open` takes exactly one of `tool` and `widget`"
+        ),
+    }
+}
+
+/// The URI rule for a widget-form `ui_open`'s `widget` (T-130-100): a URI
+/// (it contains `://`), and under `ui://app/` a plain stem of ASCII letters,
+/// digits, `.`, `_` and `-` that does not start with `.`, because the preview
+/// joins that name onto its widgets directory. Returns the reason on failure.
+pub fn check_widget_uri(widget: &str) -> std::result::Result<(), String> {
+    if !widget.contains("://") {
+        return Err(format!(
+            "widget must be a URI (for example `ui://app/<name>`), got '{widget}'"
+        ));
+    }
+    let Some(stem) = widget.strip_prefix("ui://app/") else {
+        return Ok(());
+    };
+    let plain = !stem.is_empty()
+        && !stem.starts_with('.')
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if plain {
+        Ok(())
+    } else {
+        Err(format!(
+            "widget '{widget}': a `ui://app/` name must be a plain file stem (letters, digits, \
+             '.', '_' or '-', not starting with '.')"
+        ))
     }
 }
 
@@ -795,6 +967,190 @@ steps:
         let msg = visual.validate().unwrap_err().to_string();
         assert!(msg.contains("hosts"), "{msg}");
         assert!(msg.contains("tap it"), "{msg}");
+    }
+
+    /// A visual scenario whose one step is `ui_open` with these YAML fields
+    fn with_open(fields: &str) -> TestScenario {
+        let yaml = format!(
+            "name: v\nselectors:\n  list: '[data-testid=\"list\"]'\nsteps:\n  - name: open it\n    operation: {{ type: ui_open, {fields}, ready: list }}\n"
+        );
+        serde_yaml::from_str(&yaml).unwrap_or_else(|e| panic!("{yaml}: {e}"))
+    }
+
+    fn open_error(fields: &str) -> String {
+        with_open(fields).validate().expect_err(fields).to_string()
+    }
+
+    #[test]
+    fn visual_ui_open_needs_exactly_one_source() {
+        for fields in [
+            "tool: show, widget: 'ui://app/cards', loading: true",
+            "arguments: {}",
+        ] {
+            let msg = open_error(fields);
+            assert!(msg.contains("exactly one of"), "{fields}: {msg}");
+            assert!(msg.contains("'open it'"), "{fields}: {msg}");
+        }
+        with_open("tool: show").validate().expect("the tool form");
+        with_open("widget: 'ui://app/cards', loading: true")
+            .validate()
+            .expect("the widget form");
+    }
+
+    #[test]
+    fn visual_ui_open_widget_needs_one_delivery() {
+        let rule = "exactly one of result, malformed_result or loading";
+        for fields in [
+            "widget: 'ui://app/cards'",
+            "widget: 'ui://app/cards', result: { structuredContent: {} }, loading: true",
+            "widget: 'ui://app/cards', result: {}, malformed_result: 1",
+            "widget: 'ui://app/cards', malformed_result: 'x', loading: true",
+        ] {
+            let msg = open_error(fields);
+            assert!(msg.contains(rule), "{fields}: {msg}");
+            assert!(msg.contains("'open it'"), "{fields}: {msg}");
+        }
+        for fields in [
+            "widget: 'ui://app/cards', result: { structuredContent: { items: [] } }",
+            "widget: 'ui://app/cards', malformed_result: [1, 2]",
+            "widget: 'ui://app/cards', loading: true",
+        ] {
+            with_open(fields)
+                .validate()
+                .unwrap_or_else(|e| panic!("{fields}: {e}"));
+        }
+    }
+
+    #[test]
+    fn visual_ui_open_tool_form_rejects_delivery_fields() {
+        for (fields, field) in [
+            ("tool: show, result: { structuredContent: {} }", "`result`"),
+            ("tool: show, malformed_result: 1", "`malformed_result`"),
+            ("tool: show, loading: true", "`loading`"),
+        ] {
+            let msg = open_error(fields);
+            assert!(msg.contains(field), "{fields}: {msg}");
+            assert!(msg.contains("'open it'"), "{fields}: {msg}");
+        }
+    }
+
+    #[test]
+    fn visual_ui_open_app_widget_name_is_a_plain_stem() {
+        for widget in [
+            "ui://app/../secret",
+            "ui://app/a/b",
+            "ui://app/.hidden",
+            "ui://app/",
+        ] {
+            let msg = open_error(&format!("widget: '{widget}', loading: true"));
+            assert!(msg.contains("plain file stem"), "{widget}: {msg}");
+            assert!(msg.contains("'open it'"), "{widget}: {msg}");
+        }
+        for widget in ["ui://app/episode-card_2", "ui://other/x"] {
+            with_open(&format!("widget: '{widget}', loading: true"))
+                .validate()
+                .unwrap_or_else(|e| panic!("{widget}: {e}"));
+        }
+        let msg = open_error("widget: cards, loading: true");
+        assert!(msg.contains("widget must be a URI"), "{msg}");
+    }
+
+    #[test]
+    fn visual_ui_open_tool_form_serializes_unchanged() {
+        let scenario = w6_w8();
+        let open = scenario
+            .setup
+            .iter()
+            .find(|s| matches!(s.operation, Operation::UiOpen { .. }))
+            .expect("W6-W8 has a setup ui_open");
+        let json = serde_json::to_value(&open.operation).unwrap();
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["arguments", "ready", "tool", "type"], "{json}");
+
+        let widget = with_open(
+            "widget: 'ui://app/cards', arguments: { q: rust }, result: { structuredContent: { items: [a] }, content: [{ type: text, text: hi }], _meta: { k: 1 }, isError: true }",
+        );
+        let op = &widget.steps[0].operation;
+        let json = serde_json::to_value(op).unwrap();
+        assert_eq!(
+            json["result"],
+            serde_json::json!({
+                "structuredContent": {"items": ["a"]},
+                "content": [{"type": "text", "text": "hi"}],
+                "_meta": {"k": 1},
+                "isError": true
+            })
+        );
+        assert!(
+            json.get("tool").is_none() && json.get("loading").is_none(),
+            "{json}"
+        );
+        let back: Operation = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), json, "round trip");
+    }
+
+    #[test]
+    fn visual_needs_server() {
+        let widget_only = r#"
+name: widget only
+selectors:
+  list: '[data-testid="list"]'
+setup:
+  - name: open
+    operation: { type: ui_open, widget: 'ui://app/cards', loading: true, ready: list }
+steps:
+  - name: tap
+    operation: { type: ui_tap, target: list }
+  - name: states
+    operation: { type: ui_observe_states, target: list, attr: data-state }
+  - name: attr
+    operation: { type: ui_observe_attr, target: list, attr: data-state }
+  - name: text
+    operation: { type: ui_observe_text, target: list }
+  - name: ask
+    operation: { type: judge, question: ok? }
+  - name: pause
+    operation: { type: wait, seconds: 0.1 }
+  - name: say
+    operation: { type: model_turn, say: hi }
+  - name: elsewhere
+    hosts: [chatgpt]
+    operation: { type: tool_call, tool: t }
+"#;
+        let scenario: TestScenario = serde_yaml::from_str(widget_only).unwrap();
+        scenario.validate().expect("valid");
+        assert!(!scenario.needs_server(), "{:?}", scenario.server_step());
+        assert_eq!(scenario.server_step(), None);
+
+        for (op, kind) in [
+            ("{ type: tool_call, tool: t }", "tool_call"),
+            ("{ type: list_tools }", "list_tools"),
+            ("{ type: read_resource, uri: 'ui://x' }", "read_resource"),
+            ("{ type: custom, method: ping }", "custom"),
+            ("{ type: ui_open, tool: show, ready: list }", "ui_open"),
+            (
+                "{ type: model_turn, say: hi, preview_script: [{ tool: t }] }",
+                "model_turn",
+            ),
+        ] {
+            let yaml = format!(
+                "{widget_only}  - name: needs it\n    hosts: [preview]\n    operation: {op}\n"
+            );
+            let scenario: TestScenario = serde_yaml::from_str(&yaml).unwrap();
+            assert!(scenario.needs_server(), "{op}");
+            assert_eq!(scenario.server_step(), Some(("needs it", kind)), "{op}");
+        }
+        assert!(w6_w8().needs_server());
+        assert_eq!(
+            w6_w8().server_step(),
+            Some(("Show the shortlist", "ui_open"))
+        );
     }
 
     #[test]

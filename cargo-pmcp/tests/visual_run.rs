@@ -248,6 +248,37 @@ async fn visual_run_w6_w8_passes() {
     );
 }
 
+/// G-130-R3-03 (130-23): a `ui_open` with `widget` and a synthetic `result`
+/// renders the fixture's widget with that result and calls no tool.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_synthetic_result_renders_without_tool_call() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let yaml = format!(
+        "name: Synthetic shortlist\n{SELECTORS}setup:\n  - name: open\n    operation:\n      type: ui_open\n      widget: ui://app/shortlist\n      result:\n        structuredContent:\n          episodes:\n            - {{ id: s-1, title: Synthetic One }}\n            - {{ id: s-2, title: Synthetic Two }}\n      ready: shortlist\nsteps:\n  - name: title 2\n    operation: {{ type: ui_observe_text, target: title, with: {{ n: 2 }} }}\n    assertions:\n      - {{ type: contains, path: text, value: Synthetic Two }}\n"
+    );
+    let Some((run, report)) = run_json(&fixture, "synthetic.visual.yaml", &yaml).await else {
+        return;
+    };
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    assert_eq!(report["totals"]["pass"], 2, "{report:#}");
+    assert_eq!(report["totals"]["executed"], 2, "{report:#}");
+    assert_eq!(
+        statuses(&report),
+        [
+            ("open".to_string(), "pass".to_string()),
+            ("title 2".to_string(), "pass".to_string())
+        ],
+        "{report:#}"
+    );
+    let shows = fixture.state.calls_to("show_shortlist");
+    assert!(
+        shows.is_empty(),
+        "a synthetic result must not call the tool: {shows:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn visual_run_json_stdout_is_single_document() {
     let fixture = start_fixture(0, SAVE_DELAY_MS)

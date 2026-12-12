@@ -104,7 +104,11 @@ async fn visual_generate_fixture_skeleton() {
         .steps
         .iter()
         .filter_map(|s| match &s.operation {
-            Operation::UiOpen { tool, ready, .. } => Some((tool.as_str(), ready.as_str())),
+            Operation::UiOpen { tool, ready, .. } => Some((
+                tool.as_deref()
+                    .expect("a generated skeleton emits only the tool form"),
+                ready.as_str(),
+            )),
             _ => None,
         })
         .collect();

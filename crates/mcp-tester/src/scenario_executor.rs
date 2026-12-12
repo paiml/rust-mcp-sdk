@@ -7,14 +7,14 @@ use tokio::time::sleep;
 
 use crate::assertions::{self, SubstitutionMode};
 use crate::scenario::{
-    no_browser_driver_refusal, Assertion, AssertionResult, Operation, PreviewCall, ScenarioResult,
-    StepResult, TestScenario, TestStep,
+    check_widget_uri, no_browser_driver_refusal, Assertion, AssertionResult, Operation,
+    PreviewCall, ScenarioResult, StepResult, SyntheticResult, TestScenario, TestStep,
 };
 use crate::tester::ServerTester;
 use crate::visual_core::{
     bridge_observation, classify_match_count, disposition, evidence_dir, halts_after,
     resolve_selector, should_capture, step_runs_on_preview, ArtifactPolicy, Disposition,
-    SelectorError, StepStatus, UiDriver,
+    SelectorError, StepStatus, SyntheticDelivery, SyntheticOpen, UiDriver, WidgetSource,
 };
 use std::path::{Path, PathBuf};
 
@@ -603,11 +603,7 @@ impl<'a> ScenarioExecutor<'a> {
             anyhow::bail!(no_browser_driver_refusal(op.type_name(), None))
         };
         match op {
-            Operation::UiOpen {
-                tool,
-                arguments,
-                ready,
-            } => ui_open(driver, selectors, tool, arguments, ready).await,
+            Operation::UiOpen { .. } => ui_open_any(driver, selectors, op).await,
             Operation::UiTap { target, with_ } => ui_tap(driver, selectors, target, with_).await,
             Operation::UiObserveStates {
                 target,
@@ -790,9 +786,11 @@ impl<'a> ScenarioExecutor<'a> {
     }
 
     /// Substitute variables in the JSON-carrying parts of a UI operation:
-    /// `ui_open` arguments, every `with` value and every `preview_script`
-    /// argument. `judge` and the rest pass through unchanged.
+    /// `ui_open` arguments, `widget` and synthetic result parts, every `with`
+    /// value and every `preview_script` argument. A tool-form `ui_open`'s
+    /// `tool`, `judge` and the rest pass through unchanged.
     fn substitute_variables_in_ui_operation(&self, operation: &Operation) -> Operation {
+        let text = |v: &str| assertions::substitute_str(v, &self.variables, self.mode);
         let json = |v: &Value| assertions::substitute_json(v, &self.variables, self.mode);
         let with = |w: &BTreeMap<String, Value>| -> BTreeMap<String, Value> {
             w.iter().map(|(k, v)| (k.clone(), json(v))).collect()
@@ -800,11 +798,19 @@ impl<'a> ScenarioExecutor<'a> {
         match operation {
             Operation::UiOpen {
                 tool,
+                widget,
                 arguments,
+                result,
+                malformed_result,
+                loading,
                 ready,
             } => Operation::UiOpen {
                 tool: tool.clone(),
+                widget: widget.as_deref().map(text),
                 arguments: json(arguments),
+                result: result.as_ref().map(|parts| substitute_result(parts, &json)),
+                malformed_result: malformed_result.as_ref().map(json),
+                loading: *loading,
                 ready: ready.clone(),
             },
             Operation::UiTap { target, with_ } => Operation::UiTap {
@@ -1133,6 +1139,93 @@ async fn locate(
     Ok(classify_match_count(name, &css, count).map(|()| css))
 }
 
+/// The `ui_open` parts substituted through their JSON form; parts that no
+/// longer parse after substitution are kept as written.
+fn substitute_result(parts: &SyntheticResult, json: &dyn Fn(&Value) -> Value) -> SyntheticResult {
+    serde_json::to_value(parts)
+        .ok()
+        .and_then(|v| serde_json::from_value(json(&v)).ok())
+        .unwrap_or_else(|| parts.clone())
+}
+
+/// A `ui_open` of either form: the widget form renders a synthetic result
+/// (G-130-R3-03), the tool form calls its tool exactly as before.
+async fn ui_open_any(
+    driver: &mut dyn UiDriver,
+    selectors: &BTreeMap<String, String>,
+    op: &Operation,
+) -> Result<UiOutcome> {
+    let Operation::UiOpen {
+        tool,
+        widget,
+        arguments,
+        result,
+        malformed_result,
+        loading,
+        ready,
+    } = op
+    else {
+        anyhow::bail!("`{}` is not a ui_open", op.type_name());
+    };
+    match (widget, tool) {
+        (Some(widget), _) => {
+            let delivery =
+                synthetic_delivery(result.as_ref(), malformed_result.as_ref(), *loading)?;
+            ui_open_synthetic(driver, selectors, widget, arguments, delivery, ready).await
+        },
+        (None, Some(tool)) => ui_open(driver, selectors, tool, arguments, ready).await,
+        (None, None) => anyhow::bail!("`ui_open` takes exactly one of `tool` and `widget`"),
+    }
+}
+
+/// The delivery a widget-form `ui_open` names: exactly one of `result`
+/// (its parts as written), `malformed_result` (verbatim) or `loading`.
+fn synthetic_delivery(
+    result: Option<&SyntheticResult>,
+    malformed: Option<&Value>,
+    loading: bool,
+) -> Result<SyntheticDelivery> {
+    match (result, malformed, loading) {
+        (Some(parts), None, false) => Ok(SyntheticDelivery::Result(serde_json::to_value(parts)?)),
+        (None, Some(raw), false) => Ok(SyntheticDelivery::Malformed(raw.clone())),
+        (None, None, true) => Ok(SyntheticDelivery::Loading),
+        _ => anyhow::bail!(
+            "the widget form of `ui_open` takes exactly one of result, malformed_result or loading"
+        ),
+    }
+}
+
+/// Render `widget` with a synthetic result and no tool call (G-130-R3-03);
+/// the observation is `{widget, rendered, delivered}`. The widget URI rule
+/// is checked again here, after variable substitution (T-130-100).
+async fn ui_open_synthetic(
+    driver: &mut dyn UiDriver,
+    selectors: &BTreeMap<String, String>,
+    widget: &str,
+    arguments: &Value,
+    delivery: SyntheticDelivery,
+    ready: &str,
+) -> Result<UiOutcome> {
+    check_widget_uri(widget).map_err(|reason| anyhow::anyhow!(reason))?;
+    let css = match resolve_selector(selectors, ready, &BTreeMap::new()) {
+        Ok(css) => css,
+        Err(e) => return Ok(UiOutcome::Selector(e)),
+    };
+    let delivered = delivery.name();
+    let spec = SyntheticOpen {
+        source: WidgetSource::Uri(widget.to_string()),
+        arguments: arguments.clone(),
+        delivery,
+    };
+    // As for `open`, the driver checks `ready` in the NEW widget document
+    match driver.open_synthetic(&spec, &css).await {
+        Ok(()) => Ok(UiOutcome::Observed(
+            json!({ "widget": widget, "rendered": true, "delivered": delivered }),
+        )),
+        Err(e) => driver_error(e, ready),
+    }
+}
+
 async fn ui_open(
     driver: &mut dyn UiDriver,
     selectors: &BTreeMap<String, String>,
@@ -1442,8 +1535,8 @@ mod tests {
     // -----------------------------------------------------------------------
 
     use crate::visual_core::{
-        BridgeLogSlice, EntryKind, LogEntry, ScenarioRunReport, SelectorErrorKind, TapPoint,
-        UiFuture,
+        BridgeLogSlice, EntryKind, LogEntry, ScenarioRunReport, SelectorErrorKind,
+        SyntheticDelivery, SyntheticOpen, TapPoint, UiFuture, WidgetSource,
     };
     use std::path::{Path, PathBuf};
 
@@ -1482,6 +1575,7 @@ mod tests {
         attrs: HashMap<(String, String), Value>,
         log: Vec<LogEntry>,
         host_calls: Vec<(String, Value)>,
+        synthetic_opens: Vec<SyntheticOpen>,
         calls: Vec<String>,
         frame: bool,
         captures: Vec<PathBuf>,
@@ -1616,6 +1710,23 @@ mod tests {
             boxed(Ok(self.frame))
         }
 
+        fn open_synthetic<'a>(
+            &'a mut self,
+            spec: &'a SyntheticOpen,
+            ready_css: &'a str,
+        ) -> UiFuture<'a, ()> {
+            self.note("open_synthetic".into());
+            self.synthetic_opens.push(spec.clone());
+            let result = match self.open_error {
+                Some(kind) => Err(SelectorError::new("", ready_css, kind).into()),
+                None => {
+                    self.frame = true;
+                    Ok(())
+                },
+            };
+            boxed(result)
+        }
+
         fn begin_step(&mut self) -> UiFuture<'_, u64> {
             self.seq += 1;
             boxed(Ok(self.seq))
@@ -1679,6 +1790,116 @@ mod tests {
             "steps": steps,
         }))
         .expect("visual test scenario")
+    }
+
+    /// A visual scenario whose setup is one `ui_open` (`open`), with
+    /// `variables`, and a `judge` as its one main step
+    fn synthetic_visual(open: Value, variables: Value) -> TestScenario {
+        serde_json::from_value(json!({
+            "name": "synthetic",
+            "variables": variables,
+            "selectors": { "list": "[data-testid=\"list\"]" },
+            "setup": [{ "name": "open", "operation": open }],
+            "steps": [{ "name": "ask", "operation": { "type": "judge", "question": "ok?" } }],
+        }))
+        .expect("synthetic test scenario")
+    }
+
+    /// G-130-R3-03 (130-23): a widget-form `ui_open` calls `open_synthetic`
+    /// once with the matching delivery, never `open`, and `${var}` in
+    /// `widget`, `arguments` and the result parts is substituted.
+    #[tokio::test]
+    async fn visual_exec_synthetic_open_dispatches() {
+        let base = json!({ "type": "ui_open", "widget": "ui://app/${w}", "arguments": { "q": "${q}" }, "ready": "list" });
+        let with = |key: &str, value: Value| {
+            let mut op = base.clone();
+            op[key] = value;
+            op
+        };
+        let cases = [
+            (
+                with(
+                    "result",
+                    json!({ "structuredContent": { "title": "${t}" }, "_meta": { "k": 1 } }),
+                ),
+                SyntheticDelivery::Result(
+                    json!({ "structuredContent": { "title": "Long" }, "_meta": { "k": 1 } }),
+                ),
+                "result",
+            ),
+            (
+                with("malformed_result", json!({ "x": "${t}" })),
+                SyntheticDelivery::Malformed(json!({ "x": "Long" })),
+                "malformed",
+            ),
+            (
+                with("loading", json!(true)),
+                SyntheticDelivery::Loading,
+                "loading",
+            ),
+        ];
+        for (open, delivery, name) in cases {
+            let scenario =
+                synthetic_visual(open, json!({ "w": "cards", "q": "rust", "t": "Long" }));
+            scenario.validate().expect("a valid widget form");
+            let mut driver = ScriptedDriver::default();
+            let result = run_reported(scenario, &mut driver).await;
+            let opened = step(&result, "open");
+            assert_eq!(
+                opened.status,
+                Some(StepStatus::Pass),
+                "{name}: {:?}",
+                opened.error
+            );
+            assert_eq!(
+                opened.response,
+                Some(json!({ "widget": "ui://app/cards", "rendered": true, "delivered": name })),
+                "{name}"
+            );
+            assert_eq!(
+                driver.synthetic_opens,
+                vec![SyntheticOpen {
+                    source: WidgetSource::Uri("ui://app/cards".into()),
+                    arguments: json!({ "q": "rust" }),
+                    delivery,
+                }],
+                "{name}"
+            );
+            assert!(
+                !driver.calls.iter().any(|c| c.starts_with("open:")),
+                "{name}: a widget-form open called a tool: {:?}",
+                driver.calls
+            );
+        }
+    }
+
+    /// G-130-R3-03 (130-23): a tool-form `ui_open` calls `open` once, and its
+    /// observation is exactly what it was before the widget form existed.
+    #[tokio::test]
+    async fn visual_exec_tool_open_unchanged() {
+        let scenario = synthetic_visual(
+            json!({ "type": "ui_open", "tool": "show_shortlist", "arguments": {}, "ready": "list" }),
+            json!({}),
+        );
+        let mut driver = ScriptedDriver::default();
+        let result = run_reported(scenario, &mut driver).await;
+        let opened = step(&result, "open");
+        assert_eq!(opened.status, Some(StepStatus::Pass), "{:?}", opened.error);
+        assert_eq!(
+            opened.response,
+            Some(json!({ "tool": "show_shortlist", "rendered": true }))
+        );
+        assert_eq!(
+            driver
+                .calls
+                .iter()
+                .filter(|c| c.as_str() == "open:show_shortlist")
+                .count(),
+            1,
+            "{:?}",
+            driver.calls
+        );
+        assert!(driver.synthetic_opens.is_empty());
     }
 
     #[tokio::test]

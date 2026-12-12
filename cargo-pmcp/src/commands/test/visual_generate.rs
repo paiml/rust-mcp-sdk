@@ -561,10 +561,15 @@ mod tests {
             .iter()
             .filter_map(|s| match &s.operation {
                 Operation::UiOpen {
-                    tool,
+                    tool: Some(tool),
+                    widget: None,
                     arguments,
                     ready,
+                    ..
                 } => Some((tool.clone(), arguments.clone(), ready.clone())),
+                Operation::UiOpen { .. } => {
+                    panic!("a generated skeleton emits only the tool form of ui_open")
+                },
                 _ => None,
             })
             .collect()
