@@ -44,7 +44,10 @@ use async_trait::async_trait;
 use fixture_server::{start_fixture, FailMode, Fixture, SAVE_FAILURE_TEXT};
 use mcp_preview::{OAuthPreviewConfig, PreviewConfig, PreviewMode, PreviewServer};
 use mcp_tester::visual::{launch_for_tests, ChromeUiDriver};
-use mcp_tester::visual_core::{BridgeLogSlice, EntryKind, LogEntry, UiDriver};
+use mcp_tester::visual_core::{
+    BridgeLogSlice, EntryKind, LogEntry, SelectorError, SelectorErrorKind, SyntheticDelivery,
+    SyntheticOpen, UiDriver, WidgetSource,
+};
 use pmcp::server::streamable_http_server::{StreamableHttpServer, StreamableHttpServerConfig};
 use pmcp::server::ServerBuilder;
 use pmcp::types::{Content, ListResourcesResult, ReadResourceResult, ResourceInfo, ToolInfo};
@@ -1108,5 +1111,235 @@ async fn host_page_oauth_login_refuses_non_web_endpoint() {
         .expect("parse the loopback URL");
     assert_eq!(origin, "http://127.0.0.1:9");
 
+    driver.close().await.expect("close Chrome");
+}
+
+/// A widget with no SDK of its own (the preview's wrapper injects the bridge)
+/// that draws what the host delivers: one `article[data-testid="card"]` per
+/// `structuredContent.items` entry of a tool result; `data-state="malformed"`
+/// when a result has no such array; `data-input` and, before any result,
+/// `data-state="loading"` on a tool input.
+const SYNTH_WIDGET: &str = r#"<!doctype html><html><body>
+<main data-testid="list"></main>
+<script>
+  const root = document.querySelector('[data-testid="list"]');
+  let gotResult = false;
+  function onResult(p) {
+    gotResult = true;
+    const sc = p && typeof p === 'object' ? p.structuredContent : null;
+    const items = sc && typeof sc === 'object' && Array.isArray(sc.items) ? sc.items : null;
+    if (!items) {
+      root.replaceChildren();
+      root.setAttribute('data-state', 'malformed');
+      root.setAttribute('data-rendered', '');
+      return;
+    }
+    root.replaceChildren(...items.map((item) => {
+      const card = document.createElement('article');
+      card.setAttribute('data-testid', 'card');
+      card.textContent = String(item);
+      return card;
+    }));
+    root.setAttribute('data-state', 'ready');
+    root.setAttribute('data-rendered', '');
+  }
+  window.addEventListener('message', (e) => {
+    if (e.source !== window.parent) return;
+    const m = e.data;
+    if (!m || typeof m !== 'object') return;
+    if (m.method === 'ui/notifications/tool-result' || m.method === 'ui/toolResult') {
+      onResult(m.params);
+    } else if (m.method === 'ui/notifications/tool-input' || m.method === 'ui/toolInput') {
+      root.setAttribute('data-input', JSON.stringify(m.params));
+      if (!gotResult) root.setAttribute('data-state', 'loading');
+    }
+  });
+</script></body></html>"#;
+
+/// The synthetic widget's ready selector once a result has been drawn.
+const SYNTH_READY: &str = r#"[data-testid="list"][data-rendered]"#;
+
+/// The synthetic widget's ready selector while it waits for a result.
+const SYNTH_LOADING: &str = r#"[data-testid="list"][data-state="loading"]"#;
+
+/// A preview host with NO MCP server (a dead URL) serving `SYNTH_WIDGET` from
+/// a temporary `widgets_dir` as `ui://app/cards`, and a Chrome driver with the
+/// host page open. The directory lives as long as the returned guard.
+async fn synthetic_preview() -> Option<(tempfile::TempDir, ChromeUiDriver)> {
+    let dir = tempfile::tempdir().expect("temp widgets dir");
+    std::fs::write(dir.path().join("cards.html"), SYNTH_WIDGET).expect("write the widget");
+    let (_url, driver) = boot_preview_with(PreviewConfig {
+        mcp_url: "http://127.0.0.1:9/mcp".into(),
+        port: 0,
+        widgets_dir: Some(dir.path().to_path_buf()),
+        widget_sandbox: true,
+        ..PreviewConfig::default()
+    })
+    .await?;
+    Some((dir, driver))
+}
+
+/// A synthetic open of `uri` with `arguments` and `delivery`.
+fn synthetic(uri: &str, arguments: Value, delivery: SyntheticDelivery) -> SyntheticOpen {
+    SyntheticOpen {
+        source: WidgetSource::Uri(uri.to_string()),
+        arguments,
+        delivery,
+    }
+}
+
+/// The params of every host-to-widget `method` notification logged after
+/// `since` in the CURRENT widget document, read from the host's bridge log.
+async fn host_notes(driver: &ChromeUiDriver, since: u64, method: &str) -> Vec<Value> {
+    let notes = driver
+        .host_eval(&format!(
+            "(() => {{ const a = window.previewRuntime.automation; const ep = a.epoch(); \
+             return a.since({since}).entries \
+             .filter((e) => !e.incoming && e.epoch === ep && e.method === {}) \
+             .map((e) => e.raw.params); }})()",
+            json!(method)
+        ))
+        .await
+        .expect("read the host's notifications");
+    notes.as_array().cloned().unwrap_or_default()
+}
+
+/// G-130-R3-03 (130-23): with no MCP server at all, a synthetic result renders
+/// a widget read from `widgets_dir` and reaches it as exactly one
+/// `ui/notifications/tool-result`, whose params are built by the same rule as
+/// a host-run result's (`_meta: {}`, `isError` only when set).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn synthetic_result_reaches_widget_without_server() {
+    let Some((_dir, mut driver)) = synthetic_preview().await else {
+        return;
+    };
+    let cursor = driver.begin_step().await.expect("begin step");
+    let spec = synthetic(
+        "ui://app/cards",
+        json!({"q": "rust"}),
+        SyntheticDelivery::Result(json!({"structuredContent": {"items": ["a", "b", "c"]}})),
+    );
+    driver
+        .open_synthetic(&spec, SYNTH_READY)
+        .await
+        .expect("render the synthetic result");
+    let cards = driver
+        .count(r#"[data-testid="card"]"#)
+        .await
+        .expect("count cards");
+    assert_eq!(cards, 3, "the widget drew the delivered items");
+
+    let results = host_notes(&driver, cursor, "ui/notifications/tool-result").await;
+    assert_eq!(results.len(), 1, "exactly one tool result: {results:?}");
+    assert_eq!(
+        results[0],
+        json!({"structuredContent": {"items": ["a", "b", "c"]}, "_meta": {}}),
+        "the params follow the host-run rule"
+    );
+    let inputs = host_notes(&driver, cursor, "ui/notifications/tool-input").await;
+    assert_eq!(inputs, vec![json!({"q": "rust"})], "the tool input");
+
+    let cursor = driver.begin_step().await.expect("begin step");
+    let spec = synthetic(
+        "ui://app/cards",
+        json!({}),
+        SyntheticDelivery::Result(json!({
+            "structuredContent": {"items": []},
+            "isError": true,
+            "content": [{"type": "text", "text": "boom"}]
+        })),
+    );
+    driver
+        .open_synthetic(&spec, SYNTH_READY)
+        .await
+        .expect("render the synthetic error result");
+    let results = host_notes(&driver, cursor, "ui/notifications/tool-result").await;
+    assert_eq!(results.len(), 1, "exactly one tool result: {results:?}");
+    assert_eq!(
+        results[0],
+        json!({
+            "structuredContent": {"items": []},
+            "content": [{"type": "text", "text": "boom"}],
+            "_meta": {},
+            "isError": true
+        }),
+        "an error result is flagged like a host-run one"
+    );
+    driver.close().await.expect("close Chrome");
+}
+
+/// G-130-R3-03 (130-23): a malformed result is delivered byte for byte as the
+/// tool-result params.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn synthetic_malformed_result_is_delivered_verbatim() {
+    let Some((_dir, mut driver)) = synthetic_preview().await else {
+        return;
+    };
+    let raw = json!({"structuredContent": "not-an-object", "extra": [1, 2]});
+    let cursor = driver.begin_step().await.expect("begin step");
+    driver
+        .open_synthetic(
+            &synthetic(
+                "ui://app/cards",
+                json!({}),
+                SyntheticDelivery::Malformed(raw.clone()),
+            ),
+            SYNTH_READY,
+        )
+        .await
+        .expect("render the malformed result");
+    let results = host_notes(&driver, cursor, "ui/notifications/tool-result").await;
+    assert_eq!(results.len(), 1, "exactly one tool result: {results:?}");
+    assert_eq!(results[0], raw, "the malformed value is sent verbatim");
+    let state = driver
+        .attr(r#"[data-testid="list"]"#, "data-state")
+        .await
+        .expect("read data-state");
+    assert_eq!(state, json!("malformed"));
+    driver.close().await.expect("close Chrome");
+}
+
+/// G-130-R3-03 (130-23): a loading open delivers the tool input and no tool
+/// result; an open of a widget that does not exist fails with a `NotFound`
+/// selector error for its `ready`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn synthetic_loading_delivers_input_only() {
+    let Some((_dir, mut driver)) = synthetic_preview().await else {
+        return;
+    };
+    let cursor = driver.begin_step().await.expect("begin step");
+    driver
+        .open_synthetic(
+            &synthetic(
+                "ui://app/cards",
+                json!({"q": "slow"}),
+                SyntheticDelivery::Loading,
+            ),
+            SYNTH_LOADING,
+        )
+        .await
+        .expect("render the loading state");
+    let inputs = host_notes(&driver, cursor, "ui/notifications/tool-input").await;
+    assert_eq!(inputs, vec![json!({"q": "slow"})], "the tool input");
+    let results = host_notes(&driver, cursor, "ui/notifications/tool-result").await;
+    assert!(
+        results.is_empty(),
+        "no tool result while loading: {results:?}"
+    );
+
+    let err = driver
+        .open_synthetic(
+            &synthetic("ui://app/nope", json!({}), SyntheticDelivery::Loading),
+            SYNTH_LOADING,
+        )
+        .await
+        .expect_err("a missing widget cannot match ready");
+    let selector = err
+        .downcast_ref::<SelectorError>()
+        .unwrap_or_else(|| panic!("a selector error, got {err:#}"));
+    assert_eq!(selector.kind, SelectorErrorKind::NotFound, "{err:#}");
     driver.close().await.expect("close Chrome");
 }

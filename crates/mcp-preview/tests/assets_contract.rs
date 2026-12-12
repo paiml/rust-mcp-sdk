@@ -349,10 +349,9 @@ fn assets_tool_call_forwards_is_error() {
 #[test]
 fn assets_tool_result_notification_forwards_is_error() {
     assert_is_host_page();
-    let params = host_slice(
-        "const toolResultParams",
-        "sendWidgetNotification('ui/toolResult'",
-    );
+    // 130-23 moved the params into the shared toolResultParams helper, which
+    // handleToolResponse and renderSynthetic both use.
+    let params = host_slice("toolResultParams(result, responseMeta) {", "\n      }\n");
     assert!(
         params.contains("structuredContent"),
         "positive control: the toolResultParams slice does not hold the notification params"
@@ -360,6 +359,63 @@ fn assets_tool_result_notification_forwards_is_error() {
     assert!(
         params.contains("isError"),
         "handleToolResponse drops isError from the host's own tool-result notification"
+    );
+    let handler = host_slice("async handleToolResponse(", "\n      }\n");
+    assert!(
+        handler.contains("this.toolResultParams(result, responseMeta)"),
+        "handleToolResponse does not build its params with toolResultParams"
+    );
+}
+
+/// G-130-R3-03 (130-23): a synthetic result reaches the widget through the
+/// SAME page code as a host-run tool result: one tool-result and one
+/// tool-input send site, in deliverToolResult, which handleToolResponse and
+/// renderSynthetic both call; renderSynthetic is counted in hostCallsDone.
+#[test]
+fn assets_synthetic_result_shares_tool_result_delivery() {
+    assert_is_host_page();
+    assert_eq!(
+        host_count("'ui/notifications/tool-result'"),
+        1,
+        "the page must have exactly one tool-result send site"
+    );
+    assert_eq!(
+        host_count("'ui/notifications/tool-input'"),
+        1,
+        "the page must have exactly one tool-input send site"
+    );
+    assert!(
+        host_count("deliverToolResult(") >= 3,
+        "deliverToolResult must be defined and called by both delivery paths"
+    );
+    let deliver = host_slice("async deliverToolResult(", "\n      }\n");
+    assert!(
+        deliver.contains("'ui/notifications/tool-result'")
+            && deliver.contains("'ui/notifications/tool-input'"),
+        "the tool-input and tool-result sends must live in deliverToolResult"
+    );
+    let synthetic = host_slice("async renderSynthetic(", "\n      }\n");
+    assert!(
+        synthetic.contains("hostCallsDone += 1") && synthetic.contains("finally"),
+        "renderSynthetic must count itself in hostCallsDone in a finally block"
+    );
+    assert!(
+        synthetic.contains("deliverToolResult("),
+        "renderSynthetic must deliver through deliverToolResult"
+    );
+    assert!(
+        synthetic.contains("this.toolResultParams("),
+        "a synthetic result's params must come from toolResultParams"
+    );
+    let handler = host_slice("async handleToolResponse(", "\n      }\n");
+    assert!(
+        handler.contains("deliverToolResult("),
+        "handleToolResponse must deliver through deliverToolResult"
+    );
+    let api = host_slice("this.automation = Object.freeze({", "\n        });");
+    assert!(
+        api.contains("renderSynthetic(spec)"),
+        "previewRuntime.automation lacks renderSynthetic"
     );
 }
 

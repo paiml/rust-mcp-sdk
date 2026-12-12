@@ -2162,9 +2162,13 @@
           hostCallsDone() { return runtime.hostCallsDone; },
           now() { return Date.now(); },
           modelContext() { return runtime.modelContextState; },
+          // A widget with a synthetic tool result and no tool call
+          // (G-130-R3-03); counted in hostCallsDone() like a tool run.
+          renderSynthetic(spec) { return runtime.renderSynthetic(spec); },
         });
 
-        this.init();
+        // Kept so a synthetic render can wait for the session to be set up.
+        this.initDone = this.init().catch((e) => console.error('preview init failed:', e));
       }
 
       apiFetch(url, opts = {}) {
@@ -3038,55 +3042,14 @@
                        || toolDefMeta['ui/resourceUri']
                        || toolDefMeta['ui']?.['resourceUri'];
         if (widgetUri) {
-          // Store pending tool context so the AppBridge includes it in
-          // hostContext when the widget sends ui/initialize.
-          this.pendingToolContext = {
+          await this.deliverToolResult({
+            uri: widgetUri,
             toolInput: this.toolInput || {},
             toolOutput: result.structuredContent || null,
-            toolResponseMetadata: responseMeta,
-          };
-
-          // Always (re)load the widget so the ext-apps SDK receives tool
-          // context during the ui/initialize handshake. Some ext-apps
-          // widgets only read tool data from hostContext at init time and
-          // do not handle post-init notifications.
-          const readyPromise = new Promise((resolve) => {
-            let handler = null;
-            const done = () => {
-              window.removeEventListener('message', handler);
-              resolve();
-            };
-            window.addEventListener('message', handler = (event) => {
-              if (!fromWidget(event)) return;
-              const msg = event.data;
-              if (msg && msg.jsonrpc === '2.0' && msg.method === 'ui/notifications/initialized') {
-                done();
-              }
-            });
-            setTimeout(done, 3000);
+            responseMeta,
+            resultParams: this.toolResultParams(result, responseMeta),
+            label: this.selectedTool.name,
           });
-          await this.loadResourceWidget(widgetUri);
-          await readyPromise;
-
-          // Also send post-init notifications for widgets that listen for them
-          const toolInputParams = this.toolInput || {};
-          this.sendWidgetNotification('ui/toolInput', 'ui/notifications/tool-input', toolInputParams);
-
-          const toolResultParams = { structuredContent: result.structuredContent, content: result.content, _meta: responseMeta };
-          // A host-run error result is flagged like a widget-run one (gap 7,
-          // WR-07); the key is omitted when false, as the proxy does.
-          if (result.isError) toolResultParams.isError = true;
-          this.sendWidgetNotification('ui/toolResult', 'ui/notifications/tool-result', toolResultParams);
-
-          if (this.mode === 'chatgpt') {
-            // The ChatGPT stub inside the frame assigns these on receipt.
-            this.postToWidget('preview/openai-tool-output', {
-              toolOutput: result.structuredContent ?? null,
-              toolInput: this.toolInput || null,
-            });
-          }
-
-          this.logEvent('toolResponse', { tool: this.selectedTool.name, widget: widgetUri });
           return;
         }
 
@@ -3105,6 +3068,120 @@
         // Non-widget text content is rendered in the preview area; no separate DevTools logging needed.
 
         this.logEvent('toolResponse', { tool: this.selectedTool.name });
+      }
+
+      // The tool-result notification params for a tool result's parts: the
+      // ONE rule for a host-run result and a synthetic one (G-130-R3-03).
+      toolResultParams(result, responseMeta) {
+        const params = { structuredContent: result.structuredContent, content: result.content, _meta: responseMeta };
+        // A host-run error result is flagged like a widget-run one (gap 7,
+        // WR-07); the key is omitted when false, as the proxy does.
+        if (result.isError) params.isError = true;
+        return params;
+      }
+
+      // Load a widget and hand it a tool input and (unless resultParams is
+      // null) a tool result: the ONE delivery path for a host-run tool
+      // result and a synthetic one (G-130-R3-03). `uri` is read through
+      // loadResourceWidget; without it `html` is loaded as is.
+      async deliverToolResult({ uri, html, toolInput, toolOutput, responseMeta, resultParams, label }) {
+        // Store pending tool context so the AppBridge includes it in
+        // hostContext when the widget sends ui/initialize.
+        this.pendingToolContext = {
+          toolInput,
+          toolOutput,
+          toolResponseMetadata: responseMeta,
+        };
+
+        // Always (re)load the widget so the ext-apps SDK receives tool
+        // context during the ui/initialize handshake. Some ext-apps
+        // widgets only read tool data from hostContext at init time and
+        // do not handle post-init notifications.
+        if (uri) {
+          await this.loadResourceWidget(uri);
+        } else {
+          // Inline HTML has no resources/read contents to declare a CSP.
+          this.widgetCsp = null;
+          this.loadWidget(html);
+        }
+        // Listen for the NEW document's ui/notifications/initialized only
+        // after its srcdoc is set: the frame's contentWindow survives srcdoc
+        // navigations, so a listener added before the load would also accept
+        // the previous document's signal (130-23: a render right after the
+        // page loaded its first widget sent the result into the old one).
+        // The new document cannot signal before this runs: its scripts need a
+        // task, and this continuation is a microtask.
+        const readyPromise = new Promise((resolve) => {
+          let handler = null;
+          const done = () => {
+            window.removeEventListener('message', handler);
+            resolve();
+          };
+          window.addEventListener('message', handler = (event) => {
+            if (!fromWidget(event)) return;
+            const msg = event.data;
+            if (msg && msg.jsonrpc === '2.0' && msg.method === 'ui/notifications/initialized') {
+              done();
+            }
+          });
+          setTimeout(done, 3000);
+        });
+        await readyPromise;
+
+        // Also send post-init notifications for widgets that listen for them
+        this.sendWidgetNotification('ui/toolInput', 'ui/notifications/tool-input', toolInput);
+
+        // A loading state delivers the input and withholds the result.
+        if (resultParams !== null) {
+          this.sendWidgetNotification('ui/toolResult', 'ui/notifications/tool-result', resultParams);
+        }
+
+        if (this.mode === 'chatgpt') {
+          // The ChatGPT stub inside the frame assigns these on receipt.
+          this.postToWidget('preview/openai-tool-output', {
+            toolOutput,
+            toolInput: toolInput || null,
+          });
+        }
+
+        this.logEvent('toolResponse', { tool: label, widget: uri || 'inline html' });
+      }
+
+      // Render a widget with a synthetic tool result and NO tool call
+      // (G-130-R3-03), through deliverToolResult. spec: { source: { uri } |
+      // { html }, arguments, delivery: 'result' | 'malformed' | 'loading',
+      // result (the parts a server returns), raw (sent verbatim) }. Counted in
+      // hostCallsDone like a tool run, so a driver knows it finished. Spec
+      // strings reach the page only through the widget frame and logEvent's
+      // text rendering (CR-02).
+      async renderSynthetic(spec) {
+        await this.initDone;
+        try {
+          const source = spec && typeof spec === 'object' ? spec.source : null;
+          const uri = source && typeof source.uri === 'string' ? source.uri : null;
+          const html = source && typeof source.html === 'string' ? source.html : null;
+          const delivery = spec ? spec.delivery : null;
+          if ((uri === null && html === null) || !['result', 'malformed', 'loading'].includes(delivery)) {
+            this.logEvent('error', { message: 'renderSynthetic: invalid spec' });
+            return;
+          }
+          const result = delivery === 'result' && spec.result && typeof spec.result === 'object' ? spec.result : {};
+          const responseMeta = result._meta || {};
+          let resultParams = null;
+          if (delivery === 'result') resultParams = this.toolResultParams(result, responseMeta);
+          if (delivery === 'malformed') resultParams = spec.raw;
+          await this.deliverToolResult({
+            uri,
+            html,
+            toolInput: spec.arguments || {},
+            toolOutput: delivery === 'result' ? (result.structuredContent ?? null) : null,
+            responseMeta,
+            resultParams,
+            label: 'synthetic result',
+          });
+        } finally {
+          this.hostCallsDone += 1;
+        }
       }
 
       /**

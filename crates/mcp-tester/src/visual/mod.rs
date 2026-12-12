@@ -10,9 +10,11 @@
 //! - the run button `#execute-btn`, disabled until the host is ready;
 //! - `window.previewRuntime.automation`, of which the driver uses only
 //!   `since(seq)` (evidence, with message bodies), `entries(seq)` (the settle
-//!   poll, without them), `epoch()`, `now()`, `lastSeq()` and
-//!   `hostCallsDone()` (host tool runs finished, read to know a host call is
-//!   done even when it loaded no widget).
+//!   poll, without them), `epoch()`, `now()`, `lastSeq()`,
+//!   `hostCallsDone()` (host tool runs and synthetic renders finished, read
+//!   to know a host call is done even when it loaded no widget) and
+//!   `renderSynthetic(spec)` (a widget with a synthetic tool result, used
+//!   only by [`UiDriver::open_synthetic`]).
 //!
 //! The widget is reached through its frame's execution context and tapped
 //! with CDP mouse events at computed coordinates (D-01). State history comes
@@ -34,7 +36,7 @@ use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
 use crate::visual_core::{
-    BridgeLogSlice, SelectorError, SelectorErrorKind, TapPoint, UiDriver, UiFuture,
+    BridgeLogSlice, SelectorError, SelectorErrorKind, SyntheticOpen, TapPoint, UiDriver, UiFuture,
 };
 
 use self::browser::ProfileDir;
@@ -137,6 +139,21 @@ enum CallKind {
     Open,
     Host,
 }
+
+/// What the host is asked to do: run a tool like a person, or render a
+/// widget with a synthetic tool result (G-130-R3-03). Both finish the same
+/// way: the host counts the run in `hostCallsDone()`.
+#[derive(Clone, Copy)]
+enum HostAction<'a> {
+    /// Run `tool` with `args` through the tool list and the run button
+    Tool { tool: &'a str, args: &'a Value },
+    /// `automation.renderSynthetic(spec)` with this host spec
+    Synthetic(&'a Value),
+}
+
+/// The refusal when the host page never exposes `automation.renderSynthetic`.
+const NO_RENDER_SYNTHETIC: &str = "preview host has no automation.renderSynthetic; synthetic \
+     results need mcp-preview 0.4.0 or later";
 
 impl ChromeUiDriver {
     /// Launch Chrome for `opts`.
@@ -264,8 +281,35 @@ impl ChromeUiDriver {
         click_at(page, run).await
     }
 
-    /// Run `tool` through the host and wait for the host to report the run
-    /// finished (`hostCallsDone()`), then settle (D-04).
+    /// Start a synthetic render (G-130-R3-03): wait for the host page to
+    /// expose `automation.renderSynthetic`, then call it with `spec` WITHOUT
+    /// awaiting the render. Completion is read from `hostCallsDone()`,
+    /// exactly as for a tool run.
+    async fn start_synthetic(&self, page: &Page, spec: &Value) -> anyhow::Result<()> {
+        let has = "typeof window.previewRuntime?.automation?.renderSynthetic === 'function'";
+        if wait_host(page, has, self.timeout).await.is_none() {
+            bail!(NO_RENDER_SYNTHETIC);
+        }
+        let spec = serde_json::to_string(spec)?;
+        eval_host(
+            page,
+            &format!("(window.previewRuntime.automation.renderSynthetic({spec}), true)"),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Ask the host to run `action`: a tool run or a synthetic render.
+    async fn start_action(&self, page: &Page, action: HostAction<'_>) -> anyhow::Result<()> {
+        match action {
+            HostAction::Tool { tool, args } => self.run_host_tool(page, tool, args).await,
+            HostAction::Synthetic(spec) => self.start_synthetic(page, spec).await,
+        }
+    }
+
+    /// Run `action` (a tool run or a synthetic render) through the host and
+    /// wait for the host to report it finished (`hostCallsDone()`), then
+    /// settle (D-04).
     ///
     /// When the host loaded a new widget document (`epoch()` advanced), the
     /// new document must match `ready` exactly once (when given) and becomes
@@ -273,23 +317,27 @@ impl ChromeUiDriver {
     /// again; `open` (`CallKind::Open`) then fails at once with a `NotFound`
     /// selector error for its `ready`, while a host call carries on.
     ///
+    /// A synthetic render (`open_synthetic`) is a `CallKind::Open` like a
+    /// tool-form `open`: it shares every rule here, and differs only in how
+    /// [`HostAction`] starts it.
+    ///
     /// A call that fails before the host reports the run finished (an
-    /// unknown tool, a run button that stays disabled, a run the host never
-    /// reports finished, a failed log mark) clears the stale marks unless a
+    /// unknown tool, a run button that stays disabled, a host page without
+    /// `renderSynthetic`, a run the host never reports finished, a failed log
+    /// mark) clears the stale marks unless a
     /// new document was loaded (`epoch()` advanced; an unreadable epoch
     /// counts as unchanged), so the current widget stays usable and its
     /// evidence capturable. The error is returned unchanged.
     async fn call_and_settle(
         &mut self,
-        tool: &str,
-        args: &Value,
+        action: HostAction<'_>,
         ready: Option<&str>,
         kind: CallKind,
     ) -> anyhow::Result<()> {
         let page = self.page()?;
         let start = host_progress(&page).await?;
         mark_widgets_stale(&page).await;
-        let (before, done) = match self.run_and_wait(&page, tool, args, start.calls_done).await {
+        let (before, done) = match self.run_and_wait(&page, action, start.calls_done).await {
             Ok(ran) => ran,
             Err(e) => {
                 restore_after_failed_call(&page, start.epoch).await;
@@ -309,17 +357,16 @@ impl ChromeUiDriver {
     }
 
     /// Every fallible step of a host call after the widgets are marked stale:
-    /// mark the log, run `tool` through the host, and wait for the host to
+    /// mark the log, start `action` in the host, and wait for the host to
     /// report a run finished beyond `calls_before`.
     async fn run_and_wait(
         &self,
         page: &Page,
-        tool: &str,
-        args: &Value,
+        action: HostAction<'_>,
         calls_before: u64,
     ) -> anyhow::Result<(Mark, HostProgress)> {
         let before = mark(page).await?;
-        self.run_host_tool(page, tool, args).await?;
+        self.start_action(page, action).await?;
         let done = wait_host_call_done(page, calls_before, self.timeout).await?;
         Ok((before, done))
     }
@@ -339,14 +386,34 @@ impl ChromeUiDriver {
     }
 
     async fn open_inner(&mut self, tool: &str, args: &Value, ready: &str) -> anyhow::Result<()> {
-        self.call_and_settle(tool, args, Some(ready), CallKind::Open)
+        self.call_and_settle(HostAction::Tool { tool, args }, Some(ready), CallKind::Open)
             .await
     }
 
     async fn host_call_inner(&mut self, tool: &str, args: &Value) -> anyhow::Result<()> {
         let ready = self.ready_css.clone();
-        self.call_and_settle(tool, args, ready.as_deref(), CallKind::Host)
-            .await
+        self.call_and_settle(
+            HostAction::Tool { tool, args },
+            ready.as_deref(),
+            CallKind::Host,
+        )
+        .await
+    }
+
+    /// A synthetic render is an `open`: the same completion, new-document,
+    /// ready and settle rules, with no tool call (G-130-R3-03).
+    async fn open_synthetic_inner(
+        &mut self,
+        spec: &SyntheticOpen,
+        ready: &str,
+    ) -> anyhow::Result<()> {
+        let host_spec = spec.host_spec();
+        self.call_and_settle(
+            HostAction::Synthetic(&host_spec),
+            Some(ready),
+            CallKind::Open,
+        )
+        .await
     }
 
     /// The host page and the live widget document's context (WR-05).
@@ -697,6 +764,14 @@ impl UiDriver for ChromeUiDriver {
 
     fn host_call<'a>(&'a mut self, tool: &'a str, arguments: &'a Value) -> UiFuture<'a, ()> {
         Box::pin(self.host_call_inner(tool, arguments))
+    }
+
+    fn open_synthetic<'a>(
+        &'a mut self,
+        spec: &'a SyntheticOpen,
+        ready_css: &'a str,
+    ) -> UiFuture<'a, ()> {
+        Box::pin(self.open_synthetic_inner(spec, ready_css))
     }
 
     fn has_frame(&mut self) -> UiFuture<'_, bool> {

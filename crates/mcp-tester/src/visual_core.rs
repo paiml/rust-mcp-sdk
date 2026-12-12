@@ -164,6 +164,98 @@ pub trait UiDriver: Send {
         target_css: Option<&'a str>,
         since_seq: u64,
     ) -> UiFuture<'a, Vec<PathBuf>>;
+
+    /// Render a widget and hand it a tool result WITHOUT calling a tool
+    /// (G-130-R3-03): the host loads `spec.source`, delivers `spec.arguments`
+    /// as the tool input and then `spec.delivery`, through the same code
+    /// that delivers a host-run tool result. Then wait, IN THE NEW widget
+    /// document, until exactly one element matches `ready_css`, exactly as
+    /// [`UiDriver::open`] does: when the timeout ends, fail with a
+    /// [`SelectorError`] of kind [`SelectorErrorKind::NotFound`] or
+    /// [`SelectorErrorKind::Ambiguous`]; when the host loaded no new widget
+    /// document, fail at once with kind [`SelectorErrorKind::NotFound`].
+    ///
+    /// The default implementation refuses: a driver that cannot render a
+    /// synthetic result keeps compiling and fails the step that asks for one.
+    fn open_synthetic<'a>(
+        &'a mut self,
+        spec: &'a SyntheticOpen,
+        ready_css: &'a str,
+    ) -> UiFuture<'a, ()> {
+        let _ = (spec, ready_css);
+        Box::pin(async { Err(anyhow::anyhow!(NO_SYNTHETIC_RESULTS)) })
+    }
+}
+
+/// The refusal of a [`UiDriver`] that cannot render a synthetic result.
+pub const NO_SYNTHETIC_RESULTS: &str = "this UI driver cannot render a synthetic result";
+
+/// The widget a synthetic open renders.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WidgetSource {
+    /// A resource URI the host reads (`ui://app/{name}` reads `widgets_dir`)
+    Uri(String),
+    /// The widget document itself
+    Html(String),
+}
+
+/// What a synthetic open delivers after the tool input.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SyntheticDelivery {
+    /// The parts a server returns (`structuredContent`, `content`, `_meta`,
+    /// `isError`); the host builds the tool-result params from them with the
+    /// rule it applies to a host-run result
+    Result(Value),
+    /// A value sent verbatim as the tool-result params
+    Malformed(Value),
+    /// No tool result at all: the widget stays in its loading state
+    Loading,
+}
+
+impl SyntheticDelivery {
+    /// The delivery's name in the host spec and the step observation:
+    /// `result`, `malformed` or `loading`
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Result(_) => "result",
+            Self::Malformed(_) => "malformed",
+            Self::Loading => "loading",
+        }
+    }
+}
+
+/// A widget render with a synthetic tool result (G-130-R3-03).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyntheticOpen {
+    /// The widget to render
+    pub source: WidgetSource,
+    /// Delivered as the tool input
+    pub arguments: Value,
+    /// Delivered after the tool input
+    pub delivery: SyntheticDelivery,
+}
+
+impl SyntheticOpen {
+    /// The JSON the host page's `automation.renderSynthetic(spec)` takes:
+    /// `{source: {uri} | {html}, arguments, delivery, result?, raw?}`, with
+    /// `result` only for a result delivery and `raw` only for a malformed one.
+    pub fn host_spec(&self) -> Value {
+        let source = match &self.source {
+            WidgetSource::Uri(uri) => json!({ "uri": uri }),
+            WidgetSource::Html(html) => json!({ "html": html }),
+        };
+        let mut spec = json!({
+            "source": source,
+            "arguments": self.arguments,
+            "delivery": self.delivery.name(),
+        });
+        match &self.delivery {
+            SyntheticDelivery::Result(parts) => spec["result"] = parts.clone(),
+            SyntheticDelivery::Malformed(raw) => spec["raw"] = raw.clone(),
+            SyntheticDelivery::Loading => {},
+        }
+        spec
+    }
 }
 
 /// The status of one reported step (D-03, D-13).
@@ -782,6 +874,107 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect()
+    }
+
+    /// G-130-R3-03 (130-23): the page's `renderSynthetic` contract for every
+    /// delivery and both sources.
+    #[test]
+    fn visual_synthetic_host_spec_shapes() {
+        let open = |source: WidgetSource, delivery: SyntheticDelivery| SyntheticOpen {
+            source,
+            arguments: json!({"q": "rust"}),
+            delivery,
+        };
+        let uri = || WidgetSource::Uri("ui://app/cards".into());
+        assert_eq!(
+            open(
+                uri(),
+                SyntheticDelivery::Result(json!({"structuredContent": {"items": [1]}}))
+            )
+            .host_spec(),
+            json!({
+                "source": {"uri": "ui://app/cards"},
+                "arguments": {"q": "rust"},
+                "delivery": "result",
+                "result": {"structuredContent": {"items": [1]}}
+            })
+        );
+        assert_eq!(
+            open(uri(), SyntheticDelivery::Malformed(json!("not params"))).host_spec(),
+            json!({
+                "source": {"uri": "ui://app/cards"},
+                "arguments": {"q": "rust"},
+                "delivery": "malformed",
+                "raw": "not params"
+            })
+        );
+        let loading = open(
+            WidgetSource::Html("<p>w</p>".into()),
+            SyntheticDelivery::Loading,
+        )
+        .host_spec();
+        assert_eq!(
+            loading,
+            json!({
+                "source": {"html": "<p>w</p>"},
+                "arguments": {"q": "rust"},
+                "delivery": "loading"
+            })
+        );
+        assert!(loading.get("result").is_none() && loading.get("raw").is_none());
+    }
+
+    /// A driver that does not implement `open_synthetic` refuses it.
+    #[tokio::test]
+    async fn visual_synthetic_default_driver_refuses() {
+        struct Plain;
+        impl UiDriver for Plain {
+            fn open<'a>(&'a mut self, _: &'a str, _: &'a Value, _: &'a str) -> UiFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn count<'a>(&'a mut self, _: &'a str) -> UiFuture<'a, usize> {
+                Box::pin(async { Ok(0) })
+            }
+            fn tap<'a>(&'a mut self, _: &'a str) -> UiFuture<'a, TapPoint> {
+                Box::pin(async { Ok(TapPoint { x: 0.0, y: 0.0 }) })
+            }
+            fn states<'a>(&'a mut self, _: &'a str, _: &'a str) -> UiFuture<'a, Vec<Value>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn attr<'a>(&'a mut self, _: &'a str, _: &'a str) -> UiFuture<'a, Value> {
+                Box::pin(async { Ok(Value::Null) })
+            }
+            fn text<'a>(&'a mut self, _: &'a str) -> UiFuture<'a, String> {
+                Box::pin(async { Ok(String::new()) })
+            }
+            fn bridge_log(&mut self, _: u64) -> UiFuture<'_, BridgeLogSlice> {
+                Box::pin(async { Ok(BridgeLogSlice::default()) })
+            }
+            fn host_call<'a>(&'a mut self, _: &'a str, _: &'a Value) -> UiFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn has_frame(&mut self) -> UiFuture<'_, bool> {
+                Box::pin(async { Ok(false) })
+            }
+            fn begin_step(&mut self) -> UiFuture<'_, u64> {
+                Box::pin(async { Ok(0) })
+            }
+            fn capture_evidence<'a>(
+                &'a mut self,
+                _: &'a Path,
+                _: Option<&'a str>,
+                _: u64,
+            ) -> UiFuture<'a, Vec<PathBuf>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+        }
+        let spec = SyntheticOpen {
+            source: WidgetSource::Uri("ui://app/x".into()),
+            arguments: json!({}),
+            delivery: SyntheticDelivery::Loading,
+        };
+        let err = Plain.open_synthetic(&spec, "#x").await.unwrap_err();
+        assert_eq!(err.to_string(), NO_SYNTHETIC_RESULTS);
     }
 
     #[test]
