@@ -1424,6 +1424,11 @@
       return !!frame && !!event && event.source != null && event.source === frame.contentWindow;
     }
 
+    // The _meta key the widget wrapper stamps on its ui/notifications/initialized
+    // with the epoch of the document it was built for; deliverToolResult waits
+    // for the stamp of the document it loaded (130-27).
+    const DOC_EPOCH_META = 'pmcp-preview/document-epoch';
+
     // Bridge log capacity. The display list keeps the latest entries for the
     // Bridge tab; the automation log keeps far more for drivers, and counts
     // what it evicts so an overflow is reported instead of silent.
@@ -3354,6 +3359,15 @@
         // page loaded its first widget sent the result into the old one).
         // The new document cannot signal before this runs: its scripts need a
         // task, and this continuation is a microtask.
+        //
+        // Listening late is not enough on its own (130-27): the previous
+        // document's signal can still be queued, posted but not yet
+        // dispatched, when this listener is added. The sending window cannot
+        // tell the two documents apart, so the wrapper stamps its signal with
+        // the epoch of the document it was built for (DOC_EPOCH_META) and
+        // only the new document's stamp resolves the wait. Real hosts deliver
+        // the tool input and result to the widget that is actually ready.
+        const docEpoch = this.widgetEpoch;
         const readyPromise = new Promise((resolve) => {
           let handler = null;
           const done = () => {
@@ -3363,7 +3377,8 @@
           window.addEventListener('message', handler = (event) => {
             if (!fromWidget(event)) return;
             const msg = event.data;
-            if (msg && msg.jsonrpc === '2.0' && msg.method === 'ui/notifications/initialized') {
+            if (msg && msg.jsonrpc === '2.0' && msg.method === 'ui/notifications/initialized'
+                && msg.params && msg.params._meta && msg.params._meta[DOC_EPOCH_META] === docEpoch) {
               done();
             }
           });
@@ -3730,8 +3745,10 @@ ${bridgeScript}
 
     // Signal ready — always sent so the host resolves readyPromise
     // regardless of whether the wrapper or the widget handled the handshake.
-    // The host logs widgetReady when it receives this.
-    window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }, '*');
+    // The host logs widgetReady when it receives this. The _meta stamp names
+    // this document's epoch, so the host never mistakes the previous
+    // document's signal for this one's (130-27).
+    window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: { _meta: { ${JSON.stringify(DOC_EPOCH_META)}: ${Number(this.widgetEpoch)} } } }, '*');
   ${sc}
 </head>
 <body>

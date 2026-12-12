@@ -822,3 +822,38 @@ fn assets_environment_controls() {
     // The theme toggle is reused, not rebuilt (1 at 8770ffde).
     assert_eq!(host_count(r#"class="theme-toggle""#), 1);
 }
+
+/// 130-27: the host waits for the NEW widget document's ready signal before it
+/// delivers a tool input and result. The frame's window survives srcdoc
+/// navigations, so the previous document's `ui/notifications/initialized`,
+/// still queued when the wait begins, used to resolve it and the delivery was
+/// lost with the old document (a 1-in-6 flake of the synthetic tests). The
+/// wrapper stamps its signal with its document's epoch, and only that stamp
+/// resolves the wait.
+#[test]
+fn assets_ready_signal_names_its_document() {
+    assert_is_host_page();
+    assert_eq!(
+        host_count("const DOC_EPOCH_META = 'pmcp-preview/document-epoch';"),
+        1,
+        "the stamp key is one constant"
+    );
+    let deliver = host_slice("async deliverToolResult(", "\n      }\n");
+    assert!(
+        deliver.contains("const docEpoch = this.widgetEpoch;"),
+        "the wait must capture the epoch of the document it loaded"
+    );
+    assert!(
+        deliver.contains("msg.params._meta[DOC_EPOCH_META] === docEpoch"),
+        "only the loaded document's stamp may resolve the wait"
+    );
+    let wrapper = host_slice("wrapWidgetHtml(html) {", "</html>`;");
+    assert!(
+        wrapper.contains("method: 'ui/notifications/initialized', params: { _meta: { ${JSON.stringify(DOC_EPOCH_META)}: ${Number(this.widgetEpoch)} } }"),
+        "the wrapper's ready signal must carry its document's epoch stamp"
+    );
+    assert!(
+        !wrapper.contains("method: 'ui/notifications/initialized', params: {} }"),
+        "an unstamped wrapper signal would let the wait accept any document"
+    );
+}
