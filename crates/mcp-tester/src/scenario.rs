@@ -299,6 +299,11 @@ impl Operation {
     /// JSON-RPC operation, a tool-form `ui_open` or a `model_turn` whose
     /// `preview_script` calls a tool. A widget-form `ui_open` and the other
     /// UI operations act on the widget only.
+    // Why the allow: the mcp-tester binary compiles this module as a separate
+    // crate and never runs a server-less scenario; the library entry point is
+    // the cargo-pmcp runner (130-24) and preview replay (130-29). Scoped to
+    // this item, as `main.rs` does for whole library-only modules.
+    #[allow(dead_code)]
     pub fn needs_server(&self) -> bool {
         match self {
             Self::ToolCall { .. }
@@ -612,12 +617,22 @@ impl TestScenario {
     /// or names `preview`, and it is not a `judge`) calls one, per
     /// [`Operation::needs_server`]. A scenario of widget-form `ui_open`s and
     /// widget operations needs none (G-130-R3-03).
+    // Why the allow: the mcp-tester binary compiles this module as a separate
+    // crate and never runs a server-less scenario; the library entry point is
+    // the cargo-pmcp runner (130-24) and preview replay (130-29). Scoped to
+    // this item, as `main.rs` does for whole library-only modules.
+    #[allow(dead_code)]
     pub fn needs_server(&self) -> bool {
         self.server_step().is_some()
     }
 
     /// The first step that makes [`TestScenario::needs_server`] true,
     /// scanning setup, then steps, then cleanup: `(step name, operation type)`.
+    // Why the allow: the mcp-tester binary compiles this module as a separate
+    // crate and never runs a server-less scenario; the library entry point is
+    // the cargo-pmcp runner (130-24) and preview replay (130-29). Scoped to
+    // this item, as `main.rs` does for whole library-only modules.
+    #[allow(dead_code)]
     pub fn server_step(&self) -> Option<(&str, &'static str)> {
         self.sections()
             .into_iter()
