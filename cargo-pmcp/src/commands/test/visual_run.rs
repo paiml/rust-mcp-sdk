@@ -26,10 +26,11 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use mcp_preview::{PreviewConfig, PreviewServer};
 use mcp_tester::report::TestStatus;
-use mcp_tester::scenario::{ScenarioResult, StepResult};
+use mcp_tester::scenario::{Operation, ScenarioResult, StepResult};
 use mcp_tester::visual::{ChromeOptions, ChromeUiDriver};
 use mcp_tester::visual_core::{
-    non_testid_selectors, status_of, ArtifactPolicy, RunTotals, ScenarioRunReport, StepStatus,
+    non_testid_selectors, status_of, step_runs_on_preview, ArtifactPolicy, RunTotals,
+    ScenarioRunReport, StepStatus,
 };
 use mcp_tester::{ScenarioExecutor, ServerTester, TestScenario};
 use tokio::task::JoinHandle;
@@ -40,7 +41,9 @@ const SERVER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Everything one visual run needs.
 #[derive(Debug, Clone)]
 pub struct VisualRunOptions {
-    /// URL of the MCP server under test (already running, D-08)
+    /// URL of the MCP server under test (already running, D-08). Empty means
+    /// a server-less run (G-130-R3-03): only scenarios that need no server
+    /// are admitted, and no MCP client is ever initialized.
     pub url: String,
     /// Scenario files or directories, in run order
     pub scenarios: Vec<PathBuf>,
@@ -60,6 +63,10 @@ pub struct VisualRunOptions {
     pub target_dir: PathBuf,
     /// Per-step progress
     pub verbose: bool,
+    /// Serve `ui://app/{name}` widgets from `{dir}/{name}.html`, as
+    /// `cargo pmcp preview --widgets-dir` does; with an empty `url` this is
+    /// the only source of `ui://` widgets
+    pub widgets_dir: Option<PathBuf>,
 }
 
 /// One scenario file, parsed once.
@@ -337,6 +344,11 @@ impl<'o> Run<'o> {
         for (index, found) in discovered.into_iter().enumerate() {
             match found.parsed {
                 Ok(scenario) => {
+                    if let Some(refusal) = self.serverless_refusal(&scenario, &found.path) {
+                        self.error = true;
+                        self.warnings.push(refusal);
+                        continue;
+                    }
                     self.warnings.extend(selector_warnings(&scenario));
                     runnable.push((index + 1, scenario));
                 },
@@ -350,6 +362,34 @@ impl<'o> Run<'o> {
             }
         }
         runnable
+    }
+
+    /// Why a server-less run (empty `url`) cannot run `scenario`, or `None`
+    /// when it can or the run has a server (G-130-R3-03, T-130-101): a step
+    /// that runs on preview needs an MCP server, or a URI widget has neither
+    /// `--widgets-dir` nor a server to come from.
+    fn serverless_refusal(&self, scenario: &TestScenario, file: &Path) -> Option<String> {
+        if !self.opts.url.is_empty() {
+            return None;
+        }
+        let name = &scenario.name;
+        if let Some((step, op)) = scenario.server_step() {
+            return Some(format!(
+                "scenario `{name}` ({}) needs an MCP server: step `{step}` is a `{op}`; \
+                 pass the server URL",
+                file.display()
+            ));
+        }
+        if self.opts.widgets_dir.is_some() {
+            return None;
+        }
+        uri_widget(scenario).map(|uri| {
+            format!(
+                "scenario `{name}` ({}) renders `{uri}`, which needs --widgets-dir or a \
+                 server URL",
+                file.display()
+            )
+        })
     }
 
     fn setup_failed(&mut self, component: &str, error: &anyhow::Error) -> SetupFailed {
@@ -366,7 +406,12 @@ impl<'o> Run<'o> {
         scenario: TestScenario,
         needs_ui: bool,
     ) -> Result<(), SetupFailed> {
-        let mut tester = match connect(&self.opts.url, self.opts.transport.as_deref()).await {
+        let connected = if self.opts.url.is_empty() {
+            serverless_tester()
+        } else {
+            connect(&self.opts.url, self.opts.transport.as_deref()).await
+        };
+        let mut tester = match connected {
             Ok(tester) => tester,
             Err(e) => return Err(self.setup_failed("server initialize", &e)),
         };
@@ -467,12 +512,45 @@ async fn connect(url: &str, transport: Option<&str>) -> Result<ServerTester> {
     anyhow::bail!("initialize against {url} did not pass: {reason}")
 }
 
+/// The tester of a server-less run (G-130-R3-03, T-130-103). It is never
+/// contacted: it is not initialized, and admission
+/// ([`Run::serverless_refusal`]) refuses every scenario with a step that
+/// would reach it. [`ServerTester::new`] performs no I/O.
+fn serverless_tester() -> Result<ServerTester> {
+    ServerTester::new(
+        "http://127.0.0.1:9/mcp",
+        SERVER_TIMEOUT,
+        false,
+        None,
+        Some("jsonrpc"),
+        None,
+    )
+}
+
+/// The first URI widget of a widget-form `ui_open` that runs on preview, in
+/// setup, steps, then cleanup. A widget still holding a `${var}` is skipped:
+/// its value is known only at run time.
+fn uri_widget(scenario: &TestScenario) -> Option<&str> {
+    [&scenario.setup, &scenario.steps, &scenario.cleanup]
+        .into_iter()
+        .flatten()
+        .filter(|step| step_runs_on_preview(&step.hosts, &step.operation))
+        .find_map(|step| match &step.operation {
+            Operation::UiOpen {
+                widget: Some(widget),
+                ..
+            } if widget.contains("://") && !widget.contains("${") => Some(widget.as_str()),
+            _ => None,
+        })
+}
+
 /// Bind the preview host quietly on `127.0.0.1:0` and serve it on a task.
 async fn bind_preview(opts: &VisualRunOptions) -> Result<(SocketAddr, JoinHandle<()>)> {
     let config = PreviewConfig {
         mcp_url: opts.url.clone(),
         port: 0,
         widget_sandbox: opts.widget_sandbox,
+        widgets_dir: opts.widgets_dir.clone(),
         ..PreviewConfig::default()
     };
     let (addr, serve) = PreviewServer::bind(config).await?;

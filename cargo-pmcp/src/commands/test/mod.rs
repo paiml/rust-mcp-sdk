@@ -261,6 +261,13 @@ pub enum TestCommand {
         /// needed on a workstation.
         #[arg(long, env = "PMCP_CHROME_NO_SANDBOX")]
         chrome_no_sandbox: bool,
+
+        /// Serve `ui://app/{name}` widgets from `{dir}/{name}.html` (as
+        /// `cargo pmcp preview --widgets-dir`). With no server URL, scenarios
+        /// that need no server run against these files alone; a scenario
+        /// that needs a server is then refused (exit 2).
+        #[arg(long)]
+        widgets_dir: Option<PathBuf>,
     },
 
     /// Generate test scenarios from server capabilities
@@ -438,6 +445,7 @@ impl TestCommand {
                 artifacts,
                 unsandboxed_widget,
                 chrome_no_sandbox,
+                widgets_dir,
             } => run::execute(
                 server_flags,
                 port,
@@ -450,6 +458,7 @@ impl TestCommand {
                     artifacts: artifacts.into(),
                     widget_sandbox: !unsandboxed_widget,
                     chrome_no_sandbox,
+                    widgets_dir,
                 },
                 global_flags,
             ),

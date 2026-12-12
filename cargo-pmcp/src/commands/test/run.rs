@@ -13,7 +13,7 @@ use crate::commands::flags::{AuthFlags, AuthMethod, ServerFlags};
 use crate::commands::GlobalFlags;
 
 /// How `test run` reports, and how the visual path runs (D-10, D-14, D-15).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RunOutput {
     /// `--format json`: stdout carries exactly one report; decided before any print
     pub json: bool,
@@ -25,6 +25,98 @@ pub struct RunOutput {
     pub widget_sandbox: bool,
     /// `--chrome-no-sandbox` / `PMCP_CHROME_NO_SANDBOX`
     pub chrome_no_sandbox: bool,
+    /// `--widgets-dir`: serve `ui://app/{name}` from `{dir}/{name}.html`
+    pub widgets_dir: Option<PathBuf>,
+}
+
+/// What `test run` targets: the server URL (empty for a server-less run),
+/// the named server, and the scenarios discovered once.
+struct Target {
+    /// The MCP server URL; empty in a server-less run (G-130-R3-03)
+    url: String,
+    /// `--server`, when given
+    server: Option<String>,
+    /// The `--scenarios` path, or its default
+    scenarios_dir: PathBuf,
+    /// Every scenario file found there, parsed once
+    discovered: Vec<DiscoveredScenario>,
+    /// True when no server is targeted and the run is server-less
+    serverless: bool,
+}
+
+/// Resolve what the run targets (G-130-R3-03).
+///
+/// With a URL or `--server`, nothing changes: the URL is resolved first and
+/// the scenarios discovered. With neither, the run is server-less when
+/// `--widgets-dir` is given or some discovered scenario parsed and needs no
+/// server ([`TestScenario::needs_server`]); otherwise `resolve_url` returns
+/// the same error, with the same exit code, as before server-less runs.
+///
+/// [`TestScenario::needs_server`]: mcp_tester::TestScenario::needs_server
+fn resolve_target(
+    server_flags: ServerFlags,
+    port: u16,
+    scenarios: Option<PathBuf>,
+    widgets_dir: Option<&Path>,
+) -> Result<Target> {
+    if server_flags.url.is_none() && server_flags.server.is_none() {
+        if let Some(target) = serverless_target(scenarios.clone(), widgets_dir)? {
+            return Ok(target);
+        }
+    }
+    let (url, server) = server_flags.resolve_url(port)?;
+    // Determine the scenarios file or directory
+    let scenarios_dir = scenarios.unwrap_or_else(|| match &server {
+        Some(server) => PathBuf::from("scenarios").join(server),
+        // Try to find scenarios in current directory
+        None => PathBuf::from("scenarios"),
+    });
+    let discovered = discover_existing(&scenarios_dir)?;
+    Ok(Target {
+        url,
+        server,
+        scenarios_dir,
+        discovered,
+        serverless: false,
+    })
+}
+
+/// The server-less target, or `None` when nothing asks for one: no
+/// `--widgets-dir` and no discovered scenario that needs no server. Without
+/// `--widgets-dir` a discovery error also gives `None`, so the caller
+/// returns the no-URL error it always returned.
+fn serverless_target(
+    scenarios: Option<PathBuf>,
+    widgets_dir: Option<&Path>,
+) -> Result<Option<Target>> {
+    let scenarios_dir = scenarios.unwrap_or_else(|| PathBuf::from("scenarios"));
+    let discovered = match (discover_existing(&scenarios_dir), widgets_dir) {
+        (Ok(found), _) => found,
+        (Err(e), Some(_)) => return Err(e),
+        (Err(_), None) => return Ok(None),
+    };
+    let serverless_scenario = discovered
+        .iter()
+        .any(|d| d.parsed.as_ref().is_ok_and(|s| !s.needs_server()));
+    if widgets_dir.is_none() && !serverless_scenario {
+        return Ok(None);
+    }
+    Ok(Some(Target {
+        url: String::new(),
+        server: None,
+        scenarios_dir,
+        discovered,
+        serverless: true,
+    }))
+}
+
+/// Discover the scenarios at `path`, or none when it does not exist.
+fn discover_existing(path: &Path) -> Result<Vec<DiscoveredScenario>> {
+    if path.exists() {
+        discover_scenarios(path)
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 /// Run test scenarios against a local or remote MCP server
@@ -48,31 +140,23 @@ pub fn execute(
     }
 
     let detailed = global_flags.verbose;
-    let (target_url, server) = server_flags.resolve_url(port)?;
-
-    // Determine the scenarios file or directory
-    let scenarios_dir = if let Some(dir) = scenarios {
-        dir
-    } else if let Some(server) = &server {
-        PathBuf::from("scenarios").join(server)
-    } else {
-        // Try to find scenarios in current directory
-        PathBuf::from("scenarios")
-    };
+    let Target {
+        url: target_url,
+        server,
+        scenarios_dir,
+        discovered,
+        serverless,
+    } = resolve_target(server_flags, port, scenarios, output.widgets_dir.as_deref())?;
 
     // One discovery-and-parse pass, before any output: it decides the route.
-    // Every visual file, and json mode, sends the WHOLE run to the report path.
-    let discovered = if scenarios_dir.exists() {
-        discover_scenarios(&scenarios_dir)?
-    } else {
-        Vec::new()
-    };
+    // Every visual file, json mode and a server-less run send the WHOLE run
+    // to the report path.
     // Nothing to run is never a pass (D-10, WR-03). json mode reaches the same
     // verdict through the report route: one report with exit_code 2.
     if discovered.is_empty() && !output.json {
         return Err(nothing_discovered(&scenarios_dir, global_flags));
     }
-    if output.json || discovered.iter().any(|d| d.visual) {
+    if serverless || output.json || discovered.iter().any(|d| d.visual) {
         let opts = VisualRunOptions {
             url: target_url,
             scenarios: vec![scenarios_dir],
@@ -84,6 +168,7 @@ pub fn execute(
             chrome_no_sandbox: output.chrome_no_sandbox,
             target_dir: resolve_target_dir(),
             verbose: detailed,
+            widgets_dir: output.widgets_dir,
         };
         return run_visual_route(&opts, discovered, global_flags);
     }
@@ -317,7 +402,11 @@ fn run_visual_route(
     if !opts.json && global_flags.should_output() {
         println!("\n{}", "Running MCP server tests".bright_cyan().bold());
         println!("{}", "─────────────────────────────────────".bright_cyan());
-        println!("  {} Target: {}", "→".blue(), opts.url);
+        if opts.url.is_empty() {
+            println!("  {} Target: no MCP server (server-less run)", "→".blue());
+        } else {
+            println!("  {} Target: {}", "→".blue(), opts.url);
+        }
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

@@ -398,6 +398,7 @@ async fn visual_run_help_lists_flags() {
         "--artifacts",
         "--unsandboxed-widget",
         "--chrome-no-sandbox",
+        "--widgets-dir",
     ] {
         assert!(
             run.stdout.contains(flag),
@@ -1050,4 +1051,186 @@ async fn visual_run_mixed_dir_one_report() {
             describe(&run)
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// G-130-R3-03 (130-24): server-less runs. No URL, widgets from `--widgets-dir`
+// or from an html file next to the scenario, and no MCP server at all.
+// ---------------------------------------------------------------------------
+
+/// A widget with no SDK of its own (the preview's wrapper injects the bridge)
+/// that draws one `article[data-testid="card"]` per `structuredContent.items`
+/// entry of a tool result and then sets `data-rendered`. Text only.
+const CARDS_WIDGET: &str = r#"<!doctype html><html><body>
+<main data-testid="list"></main>
+<script>
+  const root = document.querySelector('[data-testid="list"]');
+  window.addEventListener('message', (e) => {
+    if (e.source !== window.parent) return;
+    const m = e.data;
+    if (!m || typeof m !== 'object') return;
+    if (m.method !== 'ui/notifications/tool-result' && m.method !== 'ui/toolResult') return;
+    const sc = m.params && typeof m.params === 'object' ? m.params.structuredContent : null;
+    const items = sc && typeof sc === 'object' && Array.isArray(sc.items) ? sc.items : [];
+    root.replaceChildren(...items.map((item) => {
+      const card = document.createElement('article');
+      card.setAttribute('data-testid', 'card');
+      card.textContent = String(item);
+      return card;
+    }));
+    root.setAttribute('data-rendered', '');
+  });
+</script></body></html>"#;
+
+/// `test run --scenarios {path}` with NO server URL, plus `--widgets-dir`
+/// when given, plus `extra`.
+fn serverless_args(widgets: Option<&Path>, scenarios: &Path, extra: &[&str]) -> Vec<String> {
+    let mut args = vec![
+        "test".to_string(),
+        "run".to_string(),
+        "--scenarios".to_string(),
+        scenarios.display().to_string(),
+    ];
+    if let Some(dir) = widgets {
+        args.push("--widgets-dir".to_string());
+        args.push(dir.display().to_string());
+    }
+    args.extend(extra.iter().map(|s| (*s).to_string()));
+    args
+}
+
+/// A server-less cards scenario: open `widget` with three items, then read
+/// the third card's text.
+fn cards_yaml(widget: &str) -> String {
+    format!(
+        "name: Cards without a server\nselectors:\n  list: '[data-testid=\"list\"][data-rendered]'\n  card: '[data-testid=\"card\"]:nth-of-type({{n}})'\nsetup:\n  - name: open\n    operation:\n      type: ui_open\n      widget: {widget}\n      result:\n        structuredContent:\n          items: [one, two, three]\n      ready: list\nsteps:\n  - name: third card\n    operation: {{ type: ui_observe_text, target: card, with: {{ n: 3 }} }}\n    assertions:\n      - {{ type: contains, path: text, value: three }}\n"
+    )
+}
+
+/// Every warning of a json report, as strings.
+fn warnings(report: &Value) -> Vec<String> {
+    report["warnings"]
+        .as_array()
+        .map(|w| {
+            w.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// G-130-R3-03: no URL, `--widgets-dir`: the widget comes from disk, the
+/// result is synthetic, and the run passes with no MCP server at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_serverless_widgets_dir_renders() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let widgets = tempfile::tempdir().expect("temp widgets dir");
+    write_file(widgets.path(), "cards.html", CARDS_WIDGET);
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(
+        dir.path(),
+        "cards.visual.yaml",
+        &cards_yaml("ui://app/cards"),
+    );
+    let run = run_cli(
+        serverless_args(Some(widgets.path()), &file, &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    if skipped_without_chrome(&run) {
+        return;
+    }
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["totals"]["pass"], 2, "{report:#}");
+    assert_eq!(report["totals"]["executed"], 2, "{report:#}");
+    assert!(
+        !warnings(&report)
+            .iter()
+            .any(|w| w.contains("runner setup failed")),
+        "{report:#}"
+    );
+}
+
+/// G-130-R3-03, T-130-101: with no URL a scenario that needs a server is
+/// refused before any step, naming the step, and the run exits 2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_serverless_refuses_server_step() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let widgets = tempfile::tempdir().expect("temp widgets dir");
+    write_file(widgets.path(), "cards.html", CARDS_WIDGET);
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let yaml = format!(
+        "{}  - name: call the shortlist tool\n    operation: {{ type: tool_call, tool: show_shortlist, arguments: {{}} }}\n",
+        cards_yaml("ui://app/cards")
+    );
+    let file = write_file(dir.path(), "mixed.visual.yaml", &yaml);
+    let run = run_cli(
+        serverless_args(Some(widgets.path()), &file, &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["exit_code"], 2, "{report:#}");
+    assert_eq!(report["totals"]["executed"], 0, "{report:#}");
+    assert!(
+        warnings(&report)
+            .iter()
+            .any(|w| w.contains("needs an MCP server")
+                && w.contains("call the shortlist tool")
+                && w.contains("tool_call")),
+        "{report:#}"
+    );
+}
+
+/// G-130-R3-03: with no URL and no `--widgets-dir`, a `ui://` widget cannot
+/// be served, so its scenario is refused and the run exits 2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_serverless_uri_needs_widgets_dir() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(
+        dir.path(),
+        "cards.visual.yaml",
+        &cards_yaml("ui://app/cards"),
+    );
+    let run = run_cli(
+        serverless_args(None, &file, &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["totals"]["executed"], 0, "{report:#}");
+    assert!(
+        warnings(&report)
+            .iter()
+            .any(|w| w.contains("needs --widgets-dir or a server URL")
+                && w.contains("ui://app/cards")),
+        "{report:#}"
+    );
+}
+
+/// G-130-R3-03: with no URL and no server-less scenario, `test run` fails
+/// exactly as before 130-24 (E/130-24-baseline-nourl.txt: exit 1, stderr
+/// `Error: Either a URL or --server must be specified`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_no_url_without_serverless_scenario_keeps_error() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(
+        dir.path(),
+        "legacy.yaml",
+        "name: Legacy one step\nsteps:\n  - name: call\n    operation:\n      type: tool_call\n      tool: show_shortlist\n      arguments: {}\n",
+    );
+    let run = run_cli(serverless_args(None, &file, &[]), target.path()).await;
+    assert_eq!(run.code, 1, "{}", describe(&run));
+    assert_eq!(run.stdout, "", "{}", describe(&run));
+    assert_eq!(
+        run.stderr.trim_end(),
+        "Error: Either a URL or --server must be specified",
+        "{}",
+        describe(&run)
+    );
 }
