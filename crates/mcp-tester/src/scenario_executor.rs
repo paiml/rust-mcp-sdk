@@ -8,13 +8,15 @@ use tokio::time::sleep;
 use crate::assertions::{self, SubstitutionMode};
 use crate::scenario::{
     check_widget_uri, is_widget_path, no_browser_driver_refusal, Assertion, AssertionResult,
-    Operation, PreviewCall, ScenarioResult, StepResult, SyntheticResult, TestScenario, TestStep,
+    LayoutCheck, Operation, PreviewCall, ScenarioResult, StepResult, SyntheticResult, TestScenario,
+    TestStep,
 };
 use crate::tester::ServerTester;
 use crate::visual_core::{
     bridge_observation, classify_match_count, disposition, evidence_dir, halts_after,
     resolve_selector, should_capture, step_runs_on_preview, ArtifactPolicy, Disposition,
-    SelectorError, StepStatus, SyntheticDelivery, SyntheticOpen, UiDriver, WidgetSource,
+    LayoutSpec, SelectorError, StepStatus, SyntheticDelivery, SyntheticOpen, UiDriver,
+    WidgetSource,
 };
 use std::path::{Path, PathBuf};
 
@@ -52,6 +54,8 @@ pub struct ScenarioExecutor<'a> {
     artifacts: Option<ArtifactConfig>,
     /// Run-level warnings collected by `execute_reported`
     warnings: Vec<String>,
+    /// Layout findings fail their step (`with_strict`)
+    strict: bool,
 }
 
 impl<'a> ScenarioExecutor<'a> {
@@ -65,7 +69,18 @@ impl<'a> ScenarioExecutor<'a> {
             ui: None,
             artifacts: None,
             warnings: Vec::new(),
+            strict: false,
         }
+    }
+
+    /// Strict mode (G-130-R3-04): a `ui_layout` step with findings fails,
+    /// with one failing assertion `layout findings (--strict)`, so the D-13
+    /// cascade blocks the steps after it. Without it, findings are reported
+    /// in the step's observation and as run warnings, and never fail the
+    /// step. Strict mode promotes layout findings only; nothing else changes.
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
     }
 
     /// Run UI operations through `driver`. Without one, a scenario with any UI
@@ -463,6 +478,11 @@ impl<'a> ScenarioExecutor<'a> {
             | Operation::UiObserveStates { target, with_, .. }
             | Operation::UiObserveAttr { target, with_, .. }
             | Operation::UiObserveText { target, with_ } => (target, with_.clone()),
+            Operation::UiLayout {
+                target: Some(target),
+                with_,
+                ..
+            } => (target, with_.clone()),
             _ => return None,
         };
         resolve_selector(&self.selectors, name, &with_).ok()
@@ -507,8 +527,10 @@ impl<'a> ScenarioExecutor<'a> {
             self.variables.insert(var_name.clone(), response.clone());
         }
 
-        // Run assertions
-        let assertion_results = self.run_assertions(&step.assertions, &response);
+        // Run assertions; a layout step's findings add a strict failure or
+        // a run warning (G-130-R3-04)
+        let mut assertion_results = self.run_assertions(&step.assertions, &response);
+        assertion_results.extend(self.layout_verdict(step, &response));
         let success = assertion_results.iter().all(|a| a.passed);
         self.print_assertion_outcome(success, start, &assertion_results);
 
@@ -528,6 +550,35 @@ impl<'a> ScenarioExecutor<'a> {
             hosts: step.hosts.clone(),
             artifacts: Vec::new(),
         }
+    }
+
+    /// The verdict on a `ui_layout` step's findings (G-130-R3-04): none for
+    /// any other step or a step without findings; in strict mode one failing
+    /// `layout findings (--strict)` assertion; otherwise one run warning
+    /// naming the step and its first findings.
+    fn layout_verdict(&mut self, step: &TestStep, response: &Value) -> Option<AssertionResult> {
+        if !matches!(step.operation, Operation::UiLayout { .. }) {
+            return None;
+        }
+        let count = response.get("count").and_then(Value::as_u64).unwrap_or(0);
+        if count == 0 {
+            return None;
+        }
+        let summary = layout_summary(response);
+        if self.strict {
+            return Some(AssertionResult {
+                assertion: STRICT_LAYOUT_ASSERTION.to_string(),
+                passed: false,
+                actual_value: Some(json!(count)),
+                expected_value: Some(json!(0)),
+                message: Some(format!("{count} layout finding(s): {summary}")),
+            });
+        }
+        self.warnings.push(format!(
+            "layout: step '{}': {count} finding(s): {summary}",
+            step.name
+        ));
+        None
     }
 
     /// The result of a step whose operation did not produce a response
@@ -635,6 +686,12 @@ impl<'a> ScenarioExecutor<'a> {
                 ui_observe_text(driver, selectors, target, with_).await
             },
             Operation::UiObserveBridge { method } => ui_observe_bridge(driver, method).await,
+            Operation::UiLayout {
+                target,
+                with_,
+                checks,
+                ..
+            } => ui_layout(driver, selectors, target.as_deref(), with_, checks).await,
             Operation::ModelTurn {
                 say,
                 preview_script,
@@ -854,6 +911,17 @@ impl<'a> ScenarioExecutor<'a> {
             Operation::UiObserveText { target, with_ } => Operation::UiObserveText {
                 target: target.clone(),
                 with_: with(with_),
+            },
+            Operation::UiLayout {
+                target,
+                with_,
+                checks,
+                viewport,
+            } => Operation::UiLayout {
+                target: target.clone(),
+                with_: with(with_),
+                checks: checks.clone(),
+                viewport: *viewport,
             },
             Operation::ModelTurn {
                 say,
@@ -1118,6 +1186,62 @@ fn print_failed_assertion(assertion: &AssertionResult) {
 // BEFORE it touches the element, and maps a driver's SelectorError to
 // UiOutcome::Selector through the one typed path.
 // ---------------------------------------------------------------------------
+
+/// The name of the assertion strict mode adds to a `ui_layout` step with
+/// findings (G-130-R3-04)
+pub const STRICT_LAYOUT_ASSERTION: &str = "layout findings (--strict)";
+
+/// How many findings a layout warning or strict failure message lists
+const LAYOUT_SUMMARY_FINDINGS: usize = 5;
+
+/// The first [`LAYOUT_SUMMARY_FINDINGS`] findings of a layout observation as
+/// `check element; check element; ...` (the strings were cleaned and capped
+/// in the frame, T-130-109)
+fn layout_summary(response: &Value) -> String {
+    let findings = response
+        .get("findings")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    findings
+        .iter()
+        .take(LAYOUT_SUMMARY_FINDINGS)
+        .map(|f| {
+            let field = |key: &str| f.get(key).and_then(Value::as_str).unwrap_or("?");
+            format!("{} {}", field("check"), field("element"))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Run a `ui_layout` step's checks (G-130-R3-04): resolve its `target` to
+/// exactly one element when given, resolve the checks into the
+/// [`LayoutSpec`] the driver evaluates, and observe what the driver reports.
+async fn ui_layout(
+    driver: &mut dyn UiDriver,
+    selectors: &BTreeMap<String, String>,
+    target: Option<&str>,
+    with_: &BTreeMap<String, Value>,
+    checks: &[LayoutCheck],
+) -> Result<UiOutcome> {
+    let scope = match target {
+        Some(name) => match locate(driver, selectors, name, with_).await? {
+            Ok(css) => Some(css),
+            Err(e) => return Ok(UiOutcome::Selector(e)),
+        },
+        None => None,
+    };
+    let spec = LayoutSpec {
+        checks: checks
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<std::result::Result<_, _>>()?,
+    };
+    match driver.layout(scope.as_deref(), &spec).await {
+        Ok(observed) => Ok(UiOutcome::Observed(observed)),
+        Err(e) => driver_error(e, target.unwrap_or_default()),
+    }
+}
 
 /// A [`SelectorError`] carried by a driver error, named after the step's
 /// selector when the driver left the name empty; otherwise the error itself
@@ -1566,8 +1690,8 @@ mod tests {
     // -----------------------------------------------------------------------
 
     use crate::visual_core::{
-        BridgeLogSlice, EntryKind, HostEnvironment, LogEntry, ScenarioRunReport, SelectorErrorKind,
-        SyntheticDelivery, SyntheticOpen, TapPoint, UiFuture, WidgetSource,
+        BridgeLogSlice, EntryKind, HostEnvironment, LayoutSpec, LogEntry, ScenarioRunReport,
+        SelectorErrorKind, SyntheticDelivery, SyntheticOpen, TapPoint, UiFuture, WidgetSource,
     };
     use std::path::{Path, PathBuf};
 
@@ -1611,6 +1735,10 @@ mod tests {
         /// before it (0 = before any other driver call)
         environments: Vec<(usize, HostEnvironment)>,
         environment_fails: bool,
+        /// What `layout` answers (`None`: no findings at a 600x400 frame)
+        layout_result: Option<Value>,
+        /// Every `layout` call: the scope CSS and the spec
+        layouts: Vec<(Option<String>, LayoutSpec)>,
         calls: Vec<String>,
         frame: bool,
         captures: Vec<PathBuf>,
@@ -1771,6 +1899,18 @@ mod tests {
                 )));
             }
             boxed(Ok(()))
+        }
+
+        fn layout<'a>(
+            &'a mut self,
+            scope_css: Option<&'a str>,
+            spec: &'a LayoutSpec,
+        ) -> UiFuture<'a, Value> {
+            self.note("layout".into());
+            self.layouts
+                .push((scope_css.map(str::to_string), spec.clone()));
+            let clean = json!({"width": 600, "height": 400, "count": 0, "findings": [], "truncated": false});
+            boxed(Ok(self.layout_result.clone().unwrap_or(clean)))
         }
 
         fn begin_step(&mut self) -> UiFuture<'_, u64> {
@@ -2814,6 +2954,133 @@ mod tests {
         assert_eq!((s.len(), s.chars().count()), (111, 110));
         let out = format_value_compact(&Value::String(s));
         assert_eq!(out, format!("\"{}é...\" (110 chars)", "a".repeat(99)));
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 130-27: the ui_layout step (G-130-R3-04)
+    // -----------------------------------------------------------------------
+
+    /// One `root_overflow` finding at a 600 px frame
+    fn one_overflow_finding() -> Value {
+        json!({
+            "width": 600, "height": 400, "count": 1, "truncated": false,
+            "findings": [{
+                "check": "root_overflow", "element": "div[data-testid=\"wide\"]",
+                "detail": "reaches 916 px across a 600 px box", "measured": 916, "limit": 600
+            }]
+        })
+    }
+
+    /// A visual scenario: open, a `ui_layout` step `check layout` with
+    /// `layout` merged into its operation, then a text read `after`
+    fn layout_visual(layout: Value) -> TestScenario {
+        let mut op = json!({ "type": "ui_layout", "checks": [{ "check": "root_overflow" }] });
+        if let (Some(op), Some(extra)) = (op.as_object_mut(), layout.as_object()) {
+            op.extend(extra.clone());
+        }
+        visual(json!([
+            { "name": "check layout", "operation": op },
+            { "name": "after", "operation": { "type": "ui_observe_text", "target": "toggle", "with": { "n": 1 } } },
+        ]))
+    }
+
+    /// Run `scenario` through `execute_reported`, strict or not, and return
+    /// the result and the run warnings
+    async fn run_layout(
+        scenario: TestScenario,
+        driver: &mut ScriptedDriver,
+        strict: bool,
+    ) -> (ScenarioResult, Vec<String>) {
+        let mut tester = offline_tester();
+        let mut executor = ScenarioExecutor::new(&mut tester, false)
+            .with_ui_driver(driver)
+            .with_strict(strict);
+        let result = executor
+            .execute_reported(scenario)
+            .await
+            .expect("execute_reported");
+        (result, executor.take_warnings())
+    }
+
+    /// G-130-R3-04 (130-27): without strict mode a layout step with a
+    /// finding passes, reports it, and adds one run warning naming the step
+    /// and the check.
+    #[tokio::test]
+    async fn visual_exec_layout_non_strict_passes_with_warning() {
+        let mut driver = ScriptedDriver::w6_w8();
+        driver.layout_result = Some(one_overflow_finding());
+        let (result, warnings) = run_layout(layout_visual(json!({})), &mut driver, false).await;
+        let layout = step(&result, "check layout");
+        assert_eq!(layout.status, Some(StepStatus::Pass));
+        let response = layout.response.as_ref().expect("an observation");
+        assert_eq!(response["count"], 1);
+        assert_eq!(response["findings"][0]["check"], "root_overflow");
+        assert_eq!(step(&result, "after").status, Some(StepStatus::Pass));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("check layout"), "{warnings:?}");
+        assert!(warnings[0].contains("root_overflow"), "{warnings:?}");
+        assert_eq!(report(vec![result]).exit_code, 0);
+        let (scope, spec) = &driver.layouts[0];
+        assert_eq!(scope, &None);
+        assert_eq!(spec.checks, vec![json!({ "check": "root_overflow" })]);
+    }
+
+    /// G-130-R3-04 (130-27): with `with_strict(true)` the same finding fails
+    /// the step with a `layout findings (--strict)` assertion, blocks the
+    /// rest (D-13) and the run exits 1.
+    #[tokio::test]
+    async fn visual_exec_layout_strict_fails_and_blocks() {
+        let mut driver = ScriptedDriver::w6_w8();
+        driver.layout_result = Some(one_overflow_finding());
+        let (result, warnings) = run_layout(layout_visual(json!({})), &mut driver, true).await;
+        let layout = step(&result, "check layout");
+        assert_eq!(layout.status, Some(StepStatus::Fail));
+        let failed: Vec<&AssertionResult> = layout
+            .assertion_results
+            .iter()
+            .filter(|a| !a.passed)
+            .collect();
+        assert_eq!(failed.len(), 1, "{:?}", layout.assertion_results);
+        assert_eq!(failed[0].assertion, "layout findings (--strict)");
+        assert_eq!(failed[0].actual_value, Some(json!(1)));
+        let message = failed[0].message.clone().unwrap_or_default();
+        assert!(message.contains("root_overflow"), "{message}");
+        assert_eq!(step(&result, "after").status, Some(StepStatus::Blocked));
+        assert!(
+            warnings.is_empty(),
+            "strict mode warns nothing: {warnings:?}"
+        );
+        let report = report(vec![result]);
+        assert_eq!(report.totals.fail, 1);
+        assert_eq!(report.exit_code, 1);
+    }
+
+    /// G-130-R3-04 (130-27): a clean layout step passes in strict mode and
+    /// warns nothing.
+    #[tokio::test]
+    async fn visual_exec_layout_clean_passes_in_strict() {
+        let mut driver = ScriptedDriver::w6_w8();
+        let (result, warnings) = run_layout(layout_visual(json!({})), &mut driver, true).await;
+        let layout = step(&result, "check layout");
+        assert_eq!(layout.status, Some(StepStatus::Pass));
+        assert!(layout.assertion_results.is_empty());
+        assert_eq!(layout.response.as_ref().unwrap()["count"], 0);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(step(&result, "after").status, Some(StepStatus::Pass));
+        assert_eq!(report(vec![result]).exit_code, 0);
+    }
+
+    /// G-130-R3-04 (130-27): strict mode changes nothing for a scenario
+    /// without a layout step: W6-W8 keeps 11 pass / 4 real_host_only, exit 0.
+    #[tokio::test]
+    async fn visual_exec_strict_changes_nothing_without_layout() {
+        let mut driver = ScriptedDriver::w6_w8();
+        let (result, warnings) = run_layout(w6_w8(), &mut driver, true).await;
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let report = report(vec![result]);
+        assert_eq!(report.totals.pass, 11);
+        assert_eq!(report.totals.real_host_only, 4);
+        assert_eq!(report.exit_code, 0);
     }
 
     /// Strings of 80..=130 chars drawn mostly from multibyte characters, so

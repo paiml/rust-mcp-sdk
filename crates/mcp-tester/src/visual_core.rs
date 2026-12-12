@@ -199,6 +199,38 @@ pub trait UiDriver: Send {
         let _ = env;
         Box::pin(async { Err(anyhow::anyhow!(NO_HOST_ENVIRONMENT)) })
     }
+
+    /// Run the layout checks of `spec` inside the live widget document
+    /// (G-130-R3-04), read-only, over the one element `scope_css` matches, or
+    /// over the whole document when it is `None`. Answers
+    /// `{width, height, count, findings, truncated}`: the frame's inner size
+    /// in CSS pixels, how many findings were found, the first ones (each
+    /// `{check, element, detail, measured, limit}`, `measured` and `limit`
+    /// numbers) and whether some were left out. A scope that matches nothing
+    /// fails with a [`SelectorError`] of kind [`SelectorErrorKind::NotFound`].
+    ///
+    /// The default implementation refuses: a driver that cannot check layout
+    /// keeps compiling and fails the step that asks for it.
+    fn layout<'a>(
+        &'a mut self,
+        scope_css: Option<&'a str>,
+        spec: &'a LayoutSpec,
+    ) -> UiFuture<'a, Value> {
+        let _ = (scope_css, spec);
+        Box::pin(async { Err(anyhow::anyhow!(NO_LAYOUT_CHECKS)) })
+    }
+}
+
+/// The refusal of a [`UiDriver`] that cannot check layout.
+pub const NO_LAYOUT_CHECKS: &str = "this UI driver cannot check layout";
+
+/// The checks a `ui_layout` step hands to [`UiDriver::layout`], resolved:
+/// each is the JSON the in-frame script reads (`{"check": "root_overflow"}`,
+/// and for a check that names a target, its CSS instead of the name).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct LayoutSpec {
+    /// The resolved checks, in step order
+    pub checks: Vec<Value>,
 }
 
 /// The refusal of a [`UiDriver`] that cannot render a synthetic result.
@@ -1045,6 +1077,11 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), NO_HOST_ENVIRONMENT);
+        let err = Plain
+            .layout(None, &LayoutSpec::default())
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), NO_LAYOUT_CHECKS);
     }
 
     /// `width` and `height` are always serialized (null = no size), `theme`

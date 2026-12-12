@@ -38,8 +38,8 @@ use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
 use crate::visual_core::{
-    BridgeLogSlice, HostEnvironment, SelectorError, SelectorErrorKind, SyntheticOpen, TapPoint,
-    UiDriver, UiFuture,
+    BridgeLogSlice, HostEnvironment, LayoutSpec, SelectorError, SelectorErrorKind, SyntheticOpen,
+    TapPoint, UiDriver, UiFuture,
 };
 
 use self::browser::ProfileDir;
@@ -53,6 +53,11 @@ use self::frame::{
 /// (D-04): a `MutationObserver` over every attribute, lossless through the
 /// `oldValue` chain.
 const RECORDER_JS: &str = include_str!("recorder.js");
+
+/// The read-only layout checks of a `ui_layout` step (G-130-R3-04): one
+/// function expression `(scopeCss, spec) => observation`, evaluated in the
+/// live widget document.
+const LAYOUT_JS: &str = include_str!("layout.js");
 
 /// How long `open` and `host_call` wait for the host and the widget.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -454,6 +459,25 @@ impl ChromeUiDriver {
         Ok(())
     }
 
+    /// Run the layout checks of `spec` in the live widget document
+    /// (G-130-R3-04) over the element `scope_css` matches, or the whole
+    /// document. A scope that matches nothing is a `NotFound` selector error.
+    async fn layout_inner(
+        &mut self,
+        scope_css: Option<&str>,
+        spec: &LayoutSpec,
+    ) -> anyhow::Result<Value> {
+        let (page, ctx) = self.widget().await?;
+        let scope = serde_json::to_string(&scope_css)?;
+        let spec_json = serde_json::to_string(spec)?;
+        let observed = eval_in(&page, ctx, &format!("({LAYOUT_JS})({scope}, {spec_json})")).await?;
+        if observed.is_null() {
+            let css = scope_css.unwrap_or(":root");
+            return Err(SelectorError::new("", css, SelectorErrorKind::NotFound).into());
+        }
+        Ok(observed)
+    }
+
     /// The host page and the live widget document's context (WR-05).
     ///
     /// Uses the cached context while it is live, else re-resolves to the live
@@ -816,6 +840,14 @@ impl UiDriver for ChromeUiDriver {
         Box::pin(self.set_environment_inner(env))
     }
 
+    fn layout<'a>(
+        &'a mut self,
+        scope_css: Option<&'a str>,
+        spec: &'a LayoutSpec,
+    ) -> UiFuture<'a, Value> {
+        Box::pin(self.layout_inner(scope_css, spec))
+    }
+
     fn has_frame(&mut self) -> UiFuture<'_, bool> {
         Box::pin(self.has_frame_inner())
     }
@@ -951,6 +983,120 @@ document.getElementById('execute-btn').addEventListener('click', () => {{
             .downcast_ref::<SelectorError>()
             .expect("a SelectorError");
         assert_eq!(sel.kind, SelectorErrorKind::Ambiguous(2), "{err}");
+        d.close().await.unwrap();
+    }
+
+    /// G-130-R3-04 (130-27): a 900 px wide block inside the 600 px stub
+    /// frame overflows the document horizontally.
+    const OVERFLOW_WIDGET: &str = r#"<!doctype html><html><body>
+<main data-testid="root"><div data-testid="wide" style="width:900px;height:40px">wide</div></main>
+</body></html>"#;
+
+    /// G-130-R3-04 (130-27): the same root with content that fits.
+    const CLEAN_WIDGET: &str = r#"<!doctype html><html><body>
+<main data-testid="root"><div data-testid="narrow" style="width:200px;height:40px">narrow</div></main>
+</body></html>"#;
+
+    /// A visual scenario: open `show` (ready `root`), then one `ui_layout`
+    /// step with the `root_overflow` check over the whole document.
+    fn root_overflow_scenario() -> crate::scenario::TestScenario {
+        serde_yaml::from_str(
+            "name: layout\nselectors:\n  root: '[data-testid=\"root\"]'\nsteps:\n  \
+             - name: open\n    operation: { type: ui_open, tool: show, ready: root }\n  \
+             - name: layout\n    operation: { type: ui_layout, checks: [{ check: root_overflow }] }\n",
+        )
+        .expect("layout scenario")
+    }
+
+    /// Run `root_overflow_scenario` through `execute_reported` with the
+    /// Chrome driver over a never-contacted server; the layout step's result.
+    async fn run_layout_step(d: &mut ChromeUiDriver, strict: bool) -> crate::scenario::StepResult {
+        let mut tester = crate::tester::ServerTester::new(
+            "http://127.0.0.1:9/mcp",
+            Duration::from_secs(1),
+            false,
+            None,
+            Some("jsonrpc"),
+            None,
+        )
+        .expect("offline tester");
+        let mut executor = crate::scenario_executor::ScenarioExecutor::new(&mut tester, false)
+            .with_ui_driver(d)
+            .with_strict(strict);
+        let result = executor
+            .execute_reported(root_overflow_scenario())
+            .await
+            .expect("execute_reported");
+        result
+            .step_results
+            .into_iter()
+            .find(|s| s.step_name == "layout")
+            .expect("the layout step")
+    }
+
+    /// G-130-R3-04 (130-27): a widget wider than its frame is one or more
+    /// `root_overflow` findings measured in real Chrome; the step passes
+    /// without strict mode and fails with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chrome_driver_layout_root_overflow_through_executor() {
+        let Some(mut d) = launch_for_tests().await else {
+            return;
+        };
+        d.open_host(&stub_host(OVERFLOW_WIDGET, 0)).await.unwrap();
+        let step = run_layout_step(&mut d, false).await;
+        assert_eq!(
+            step.status,
+            Some(crate::visual_core::StepStatus::Pass),
+            "{step:?}"
+        );
+        let observed = step.response.expect("an observation");
+        println!("chrome_driver_layout_root_overflow_through_executor: {observed}");
+        assert_eq!(observed["width"], 600, "{observed}");
+        assert!(observed["count"].as_u64().unwrap_or(0) >= 1, "{observed}");
+        let first = &observed["findings"][0];
+        assert_eq!(first["check"], "root_overflow", "{observed}");
+        assert!(
+            first["measured"].as_f64().unwrap_or(0.0) > first["limit"].as_f64().unwrap_or(f64::MAX),
+            "{observed}"
+        );
+        assert!(
+            first["element"].as_str().unwrap_or("").contains("wide"),
+            "{observed}"
+        );
+        assert_eq!(observed["truncated"], false);
+
+        d.open_host(&stub_host(OVERFLOW_WIDGET, 0)).await.unwrap();
+        let step = run_layout_step(&mut d, true).await;
+        assert_eq!(
+            step.status,
+            Some(crate::visual_core::StepStatus::Fail),
+            "{step:?}"
+        );
+        assert!(step
+            .assertion_results
+            .iter()
+            .any(|a| !a.passed && a.assertion == "layout findings (--strict)"));
+        d.close().await.unwrap();
+    }
+
+    /// G-130-R3-04 (130-27): content that fits its frame has no findings.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chrome_driver_layout_clean_widget_has_no_findings() {
+        let Some(mut d) = launch_for_tests().await else {
+            return;
+        };
+        d.open_host(&stub_host(CLEAN_WIDGET, 0)).await.unwrap();
+        let step = run_layout_step(&mut d, true).await;
+        let observed = step.response.clone().expect("an observation");
+        println!("chrome_driver_layout_clean_widget_has_no_findings: {observed}");
+        assert_eq!(
+            step.status,
+            Some(crate::visual_core::StepStatus::Pass),
+            "{step:?}"
+        );
+        assert_eq!(observed["count"], 0, "{observed}");
+        assert_eq!(observed["findings"], serde_json::json!([]));
+        assert_eq!(observed["width"], 600, "{observed}");
         d.close().await.unwrap();
     }
 

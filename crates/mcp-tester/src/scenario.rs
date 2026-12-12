@@ -281,6 +281,29 @@ pub enum Operation {
     #[serde(rename = "ui_observe_bridge")]
     UiObserveBridge { method: String },
 
+    /// Check the widget's layout (G-130-R3-04): every check in `checks` is
+    /// evaluated inside the widget frame, read-only, over the element the
+    /// `target` selector name resolves to (exactly one; `with` fills its
+    /// placeholders), or over the whole widget document without one. With
+    /// `viewport` the frame takes that size for this step only and the
+    /// scenario's own size is restored after it.
+    ///
+    /// The observation is `{width, height, count, findings, truncated}`,
+    /// each finding `{check, element, detail, measured, limit}`. Findings
+    /// never fail a step unless the run is strict
+    /// (`ScenarioExecutor::with_strict`); otherwise each one is also a run
+    /// warning.
+    #[serde(rename = "ui_layout")]
+    UiLayout {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        #[serde(default, rename = "with", skip_serializing_if = "BTreeMap::is_empty")]
+        with_: BTreeMap<String, Value>,
+        checks: Vec<LayoutCheck>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        viewport: Option<Viewport>,
+    },
+
     /// A user chat turn. Real hosts send `say` to the model; the preview
     /// binding replays `preview_script` instead (no model call)
     #[serde(rename = "model_turn")]
@@ -323,6 +346,21 @@ pub struct SyntheticResult {
     pub is_error: bool,
 }
 
+/// One check of a `ui_layout` step (G-130-R3-04), named by its `check` key.
+///
+/// A check that needs a threshold names it in the step: no check has a
+/// numeric default (owner decision 5). Every variant is a struct variant,
+/// the field-less ones empty, so that an unknown key in a check is refused
+/// (serde ignores extra keys on an internally tagged unit variant).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "check", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum LayoutCheck {
+    /// The scope is wider than its box (`scrollWidth > clientWidth`); the
+    /// elements that cross its edge, outside any scroller, are listed
+    RootOverflow {},
+}
+
 /// One scripted tool call that stands in for a model's action in preview
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreviewCall {
@@ -344,6 +382,7 @@ impl Operation {
                 | Self::UiObserveAttr { .. }
                 | Self::UiObserveText { .. }
                 | Self::UiObserveBridge { .. }
+                | Self::UiLayout { .. }
                 | Self::ModelTurn { .. }
                 | Self::Judge { .. }
         )
@@ -367,6 +406,7 @@ impl Operation {
             Self::UiObserveAttr { .. } => "ui_observe_attr",
             Self::UiObserveText { .. } => "ui_observe_text",
             Self::UiObserveBridge { .. } => "ui_observe_bridge",
+            Self::UiLayout { .. } => "ui_layout",
             Self::ModelTurn { .. } => "model_turn",
             Self::Judge { .. } => "judge",
         }
@@ -399,6 +439,7 @@ impl Operation {
             | Self::UiObserveAttr { .. }
             | Self::UiObserveText { .. }
             | Self::UiObserveBridge { .. }
+            | Self::UiLayout { .. }
             | Self::Judge { .. } => false,
         }
     }
@@ -411,6 +452,7 @@ impl Operation {
             | Self::UiObserveStates { target, .. }
             | Self::UiObserveAttr { target, .. }
             | Self::UiObserveText { target, .. } => vec![target.as_str()],
+            Self::UiLayout { target, .. } => target.iter().map(String::as_str).collect(),
             _ => Vec::new(),
         }
     }
@@ -614,6 +656,7 @@ impl TestScenario {
                 self.validate_step_selectors(section, step)?;
                 validate_step_hosts(section, step)?;
                 validate_ui_open(section, step)?;
+                validate_ui_layout(section, step)?;
             }
         }
 
@@ -857,6 +900,20 @@ fn validate_ui_open(section: &str, step: &TestStep) -> Result<()> {
             "{section} step '{name}': `ui_open` takes exactly one of `tool` and `widget`"
         ),
     }
+}
+
+/// The rules of a `ui_layout` step (G-130-R3-04): at least one check.
+fn validate_ui_layout(section: &str, step: &TestStep) -> Result<()> {
+    let Operation::UiLayout { checks, .. } = &step.operation else {
+        return Ok(());
+    };
+    if checks.is_empty() {
+        anyhow::bail!(
+            "{section} step '{}': `ui_layout` needs at least one check in `checks`",
+            step.name
+        );
+    }
+    Ok(())
 }
 
 /// The URI rule for a widget-form `ui_open`'s `widget` (T-130-100): a URI
@@ -1555,5 +1612,58 @@ steps:
                 ..Default::default()
             })
         );
+    }
+
+    /// A UI scenario that opens the probe and then runs one `ui_layout` step
+    /// whose operation body is `layout` (YAML flow-map contents), parsed and
+    /// validated.
+    fn layout_scenario(layout: &str) -> std::result::Result<TestScenario, String> {
+        let yaml = format!(
+            "name: Layout\nselectors:\n  probe: '[data-testid=\"probe\"]'\n  \
+             title: '[data-testid=\"title\"]'\nsteps:\n  - name: open\n    operation:\n      \
+             type: ui_open\n      widget: ui://app/probe\n      \
+             result: {{ structuredContent: {{}} }}\n      ready: probe\n  \
+             - name: layout\n    operation: {{ type: ui_layout, {layout} }}\n"
+        );
+        let scenario: TestScenario =
+            serde_yaml::from_str(&yaml).map_err(|e| format!("parse: {e}"))?;
+        scenario
+            .validate()
+            .map_err(|e| format!("validate: {e:#}"))?;
+        Ok(scenario)
+    }
+
+    /// G-130-R3-04 (130-27): a `ui_layout` step parses, is a UI step named
+    /// `ui_layout`, needs at least one known check, and its `target` must be
+    /// a selector name like any other.
+    #[test]
+    fn visual_ui_layout_parses_and_validates() {
+        let scenario = layout_scenario("checks: [{ check: root_overflow }]").expect("valid");
+        let op = &scenario.steps[1].operation;
+        assert!(op.is_ui());
+        assert_eq!(op.type_name(), "ui_layout");
+        assert!(!op.needs_server());
+        assert_eq!(serde_json::to_value(op).unwrap()["type"], "ui_layout");
+        let Operation::UiLayout { checks, target, .. } = op else {
+            panic!("a ui_layout, got {op:?}");
+        };
+        assert_eq!(checks, &vec![LayoutCheck::RootOverflow {}]);
+        assert_eq!(target, &None);
+
+        layout_scenario("target: probe, checks: [{ check: root_overflow }]")
+            .expect("a known target");
+        let err = layout_scenario("checks: []").expect_err("empty checks");
+        assert!(err.contains("at least one check"), "{err}");
+        let err = layout_scenario("checks: [{ check: bogus }]").expect_err("unknown check");
+        assert!(err.contains("bogus"), "{err}");
+        let err = layout_scenario("target: nope, checks: [{ check: root_overflow }]")
+            .expect_err("unknown target");
+        assert!(
+            err.contains("selector 'nope' is not defined in `selectors`"),
+            "{err}"
+        );
+        let err = layout_scenario("checks: [{ check: root_overflow, depth: 2 }]")
+            .expect_err("an unknown field of a check");
+        assert!(err.contains("depth"), "{err}");
     }
 }
