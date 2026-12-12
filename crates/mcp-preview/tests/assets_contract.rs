@@ -665,3 +665,96 @@ fn assets_oauth_login_opens_web_endpoints_only() {
         assert_eq!(host_count(sink), 0, "the host page navigates with `{sink}`");
     }
 }
+
+/// G-130-R3-01/02 (130-25, T-130-104, T-130-105): with no host environment
+/// set, the page sends what it always did. `containerDimensions` is added
+/// only inside the branch on a set frame size; the `dir` attribute can carry
+/// only `ltr` or `rtl`; the locales that imply `rtl` are exactly he, ar, fa
+/// and ur; the existing theme toggle is reused, not rebuilt; and no
+/// host-context object carries a direction key, because every host-context
+/// send goes through the one `hostContext()` builder.
+#[test]
+fn assets_environment_defaults_unchanged() {
+    assert_is_host_page();
+
+    // The builder: a PreviewRuntime method, closed at its 6-space indent.
+    let builder = host_slice("hostContext() {", "\n      }\n");
+    assert!(
+        builder.contains("containerDimensions"),
+        "positive control: the hostContext() builder never mentions containerDimensions"
+    );
+    let branch = "if (this.frameWidth || this.frameHeight) {";
+    let at = builder
+        .find(branch)
+        .unwrap_or_else(|| panic!("hostContext() has no branch on a set frame size:\n{builder}"));
+    assert!(
+        !builder[..at].contains("containerDimensions"),
+        "containerDimensions is set outside the frame-size branch:\n{builder}"
+    );
+    assert!(builder[at..].contains("containerDimensions"));
+    for key in ["direction:", "dir:"] {
+        assert!(
+            !builder.contains(key),
+            "the host context carries a direction key `{key}`:\n{builder}"
+        );
+    }
+    assert_eq!(
+        host_count("THEME_PALETTES[this.theme]"),
+        1,
+        "a second host-context literal beside the hostContext() builder"
+    );
+    for (name, start) in [
+        ("loadWidget", "loadWidget(html) {"),
+        ("emitGlobalsUpdate", "emitGlobalsUpdate() {"),
+    ] {
+        let body = host_slice(start, "\n      }\n");
+        assert!(
+            body.contains("this.hostContext()"),
+            "{name} does not build its host context with hostContext()"
+        );
+    }
+
+    // The wrapper writes dir= only after an ltr/rtl check.
+    let wrapper = host_slice("wrapWidgetHtml(html) {", "<head>");
+    let line = wrapper
+        .lines()
+        .find(|l| l.contains(r#"dir="${dir}""#))
+        .unwrap_or_else(|| panic!("wrapWidgetHtml writes no dir attribute"));
+    assert!(
+        line.contains("dir === 'ltr'") && line.contains("dir === 'rtl'"),
+        "the dir attribute is not guarded by an ltr/rtl check: {line}"
+    );
+    assert!(
+        wrapper.contains(r#"<html lang="${lang}"${dirAttr}>"#),
+        "the wrapper's html tag does not take the guarded attribute"
+    );
+    let listener = host_slice("data.method === 'preview/set-dir'", "}\n");
+    assert!(
+        listener.contains("dir === 'ltr' || dir === 'rtl'"),
+        "the wrapper's preview/set-dir branch accepts other values: {listener}"
+    );
+
+    // The right-to-left locales, exactly.
+    let implied = host_slice("impliedDir(locale) {", "\n      }\n");
+    let list = implied
+        .split_once("].includes(")
+        .and_then(|(before, _)| before.rsplit_once('['))
+        .map(|(_, inside)| inside)
+        .unwrap_or_else(|| panic!("impliedDir names no language list:\n{implied}"));
+    let languages: Vec<&str> = list
+        .split(',')
+        .map(|l| l.trim().trim_matches('\''))
+        .collect();
+    assert_eq!(languages, ["he", "ar", "fa", "ur"]);
+
+    // The theme toggle is reused, not rebuilt.
+    assert_eq!(host_count(r#"class="theme-toggle""#), 1);
+    let toggle = host_slice(r#"<div class="theme-toggle">"#, "</div>");
+    assert_eq!(toggle.matches(r#"data-theme="light""#).count(), 1);
+    assert_eq!(toggle.matches(r#"data-theme="dark""#).count(), 1);
+    let apply = host_slice("applyEnvironment(env) {", "\n      }\n");
+    assert!(
+        apply.contains("this.setTheme(env.theme)"),
+        "a host environment's theme does not go through the existing setTheme"
+    );
+}
