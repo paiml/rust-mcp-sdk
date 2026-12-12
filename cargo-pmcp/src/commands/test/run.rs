@@ -49,7 +49,9 @@ struct Target {
 /// With a URL or `--server`, nothing changes: the URL is resolved first and
 /// the scenarios discovered. With neither, the run is server-less when
 /// `--widgets-dir` is given or some discovered scenario parsed and needs no
-/// server ([`TestScenario::needs_server`]); otherwise `resolve_url` returns
+/// server ([`DiscoveredScenario::serverless`], from
+/// [`TestScenario::needs_server`], even when a widget file it names turns
+/// out to be missing); otherwise `resolve_url` returns
 /// the same error, with the same exit code, as before server-less runs.
 ///
 /// [`TestScenario::needs_server`]: mcp_tester::TestScenario::needs_server
@@ -95,9 +97,7 @@ fn serverless_target(
         (Err(e), Some(_)) => return Err(e),
         (Err(_), None) => return Ok(None),
     };
-    let serverless_scenario = discovered
-        .iter()
-        .any(|d| d.parsed.as_ref().is_ok_and(|s| !s.needs_server()));
+    let serverless_scenario = discovered.iter().any(|d| d.serverless);
     if widgets_dir.is_none() && !serverless_scenario {
         return Ok(None);
     }

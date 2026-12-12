@@ -1234,3 +1234,58 @@ async fn visual_run_no_url_without_serverless_scenario_keeps_error() {
         describe(&run)
     );
 }
+
+/// G-130-R3-03: a `widget` may be an html file next to the scenario; with no
+/// URL and no `--widgets-dir` it renders from that file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_widget_path_form_renders() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    std::fs::create_dir(dir.path().join("widgets")).expect("mkdir widgets");
+    write_file(&dir.path().join("widgets"), "cards.html", CARDS_WIDGET);
+    let file = write_file(
+        dir.path(),
+        "cards.visual.yaml",
+        &cards_yaml("widgets/cards.html"),
+    );
+    let run = run_cli(
+        serverless_args(None, &file, &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    if skipped_without_chrome(&run) {
+        return;
+    }
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["totals"]["pass"], 2, "{report:#}");
+    assert_eq!(report["totals"]["executed"], 2, "{report:#}");
+}
+
+/// G-130-R3-03: a widget file that does not exist makes the scenario
+/// unusable (exit 2), naming the resolved path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_widget_path_missing_exits_2() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(
+        dir.path(),
+        "cards.visual.yaml",
+        &cards_yaml("widgets/cards.html"),
+    );
+    let run = run_cli(
+        serverless_args(None, &file, &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    assert_eq!(run.code, 2, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["totals"]["executed"], 0, "{report:#}");
+    let resolved = dir.path().join("widgets/cards.html").display().to_string();
+    assert!(
+        warnings(&report)
+            .iter()
+            .any(|w| w.contains("could not be used") && w.contains(&resolved)),
+        "{report:#}"
+    );
+}

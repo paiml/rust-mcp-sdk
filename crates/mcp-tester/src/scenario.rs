@@ -642,6 +642,48 @@ impl TestScenario {
             })
             .map(|step| (step.name.as_str(), step.operation.type_name()))
     }
+
+    /// Resolve every path-form widget ([`is_widget_path`]) of every section
+    /// against `base_dir`, the directory of the scenario file
+    /// (G-130-R3-03): a relative path becomes `base_dir.join(path)`, an
+    /// absolute path stays, and a URI or a widget holding a `${var}` is left
+    /// alone. Every path-form widget must then name an existing file; the
+    /// first that does not is the error, naming the resolved path and step.
+    // Why the allow: the mcp-tester binary compiles this module as a separate
+    // crate and never resolves widget files; the caller is the cargo-pmcp
+    // runner's discovery (130-24). Scoped to this item, like `needs_server`.
+    #[allow(dead_code)]
+    pub fn resolve_widget_paths(&mut self, base_dir: &Path) -> std::result::Result<(), String> {
+        for step in self
+            .setup
+            .iter_mut()
+            .chain(self.steps.iter_mut())
+            .chain(self.cleanup.iter_mut())
+        {
+            let TestStep {
+                name, operation, ..
+            } = step;
+            let Operation::UiOpen {
+                widget: Some(widget),
+                ..
+            } = operation
+            else {
+                continue;
+            };
+            if !is_widget_path(widget) || widget.contains("${") {
+                continue;
+            }
+            let resolved = base_dir.join(widget.as_str());
+            if !resolved.is_file() {
+                return Err(format!(
+                    "widget file {} not found (step `{name}`)",
+                    resolved.display()
+                ));
+            }
+            *widget = resolved.to_string_lossy().into_owned();
+        }
+        Ok(())
+    }
 }
 
 /// The form rules of a `ui_open` step (G-130-R3-03): exactly one of `tool`
@@ -682,7 +724,7 @@ fn validate_ui_open(section: &str, step: &TestStep) -> Result<()> {
                 );
             }
             // A `${var}` is checked after substitution, by the executor.
-            if widget.contains("${") {
+            if widget.contains("${") || is_widget_path(widget) {
                 return Ok(());
             }
             check_widget_uri(widget)
@@ -701,7 +743,8 @@ fn validate_ui_open(section: &str, step: &TestStep) -> Result<()> {
 pub fn check_widget_uri(widget: &str) -> std::result::Result<(), String> {
     if !widget.contains("://") {
         return Err(format!(
-            "widget must be a URI (for example `ui://app/<name>`), got '{widget}'"
+            "widget must be a URI or an .html file path (for example `ui://app/<name>` or \
+             `widgets/<name>.html`), got '{widget}'"
         ));
     }
     let Some(stem) = widget.strip_prefix("ui://app/") else {
@@ -720,6 +763,18 @@ pub fn check_widget_uri(widget: &str) -> std::result::Result<(), String> {
              '.', '_' or '-', not starting with '.')"
         ))
     }
+}
+
+/// True when a widget-form `ui_open`'s `widget` is a file path (G-130-R3-03):
+/// it has no `://` and names an `.html` or `.htm` file (any case). Such a
+/// widget is resolved against its scenario file's directory
+/// ([`TestScenario::resolve_widget_paths`]) and rendered from the file's HTML.
+pub fn is_widget_path(widget: &str) -> bool {
+    if widget.contains("://") {
+        return false;
+    }
+    let lower = widget.to_ascii_lowercase();
+    lower.ends_with(".html") || lower.ends_with(".htm")
 }
 
 /// A `hosts` entry must name a host
@@ -1176,5 +1231,93 @@ steps:
             assert!(step.operation.is_ui());
         }
         assert!(!Operation::ListTools.is_ui());
+    }
+
+    /// G-130-R3-03 (130-24): a `widget` without `://` is a path to an
+    /// `.html` / `.htm` file; anything else is neither form.
+    #[test]
+    fn visual_ui_open_widget_path_form() {
+        for widget in [
+            "card.html",
+            "widgets/card.htm",
+            "/tmp/x/card.html",
+            "w/Card.HTML",
+        ] {
+            with_open(&format!("widget: '{widget}', loading: true"))
+                .validate()
+                .unwrap_or_else(|e| panic!("{widget}: {e}"));
+            assert!(is_widget_path(widget), "{widget}");
+        }
+        for widget in ["card.txt", ""] {
+            let msg = open_error(&format!("widget: '{widget}', loading: true"));
+            assert!(
+                msg.contains("widget must be a URI or an .html file path"),
+                "{widget}: {msg}"
+            );
+            assert!(!is_widget_path(widget), "{widget}");
+        }
+        assert!(!is_widget_path("ui://app/card.html"));
+    }
+
+    /// G-130-R3-03 (130-24): relative widget paths resolve against the
+    /// scenario's directory in every section; absolute paths and URIs stay;
+    /// a missing file is an error naming the resolved path.
+    #[test]
+    fn visual_resolve_widget_paths() {
+        let base = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(base.path().join("widgets")).expect("mkdir");
+        let card = base.path().join("widgets/card.html");
+        std::fs::write(&card, "<p>card</p>").expect("write card");
+        let absolute = card.display().to_string();
+        let open = |name: &str, widget: &str| {
+            format!(
+                "  - name: {name}\n    operation: {{ type: ui_open, widget: '{widget}', loading: true, ready: list }}\n"
+            )
+        };
+        let yaml = format!(
+            "name: v\nselectors:\n  list: '[data-testid=\"list\"]'\nsetup:\n{}steps:\n{}{}cleanup:\n{}",
+            open("s", "widgets/card.html"),
+            open("m", &absolute),
+            open("u", "ui://app/card"),
+            open("c", "widgets/card.html"),
+        );
+        let mut scenario: TestScenario = serde_yaml::from_str(&yaml).expect("parse");
+        scenario.validate().expect("valid");
+        scenario
+            .resolve_widget_paths(base.path())
+            .expect("all files exist");
+        let widgets: Vec<String> = [&scenario.setup, &scenario.steps, &scenario.cleanup]
+            .into_iter()
+            .flatten()
+            .map(|step| match &step.operation {
+                Operation::UiOpen {
+                    widget: Some(w), ..
+                } => w.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let resolved = base.path().join("widgets/card.html").display().to_string();
+        assert_eq!(
+            widgets,
+            [
+                resolved.clone(),
+                absolute.clone(),
+                "ui://app/card".to_string(),
+                resolved
+            ]
+        );
+
+        let mut missing: TestScenario = serde_yaml::from_str(&yaml.replace(
+            "  - name: c\n    operation: { type: ui_open, widget: 'widgets/card.html'",
+            "  - name: c\n    operation: { type: ui_open, widget: 'widgets/gone.html'",
+        ))
+        .expect("parse");
+        let err = missing
+            .resolve_widget_paths(base.path())
+            .expect_err("a missing file");
+        let gone = base.path().join("widgets/gone.html").display().to_string();
+        assert!(err.contains(&gone), "{err}");
+        assert!(err.contains("not found"), "{err}");
+        assert!(err.contains("`c`"), "{err}");
     }
 }

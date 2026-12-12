@@ -7,8 +7,8 @@ use tokio::time::sleep;
 
 use crate::assertions::{self, SubstitutionMode};
 use crate::scenario::{
-    check_widget_uri, no_browser_driver_refusal, Assertion, AssertionResult, Operation,
-    PreviewCall, ScenarioResult, StepResult, SyntheticResult, TestScenario, TestStep,
+    check_widget_uri, is_widget_path, no_browser_driver_refusal, Assertion, AssertionResult,
+    Operation, PreviewCall, ScenarioResult, StepResult, SyntheticResult, TestScenario, TestStep,
 };
 use crate::tester::ServerTester;
 use crate::visual_core::{
@@ -1196,8 +1196,10 @@ fn synthetic_delivery(
 }
 
 /// Render `widget` with a synthetic result and no tool call (G-130-R3-03);
-/// the observation is `{widget, rendered, delivered}`. The widget URI rule
-/// is checked again here, after variable substitution (T-130-100).
+/// the observation is `{widget, rendered, delivered}`. A path-form widget
+/// ([`is_widget_path`]) is rendered from the file's HTML; otherwise the
+/// widget URI rule is checked again here, after variable substitution
+/// (T-130-100).
 async fn ui_open_synthetic(
     driver: &mut dyn UiDriver,
     selectors: &BTreeMap<String, String>,
@@ -1206,14 +1208,14 @@ async fn ui_open_synthetic(
     delivery: SyntheticDelivery,
     ready: &str,
 ) -> Result<UiOutcome> {
-    check_widget_uri(widget).map_err(|reason| anyhow::anyhow!(reason))?;
+    let source = widget_source(widget)?;
     let css = match resolve_selector(selectors, ready, &BTreeMap::new()) {
         Ok(css) => css,
         Err(e) => return Ok(UiOutcome::Selector(e)),
     };
     let delivered = delivery.name();
     let spec = SyntheticOpen {
-        source: WidgetSource::Uri(widget.to_string()),
+        source,
         arguments: arguments.clone(),
         delivery,
     };
@@ -1224,6 +1226,19 @@ async fn ui_open_synthetic(
         )),
         Err(e) => driver_error(e, ready),
     }
+}
+
+/// Where a widget-form `ui_open`'s widget comes from: a path-form widget is
+/// read now (a read error fails the step, naming the path); any other value
+/// must pass [`check_widget_uri`].
+fn widget_source(widget: &str) -> Result<WidgetSource> {
+    if is_widget_path(widget) {
+        let html = std::fs::read_to_string(widget)
+            .map_err(|e| anyhow::anyhow!("cannot read widget file {widget}: {e}"))?;
+        return Ok(WidgetSource::Html(html));
+    }
+    check_widget_uri(widget).map_err(|reason| anyhow::anyhow!(reason))?;
+    Ok(WidgetSource::Uri(widget.to_string()))
 }
 
 async fn ui_open(
@@ -1899,6 +1914,52 @@ mod tests {
             "{:?}",
             driver.calls
         );
+        assert!(driver.synthetic_opens.is_empty());
+    }
+
+    /// G-130-R3-03 (130-24): a path-form widget reaches `open_synthetic` as
+    /// the file's HTML, the observation names the path, and an unreadable
+    /// file fails the step with a message naming it.
+    #[tokio::test]
+    async fn visual_exec_synthetic_open_reads_html_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("card.html");
+        std::fs::write(&file, "<main data-testid=\"list\"></main>").expect("write card");
+        let path = file.display().to_string();
+        let scenario = synthetic_visual(
+            json!({ "type": "ui_open", "widget": path, "loading": true, "ready": "list" }),
+            json!({}),
+        );
+        scenario.validate().expect("a valid path form");
+        let mut driver = ScriptedDriver::default();
+        let result = run_reported(scenario, &mut driver).await;
+        let opened = step(&result, "open");
+        assert_eq!(opened.status, Some(StepStatus::Pass), "{:?}", opened.error);
+        assert_eq!(
+            opened.response,
+            Some(json!({ "widget": path, "rendered": true, "delivered": "loading" }))
+        );
+        assert_eq!(
+            driver.synthetic_opens,
+            vec![SyntheticOpen {
+                source: WidgetSource::Html("<main data-testid=\"list\"></main>".into()),
+                arguments: Value::Null,
+                delivery: SyntheticDelivery::Loading,
+            }]
+        );
+
+        let gone = dir.path().join("gone.html").display().to_string();
+        let scenario = synthetic_visual(
+            json!({ "type": "ui_open", "widget": gone, "loading": true, "ready": "list" }),
+            json!({}),
+        );
+        let mut driver = ScriptedDriver::default();
+        let result = run_reported(scenario, &mut driver).await;
+        let opened = step(&result, "open");
+        assert_eq!(opened.status, Some(StepStatus::Fail), "{:?}", opened.error);
+        let error = opened.error.clone().unwrap_or_default();
+        assert!(error.contains("cannot read widget file"), "{error}");
+        assert!(error.contains(&gone), "{error}");
         assert!(driver.synthetic_opens.is_empty());
     }
 

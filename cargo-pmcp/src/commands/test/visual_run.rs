@@ -79,6 +79,11 @@ pub struct DiscoveredScenario {
     /// True when the scenario has a UI step, or its name ends in
     /// `.visual.yaml` / `.visual.yml` (even when it does not parse)
     pub visual: bool,
+    /// True when the scenario parsed, validated and needs no MCP server
+    /// ([`TestScenario::needs_server`]), even when a widget file it names is
+    /// missing: what lets `test run` without a URL take the server-less
+    /// route (G-130-R3-03)
+    pub serverless: bool,
 }
 
 /// The scenario files under `path`, the ONE file filter both `test run`
@@ -122,25 +127,35 @@ pub fn discover_scenarios(path: &Path) -> Result<Vec<DiscoveredScenario>> {
         .collect())
 }
 
+/// Parse and validate one file, then resolve its path-form widgets against
+/// the file's directory (G-130-R3-03): a missing widget file makes the
+/// scenario unusable, like a parse error.
 fn discover_file(path: PathBuf) -> DiscoveredScenario {
     let by_name = has_visual_name(&path);
     match TestScenario::from_file(&path) {
         Ok(scenario) => {
             let visual = by_name || scenario.requires_ui();
-            let parsed = scenario
+            let validated = scenario
                 .validate()
                 .map(|()| scenario)
                 .map_err(|e| format!("{e:#}"));
+            let serverless = validated.as_ref().is_ok_and(|s| !s.needs_server());
+            let base_dir = path.parent().unwrap_or_else(|| Path::new(""));
+            let parsed = validated.and_then(|mut scenario| {
+                scenario.resolve_widget_paths(base_dir).map(|()| scenario)
+            });
             DiscoveredScenario {
                 path,
                 parsed,
                 visual,
+                serverless,
             }
         },
         Err(e) => DiscoveredScenario {
             path,
             parsed: Err(format!("{e:#}")),
             visual: by_name,
+            serverless: false,
         },
     }
 }
