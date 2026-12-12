@@ -758,3 +758,67 @@ fn assets_environment_defaults_unchanged() {
         "a host environment's theme does not go through the existing setTheme"
     );
 }
+
+/// G-130-R3-01/02 (130-26): the page's live width selector and direction
+/// toggle. The selector offers full, the provisional presets 320, 390 and 700
+/// (labelled provisional: real host widths are unmeasured) and a custom value;
+/// the toggle has one `ltr` and one `rtl` button; both go through
+/// `applyEnvironment`, which keeps them in sync; and the theme toggle is still
+/// the one that was there (reused, not rebuilt).
+#[test]
+fn assets_environment_controls() {
+    assert_is_host_page();
+    assert_eq!(host_count(r#"id="frame-width""#), 1);
+    assert_eq!(host_count(r#"id="frame-width-custom""#), 1);
+
+    let select = host_slice(r#"<select id="frame-width""#, "</select>");
+    for value in ["full", "320", "390", "700", "custom"] {
+        assert_eq!(
+            select
+                .matches(&format!(r#"<option value="{value}""#))
+                .count(),
+            1,
+            "the width selector has one `{value}` option:\n{select}"
+        );
+    }
+    assert!(
+        select.contains(r#"<option value="full" selected>"#),
+        "the width selector starts at `full`:\n{select}"
+    );
+    assert!(
+        select.matches("provisional").count() >= 3,
+        "each preset is labelled provisional:\n{select}"
+    );
+    let custom = host_slice(r#"id="frame-width-custom""#, ">");
+    for attr in [r#"min="100""#, r#"max="4096""#, "hidden"] {
+        assert!(
+            custom.contains(attr),
+            "the custom width lacks {attr}: {custom}"
+        );
+    }
+
+    assert_eq!(host_count(r#"class="dir-toggle""#), 1);
+    let toggle = host_slice(r#"<div class="dir-toggle">"#, "</div>");
+    assert_eq!(toggle.matches(r#"data-dir="ltr""#).count(), 1, "{toggle}");
+    assert_eq!(toggle.matches(r#"data-dir="rtl""#).count(), 1, "{toggle}");
+    assert!(
+        !toggle.contains("active"),
+        "neither direction is active until one is chosen or configured:\n{toggle}"
+    );
+
+    // Wiring: every control change goes through applyEnvironment, which
+    // validates the value and syncs the controls.
+    let wiring = host_slice("setupWidthAndDirControls() {", "\n      }\n");
+    assert!(
+        wiring.matches("this.applyEnvironment(").count() >= 3,
+        "the live controls bypass applyEnvironment:\n{wiring}"
+    );
+    let apply = host_slice("applyEnvironment(env) {", "\n      }\n");
+    assert!(
+        apply.contains("this.syncEnvironmentControls()"),
+        "applyEnvironment does not keep the controls in sync"
+    );
+
+    // The theme toggle is reused, not rebuilt (1 at 8770ffde).
+    assert_eq!(host_count(r#"class="theme-toggle""#), 1);
+}

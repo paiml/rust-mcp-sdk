@@ -1774,3 +1774,112 @@ async fn preview_config_rtl_locale_implies_rtl() {
     );
     driver.close().await.expect("close Chrome");
 }
+
+/// Choose `value` in the host page's width selector (with `custom` set to
+/// `custom` first when given), as a person would.
+async fn choose_width(driver: &ChromeUiDriver, value: &str, custom: Option<u32>) {
+    let custom = custom.map_or(String::new(), |w| {
+        format!("document.getElementById('frame-width-custom').value = '{w}';")
+    });
+    driver
+        .host_eval(&format!(
+            "(async () => {{ await window.previewRuntime.initDone; {custom} \
+             const s = document.getElementById('frame-width'); s.value = {}; \
+             s.dispatchEvent(new Event('change')); return s.value; }})()",
+            json!(value)
+        ))
+        .await
+        .expect("choose a width");
+}
+
+/// The width selector's value, the custom input's visibility and value, and
+/// the active direction buttons.
+async fn controls_state(driver: &ChromeUiDriver) -> Value {
+    driver
+        .host_eval(
+            "(() => { const c = document.getElementById('frame-width-custom'); \
+             return { width: document.getElementById('frame-width').value, \
+             customHidden: c.hidden, custom: c.value, \
+             active: Array.from(document.querySelectorAll('.dir-toggle button.active')) \
+             .map((b) => b.dataset.dir) }; })()",
+        )
+        .await
+        .expect("read the live controls")
+}
+
+/// G-130-R3-01/02 (130-26): the page's width selector and direction toggle
+/// change the OPEN widget without reloading it, and a scenario's environment
+/// shows in them. The 700 px preset is wider than the default preview area;
+/// the frame keeps 700 and the area scrolls (the presets are provisional).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn preview_width_and_dir_controls_update_widget_live() {
+    let Some(mut driver) = probe_preview().await else {
+        return;
+    };
+    open_probe(&mut driver).await;
+    let epoch = host_epoch(&driver).await;
+    let start = controls_state(&driver).await;
+    assert_eq!(start["width"], json!("full"), "{start}");
+    assert_eq!(
+        start["active"],
+        json!([]),
+        "no direction by default: {start}"
+    );
+
+    choose_width(&driver, "390", None).await;
+    assert_eq!(
+        wait_probe(&mut driver, "data-width", "390").await,
+        json!("390")
+    );
+
+    driver
+        .host_eval("document.querySelector('.dir-toggle button[data-dir=\"rtl\"]').click()")
+        .await
+        .expect("click rtl");
+    assert_eq!(
+        wait_probe(&mut driver, "data-dir", "rtl").await,
+        json!("rtl")
+    );
+    assert_eq!(controls_state(&driver).await["active"], json!(["rtl"]));
+
+    choose_width(&driver, "custom", Some(500)).await;
+    assert_eq!(
+        wait_probe(&mut driver, "data-width", "500").await,
+        json!("500")
+    );
+    let state = controls_state(&driver).await;
+    assert_eq!(state["width"], json!("custom"), "{state}");
+    assert_eq!(state["customHidden"], json!(false), "{state}");
+
+    choose_width(&driver, "full", None).await;
+    let style = wait_host(
+        &driver,
+        "document.getElementById('widget-frame').style.width",
+        |v| v == &json!(""),
+    )
+    .await;
+    assert_eq!(style, json!(""), "full clears the frame's inline width");
+
+    // A scenario's environment shows in the controls.
+    driver
+        .set_environment(&width_env(700))
+        .await
+        .expect("set a 700 px frame");
+    assert_eq!(
+        wait_probe(&mut driver, "data-width", "700").await,
+        json!("700"),
+        "the frame keeps 700 px even where the preview area is narrower"
+    );
+    assert_eq!(controls_state(&driver).await["width"], json!("700"));
+    driver
+        .set_environment(&width_env(640))
+        .await
+        .expect("set a 640 px frame");
+    let state = controls_state(&driver).await;
+    assert_eq!(state["width"], json!("custom"), "{state}");
+    assert_eq!(state["custom"], json!("640"), "{state}");
+
+    assert_eq!(host_epoch(&driver).await, epoch, "no reload");
+    driver.close().await.expect("close Chrome");
+}

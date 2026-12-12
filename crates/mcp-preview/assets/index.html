@@ -396,6 +396,31 @@
       font-size: 12px;
     }
 
+    /* Live widget width and text direction (G-130-R3-01, G-130-R3-02).
+       The direction toggle is shaped like the theme toggle. */
+    .dir-toggle {
+      display: flex;
+      gap: 4px;
+      background: var(--bg-tertiary);
+      border-radius: 6px;
+      padding: 2px;
+    }
+
+    .dir-toggle button {
+      padding: 4px 10px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      cursor: pointer;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+
+    .dir-toggle button.active {
+      background: var(--bg-primary);
+      color: var(--text-primary);
+    }
+
     /* DevTools Panel */
     .devtools-panel {
       width: 350px;
@@ -1265,6 +1290,24 @@
             <option value="fa-IR">Persian (right to left)</option>
             <option value="ur-PK">Urdu (right to left)</option>
           </select>
+        </div>
+        <div class="env-control">
+          <label for="frame-width">Width</label>
+          <select id="frame-width" title="Width of the widget frame in CSS pixels. The presets are provisional: the widths claude.ai and ChatGPT give a widget are unmeasured. A frame wider than the preview area scrolls inside it.">
+            <option value="full" selected>Full (fill the preview)</option>
+            <option value="320">320 px (narrow phone, provisional)</option>
+            <option value="390">390 px (wide phone, provisional)</option>
+            <option value="700">700 px (chat column, provisional)</option>
+            <option value="custom">Custom</option>
+          </select>
+          <input type="number" id="frame-width-custom" value="500" min="100" max="4096" step="10" hidden title="Custom frame width, 100 to 4096 CSS pixels">
+        </div>
+        <div class="env-control">
+          <label>Direction</label>
+          <div class="dir-toggle">
+            <button type="button" data-dir="ltr" title="Left to right">LTR</button>
+            <button type="button" data-dir="rtl" title="Right to left">RTL</button>
+          </div>
         </div>
         <div class="env-control">
           <label>Max Height</label>
@@ -2235,6 +2278,7 @@
           if (config.frame_width != null) env.width = config.frame_width;
           if (config.dir != null) env.dir = config.dir;
           if (Object.keys(env).length) this.applyEnvironment(env);
+          else this.syncEnvironmentControls();
 
           if (config.initial_tool) {
             this.initialTool = config.initial_tool;
@@ -2736,8 +2780,51 @@
             this.logEvent('error', { message: 'environment dir ignored: not ltr or rtl' });
           }
         }
+        this.syncEnvironmentControls();
         // An open widget learns the new containerDimensions.
         this.emitGlobalsUpdate();
+      }
+
+      // Show the applied environment in the page's live controls: the width
+      // selector picks the matching preset, `custom` for any other width, or
+      // `full` when unsized; the direction toggle highlights the effective
+      // direction (neither button when the document has no dir).
+      syncEnvironmentControls() {
+        const select = document.getElementById('frame-width');
+        const custom = document.getElementById('frame-width-custom');
+        const width = this.frameWidth;
+        const presets = Array.from(select.options).map((o) => o.value);
+        if (width == null) {
+          select.value = 'full';
+        } else if (presets.includes(String(width))) {
+          select.value = String(width);
+        } else {
+          select.value = 'custom';
+          custom.value = String(width);
+        }
+        custom.hidden = select.value !== 'custom';
+        const dir = this.effectiveDir();
+        document.querySelectorAll('.dir-toggle button').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.dir === dir);
+        });
+      }
+
+      // The live width selector and direction toggle. Every change goes
+      // through applyEnvironment, which validates it and updates the open
+      // widget in place (no reload).
+      setupWidthAndDirControls() {
+        const select = document.getElementById('frame-width');
+        const custom = document.getElementById('frame-width-custom');
+        const customWidth = () => this.applyEnvironment({ width: Number(custom.value) });
+        select.addEventListener('change', () => {
+          if (select.value === 'full') this.applyEnvironment({ width: null });
+          else if (select.value === 'custom') customWidth();
+          else this.applyEnvironment({ width: Number(select.value) });
+        });
+        custom.addEventListener('change', customWidth);
+        document.querySelectorAll('.dir-toggle button').forEach((btn) => {
+          btn.addEventListener('click', () => this.applyEnvironment({ dir: btn.dataset.dir }));
+        });
       }
 
       // 'rtl' when the locale's language subtag is written right to left
@@ -3079,6 +3166,7 @@
           this.postToWidget('preview/set-locale', { locale: this.locale });
           // An RTL locale implies rtl unless a direction was set.
           this.sendDir();
+          this.syncEnvironmentControls();
           this.emitGlobalsUpdate();
           this.logEvent('localeChange', { locale: this.locale });
         });
@@ -3092,6 +3180,8 @@
           this.view = e.target.value;
           this.emitGlobalsUpdate();
         });
+
+        this.setupWidthAndDirControls();
       }
 
       updateDisplayMode() {
