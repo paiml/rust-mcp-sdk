@@ -301,6 +301,7 @@ impl<'a> ScenarioExecutor<'a> {
         self.admit(&scenario)?;
         self.print_header(&scenario);
         self.prepare(&scenario);
+        self.apply_environment(&scenario).await?;
 
         let mut run = ReportedRun::default();
         let mut index = 0;
@@ -328,6 +329,21 @@ impl<'a> ScenarioExecutor<'a> {
             self.print_summary(&result);
         }
         Ok(result)
+    }
+
+    /// Apply the scenario's host environment (`viewport`, `theme`, `dir`;
+    /// G-130-R3-01, G-130-R3-02) once, before the first step, and only when
+    /// the scenario sets one and a driver is attached. A failure refuses the
+    /// scenario: every later result would be measured in the wrong
+    /// environment.
+    async fn apply_environment(&mut self, scenario: &TestScenario) -> Result<()> {
+        let (Some(env), Some(driver)) = (scenario.environment(), self.ui.as_deref_mut()) else {
+            return Ok(());
+        };
+        driver
+            .set_environment(&env)
+            .await
+            .map_err(|e| anyhow::anyhow!("the host environment could not be applied: {e:#}"))
     }
 
     /// One step of `execute_reported`
@@ -1550,7 +1566,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     use crate::visual_core::{
-        BridgeLogSlice, EntryKind, LogEntry, ScenarioRunReport, SelectorErrorKind,
+        BridgeLogSlice, EntryKind, HostEnvironment, LogEntry, ScenarioRunReport, SelectorErrorKind,
         SyntheticDelivery, SyntheticOpen, TapPoint, UiFuture, WidgetSource,
     };
     use std::path::{Path, PathBuf};
@@ -1591,6 +1607,10 @@ mod tests {
         log: Vec<LogEntry>,
         host_calls: Vec<(String, Value)>,
         synthetic_opens: Vec<SyntheticOpen>,
+        /// Every `set_environment` call, with the number of calls noted
+        /// before it (0 = before any other driver call)
+        environments: Vec<(usize, HostEnvironment)>,
+        environment_fails: bool,
         calls: Vec<String>,
         frame: bool,
         captures: Vec<PathBuf>,
@@ -1740,6 +1760,17 @@ mod tests {
                 },
             };
             boxed(result)
+        }
+
+        fn set_environment<'a>(&'a mut self, env: &'a HostEnvironment) -> UiFuture<'a, ()> {
+            self.environments.push((self.calls.len(), env.clone()));
+            self.note("set_environment".into());
+            if self.environment_fails {
+                return boxed(Err(anyhow::anyhow!(
+                    "the preview host did not apply width: asked 320, got null"
+                )));
+            }
+            boxed(Ok(()))
         }
 
         fn begin_step(&mut self) -> UiFuture<'_, u64> {
@@ -1989,6 +2020,86 @@ mod tests {
             driver.host_calls,
             vec![("save_episode".to_string(), json!({"id": "ep-2"}))]
         );
+    }
+
+    /// W6-W8 with a 320 px viewport, the dark theme and right-to-left text.
+    fn w6_w8_with_environment() -> TestScenario {
+        let mut scenario = w6_w8();
+        scenario.viewport = Some(crate::scenario::Viewport {
+            width: 320,
+            height: None,
+        });
+        scenario.theme = Some(crate::scenario::Theme::Dark);
+        scenario.dir = Some(crate::scenario::TextDirection::Rtl);
+        scenario
+    }
+
+    /// G-130-R3-01/02 (130-25): a scenario's environment is applied exactly
+    /// once, before the first step's first driver call, and the steps then
+    /// run as they would without it.
+    #[tokio::test]
+    async fn visual_exec_environment_applied_once_before_first_step() {
+        let mut driver = ScriptedDriver::w6_w8();
+        let result = run_reported(w6_w8_with_environment(), &mut driver).await;
+        assert_eq!(
+            driver.environments,
+            vec![(
+                0,
+                HostEnvironment {
+                    width: Some(320),
+                    height: None,
+                    theme: Some("dark".into()),
+                    dir: Some("rtl".into()),
+                }
+            )]
+        );
+        assert_eq!(driver.calls[0], "set_environment");
+        assert!(
+            driver.calls[1].starts_with("open:"),
+            "the first step opens next: {:?}",
+            driver.calls
+        );
+        let report = report(vec![result]);
+        assert_eq!(report.totals.pass, 11);
+        assert_eq!(report.totals.real_host_only, 4);
+        assert_eq!(report.exit_code, 0);
+    }
+
+    /// G-130-R3-01/02 (130-25): W6-W8 sets no environment and its results are
+    /// those of `visual_exec_w6_w8_scripted_driver`.
+    #[tokio::test]
+    async fn visual_exec_default_scenario_sets_no_environment() {
+        let mut driver = ScriptedDriver::w6_w8();
+        let result = run_reported(w6_w8(), &mut driver).await;
+        assert!(driver.environments.is_empty(), "{:?}", driver.environments);
+        assert!(!driver.calls.iter().any(|c| c == "set_environment"));
+        let report = report(vec![result]);
+        assert_eq!(report.totals.pass, 11);
+        assert_eq!(report.totals.real_host_only, 4);
+        assert_eq!(report.totals.executed, 11);
+        assert_eq!(report.exit_code, 0);
+    }
+
+    /// G-130-R3-01/02 (130-25): when the environment cannot be applied the
+    /// scenario is refused before any step runs, naming the environment.
+    #[tokio::test]
+    async fn visual_exec_environment_failure_refuses_scenario() {
+        let mut driver = ScriptedDriver::w6_w8();
+        driver.environment_fails = true;
+        let mut tester = offline_tester();
+        let mut executor = ScenarioExecutor::new(&mut tester, false).with_ui_driver(&mut driver);
+        let err = executor
+            .execute_reported(w6_w8_with_environment())
+            .await
+            .expect_err("the scenario is refused");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("the host environment could not be applied"),
+            "{msg}"
+        );
+        assert!(msg.contains("did not apply width"), "{msg}");
+        drop(executor);
+        assert_eq!(driver.calls, vec!["set_environment".to_string()]);
     }
 
     #[tokio::test]

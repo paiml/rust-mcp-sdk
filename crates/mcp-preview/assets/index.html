@@ -1260,6 +1260,10 @@
             <option value="de-DE">German</option>
             <option value="ja-JP">Japanese</option>
             <option value="zh-CN">Chinese</option>
+            <option value="he-IL">Hebrew (right to left)</option>
+            <option value="ar-SA">Arabic (right to left)</option>
+            <option value="fa-IR">Persian (right to left)</option>
+            <option value="ur-PK">Urdu (right to left)</option>
           </select>
         </div>
         <div class="env-control">
@@ -2699,8 +2703,35 @@
             this.logEvent('error', { message: 'environment theme ignored: not light or dark' });
           }
         }
+        if (has('dir')) {
+          if (env.dir === 'ltr' || env.dir === 'rtl') {
+            this.dir = env.dir;
+            this.sendDir();
+          } else {
+            this.logEvent('error', { message: 'environment dir ignored: not ltr or rtl' });
+          }
+        }
         // An open widget learns the new containerDimensions.
         this.emitGlobalsUpdate();
+      }
+
+      // 'rtl' when the locale's language subtag is written right to left
+      // (he, ar, fa, ur), else null.
+      impliedDir(locale) {
+        const language = String(locale || '').split('-')[0].toLowerCase();
+        return ['he', 'ar', 'fa', 'ur'].includes(language) ? 'rtl' : null;
+      }
+
+      // The widget document's direction: an explicit one, else the one the
+      // locale implies, else null (no dir attribute, as hosts leave it).
+      effectiveDir() {
+        return this.dir || this.impliedDir(this.locale);
+      }
+
+      // Hosts set the widget document's dir. The frame is sandboxed, so the
+      // wrapper applies it on receipt; no host-context key carries it.
+      sendDir() {
+        this.postToWidget('preview/set-dir', { dir: this.effectiveDir() });
       }
 
       // The host environment as applied.
@@ -2709,7 +2740,7 @@
           width: this.frameWidth,
           height: this.frameHeight,
           theme: this.theme,
-          dir: null,
+          dir: this.effectiveDir(),
           locale: this.locale,
         };
       }
@@ -3021,6 +3052,8 @@
           // Mirror to the widget document's lang, as hosts do. The frame is
           // sandboxed, so the wrapper applies it on receipt.
           this.postToWidget('preview/set-locale', { locale: this.locale });
+          // An RTL locale implies rtl unless a direction was set.
+          this.sendDir();
           this.emitGlobalsUpdate();
           this.logEvent('localeChange', { locale: this.locale });
         });
@@ -3544,9 +3577,13 @@
 
         // Hosts mirror the locale to document.documentElement.lang.
         const lang = String(this.locale || 'en-US').replace(/[^A-Za-z0-9-]/g, '');
+        // Hosts set the document direction; only ltr or rtl can reach the
+        // attribute, and with neither the document has none.
+        const dir = this.effectiveDir();
+        const dirAttr = (dir === 'ltr' || dir === 'rtl') ? ` dir="${dir}"` : '';
 
         return `<!DOCTYPE html>
-<html lang="${lang}">
+<html lang="${lang}"${dirAttr}>
 <head>
   <meta charset="UTF-8">${cspHead}
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -3558,7 +3595,7 @@ ${openaiStub}
 ${bridgeScript}
   <script type="module">
     function fromParent(event) { return event.source === window.parent; }
-    // Listen for globals updates and the locale mirror from the host
+    // Listen for globals updates and the locale and direction mirrors from the host
     window.addEventListener('message', (e) => {
       if (!fromParent(e)) return;
       const data = e.data;
@@ -3569,6 +3606,10 @@ ${bridgeScript}
       } else if (data && data.jsonrpc === '2.0' && data.method === 'preview/set-locale') {
         const locale = data.params && data.params.locale;
         if (typeof locale === 'string') document.documentElement.lang = locale;
+      } else if (data && data.jsonrpc === '2.0' && data.method === 'preview/set-dir') {
+        const dir = data.params && data.params.dir;
+        if (dir === 'ltr' || dir === 'rtl') document.documentElement.dir = dir;
+        else document.documentElement.removeAttribute('dir');
       }
     });
 

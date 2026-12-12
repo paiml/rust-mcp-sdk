@@ -1328,3 +1328,55 @@ async fn visual_run_episode_states_serverless() {
         "{report:#}"
     );
 }
+
+/// A server-less scenario at 320 px, dark and right to left, that opens the
+/// shipped probe widget and reads what it sees.
+const PROBE_ENV_YAML: &str = r#"name: Probe environment
+viewport: { width: 320 }
+theme: dark
+dir: rtl
+selectors:
+  probe: '[data-testid="probe"][data-rendered]'
+steps:
+  - name: open the probe
+    operation:
+      type: ui_open
+      widget: ui://app/probe
+      result: { structuredContent: {} }
+      ready: probe
+  - name: width
+    operation: { type: ui_observe_attr, target: probe, attr: data-width }
+    assertions:
+      - { type: equals, path: value, value: "320" }
+  - name: theme
+    operation: { type: ui_observe_attr, target: probe, attr: data-theme }
+    assertions:
+      - { type: equals, path: value, value: dark }
+  - name: direction
+    operation: { type: ui_observe_attr, target: probe, attr: data-dir }
+    assertions:
+      - { type: equals, path: value, value: rtl }
+"#;
+
+/// G-130-R3-01/02 (130-25): a scenario's `viewport`, `theme` and `dir` reach
+/// the widget in real Chrome with no MCP server: the probe widget sees a
+/// 320 px frame, the dark theme and right-to-left text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_scenario_environment_serverless() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(dir.path(), "probe.visual.yaml", PROBE_ENV_YAML);
+    let widgets = manifest_dir().join("examples/fixtures/visual/widgets");
+    let run = run_cli(
+        serverless_args(Some(&widgets), &file, &["--format", "json"]),
+        target.path(),
+    )
+    .await;
+    if skipped_without_chrome(&run) {
+        return;
+    }
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    let report = single_report(&run);
+    assert_eq!(report["totals"]["pass"], 4, "{report:#}");
+    assert_eq!(report["totals"]["executed"], 4, "{report:#}");
+}

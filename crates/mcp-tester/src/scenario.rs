@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::visual_core::{step_runs_on_preview, StepStatus};
+use crate::visual_core::{step_runs_on_preview, HostEnvironment, StepStatus};
 
 /// Represents a test scenario file that defines a sequence of MCP operations
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +46,83 @@ pub struct TestScenario {
     /// `with` map. Empty for a JSON-only scenario, and never serialized then.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub selectors: BTreeMap<String, String>,
+
+    /// The widget frame size the host gives the widget (G-130-R3-01), in CSS
+    /// pixels: `{ width, height? }`. Visual only. Absent means the frame
+    /// fills the preview's container, as it always did; never serialized then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<Viewport>,
+
+    /// The theme the host gives the widget (G-130-R3-02). Visual only.
+    /// Absent leaves the preview's theme as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<Theme>,
+
+    /// The text direction of the widget document (G-130-R3-02). Visual
+    /// only. Absent leaves the direction as the locale implies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<TextDirection>,
+}
+
+/// The smallest frame width or height a scenario may ask for, in CSS pixels.
+pub const MIN_FRAME_PX: u32 = 100;
+
+/// The largest frame width or height a scenario may ask for, in CSS pixels.
+pub const MAX_FRAME_PX: u32 = 4096;
+
+/// A widget frame size (G-130-R3-01): the width, and optionally the height,
+/// a host gives its iframe, each `MIN_FRAME_PX..=MAX_FRAME_PX`.
+///
+/// No width here claims to match a real host: the inline widths claude.ai
+/// and ChatGPT use are unmeasured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Viewport {
+    /// Frame width in CSS pixels
+    pub width: u32,
+    /// Frame height in CSS pixels; absent fills the container
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+/// The theme a host gives a widget (G-130-R3-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// `light`
+    Light,
+    /// `dark`
+    Dark,
+}
+
+impl Theme {
+    /// The wire name: `light` or `dark`
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+/// The text direction of a widget document (G-130-R3-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextDirection {
+    /// `ltr`
+    Ltr,
+    /// `rtl`
+    Rtl,
+}
+
+impl TextDirection {
+    /// The wire name: `ltr` or `rtl`
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ltr => "ltr",
+            Self::Rtl => "rtl",
+        }
+    }
 }
 
 /// Represents a single test step in a scenario
@@ -543,8 +620,46 @@ impl TestScenario {
         if self.requires_ui() {
             self.validate_visual_cascade()?;
         }
+        self.validate_environment()?;
 
         Ok(())
+    }
+
+    /// The environment fields (G-130-R3-01, G-130-R3-02) are visual only and
+    /// bounded: each frame size is `MIN_FRAME_PX..=MAX_FRAME_PX`, and a
+    /// scenario without UI steps may not set any of them.
+    fn validate_environment(&self) -> Result<()> {
+        if let Some(viewport) = &self.viewport {
+            check_frame_px("viewport.width", viewport.width)?;
+            if let Some(height) = viewport.height {
+                check_frame_px("viewport.height", height)?;
+            }
+        }
+        let set = [
+            ("viewport", self.viewport.is_some()),
+            ("theme", self.theme.is_some()),
+            ("dir", self.dir.is_some()),
+        ];
+        if let Some((field, _)) = set.iter().find(|(_, is_set)| *is_set) {
+            if !self.requires_ui() {
+                anyhow::bail!("`{field}` applies only to scenarios with UI steps");
+            }
+        }
+        Ok(())
+    }
+
+    /// The host environment this scenario asks for, or `None` when it sets
+    /// none of `viewport`, `theme` and `dir`.
+    pub fn environment(&self) -> Option<HostEnvironment> {
+        if self.viewport.is_none() && self.theme.is_none() && self.dir.is_none() {
+            return None;
+        }
+        Some(HostEnvironment {
+            width: self.viewport.map(|v| v.width),
+            height: self.viewport.and_then(|v| v.height),
+            theme: self.theme.map(|t| t.as_str().to_string()),
+            dir: self.dir.map(|d| d.as_str().to_string()),
+        })
     }
 
     /// The three step lists in execution order, with their section names
@@ -690,6 +805,14 @@ impl TestScenario {
 /// and `widget`; the delivery fields only in the widget form, and there
 /// exactly one of `result`, `malformed_result` or `loading: true`; `widget`
 /// a URI whose `ui://app/` name is a plain stem ([`check_widget_uri`]).
+/// A frame size must be `MIN_FRAME_PX..=MAX_FRAME_PX`.
+fn check_frame_px(field: &str, px: u32) -> Result<()> {
+    if !(MIN_FRAME_PX..=MAX_FRAME_PX).contains(&px) {
+        anyhow::bail!("`{field}` is {px}; it must be {MIN_FRAME_PX}..={MAX_FRAME_PX} CSS pixels");
+    }
+    Ok(())
+}
+
 fn validate_ui_open(section: &str, step: &TestStep) -> Result<()> {
     let Operation::UiOpen {
         tool,
@@ -1319,5 +1442,118 @@ steps:
         assert!(err.contains(&gone), "{err}");
         assert!(err.contains("not found"), "{err}");
         assert!(err.contains("`c`"), "{err}");
+    }
+
+    /// A UI scenario (one widget-form `ui_open` of the probe) with `extra`
+    /// top-level YAML lines, parsed and validated.
+    fn env_ui_scenario(extra: &str) -> std::result::Result<TestScenario, String> {
+        let yaml = format!(
+            "name: Env\n{extra}\nselectors:\n  probe: '[data-testid=\"probe\"][data-rendered]'\n\
+             steps:\n  - name: open\n    operation:\n      type: ui_open\n      \
+             widget: ui://app/probe\n      result: {{ structuredContent: {{}} }}\n      \
+             ready: probe\n"
+        );
+        let scenario: TestScenario =
+            serde_yaml::from_str(&yaml).map_err(|e| format!("parse: {e}"))?;
+        scenario
+            .validate()
+            .map_err(|e| format!("validate: {e:#}"))?;
+        Ok(scenario)
+    }
+
+    /// G-130-R3-01/02 (130-25): `viewport`, `theme` and `dir` validate within
+    /// their bounds and closed sets, and fail outside them naming the field.
+    #[test]
+    fn visual_environment_fields_validate() {
+        for ok in [
+            "viewport: { width: 320 }",
+            "viewport: { width: 100, height: 4096 }",
+            "theme: dark",
+            "theme: light",
+            "dir: rtl",
+            "dir: ltr",
+            "viewport: { width: 320 }\ntheme: dark\ndir: rtl",
+        ] {
+            env_ui_scenario(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for (bad, field) in [
+            ("viewport: { width: 99 }", "viewport.width"),
+            ("viewport: { width: 4097 }", "viewport.width"),
+            ("viewport: { width: 320, height: 50 }", "viewport.height"),
+            ("viewport: { height: 320 }", "width"),
+            ("viewport: { width: 320, depth: 2 }", "depth"),
+            ("theme: blue", "theme"),
+            ("dir: up", "dir"),
+        ] {
+            let err = env_ui_scenario(bad).expect_err(bad);
+            assert!(err.contains(field), "{bad}: {err}");
+        }
+        let err = env_ui_scenario("viewport: { width: 99 }").unwrap_err();
+        assert!(err.contains("100..=4096"), "{err}");
+    }
+
+    /// G-130-R3-01/02 (130-25): the environment fields are visual-only.
+    #[test]
+    fn visual_environment_fields_need_ui() {
+        for (extra, field) in [
+            ("viewport: { width: 320 }", "viewport"),
+            ("theme: dark", "theme"),
+            ("dir: rtl", "dir"),
+        ] {
+            let yaml = format!(
+                "name: JSON only\n{extra}\nsteps:\n  - name: Call echo\n    operation:\n      \
+                 type: tool_call\n      tool: echo\n      arguments: {{ message: hi }}\n"
+            );
+            let scenario: TestScenario = serde_yaml::from_str(&yaml).expect(extra);
+            let err = format!("{:#}", scenario.validate().expect_err(extra));
+            assert!(
+                err.contains("applies only to scenarios with UI steps"),
+                "{extra}: {err}"
+            );
+            assert!(err.contains(field), "{extra}: {err}");
+        }
+    }
+
+    /// G-130-R3-01/02 (130-25): a scenario without the fields serializes
+    /// without them and has no environment; one with all three round-trips.
+    #[test]
+    fn visual_environment_absent_not_serialized() {
+        let scenario = w6_w8();
+        assert_eq!(scenario.environment(), None);
+        let json = serde_json::to_value(&scenario).unwrap();
+        for key in ["viewport", "theme", "dir"] {
+            assert!(json.get(key).is_none(), "{key} must not be emitted");
+        }
+        let all = env_ui_scenario("viewport: { width: 320, height: 640 }\ntheme: dark\ndir: rtl")
+            .expect("all three");
+        let json = serde_json::to_value(&all).unwrap();
+        assert_eq!(
+            json["viewport"],
+            serde_json::json!({"width": 320, "height": 640})
+        );
+        assert_eq!(json["theme"], "dark");
+        assert_eq!(json["dir"], "rtl");
+        let back: TestScenario =
+            serde_yaml::from_str(&serde_yaml::to_string(&all).unwrap()).expect("round-trip");
+        assert_eq!(back.environment(), all.environment());
+        assert_eq!(
+            all.environment(),
+            Some(crate::visual_core::HostEnvironment {
+                width: Some(320),
+                height: Some(640),
+                theme: Some("dark".into()),
+                dir: Some("rtl".into()),
+            })
+        );
+        let width_only = env_ui_scenario("viewport: { width: 320 }").expect("width only");
+        let json = serde_json::to_value(&width_only).unwrap();
+        assert_eq!(json["viewport"], serde_json::json!({"width": 320}));
+        assert_eq!(
+            width_only.environment(),
+            Some(crate::visual_core::HostEnvironment {
+                width: Some(320),
+                ..Default::default()
+            })
+        );
     }
 }

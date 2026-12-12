@@ -303,6 +303,9 @@ impl ScenarioGenerator {
             steps,
             cleanup: vec![],
             selectors: BTreeMap::new(),
+            viewport: None,
+            theme: None,
+            dir: None,
         }
     }
 

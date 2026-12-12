@@ -1549,3 +1549,112 @@ async fn environment_default_leaves_frame_and_host_context_unchanged() {
     );
     driver.close().await.expect("close Chrome");
 }
+
+/// G-130-R3-02 (130-25): a theme and a direction reach the widget through the
+/// channels a real host uses (the bridge's theme, the document's `dir`), and a
+/// live direction change updates the open widget without reloading it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn environment_dir_and_theme_reach_widget() {
+    let Some(mut driver) = probe_preview().await else {
+        return;
+    };
+    driver
+        .set_environment(&HostEnvironment {
+            theme: Some("dark".into()),
+            dir: Some("rtl".into()),
+            ..HostEnvironment::default()
+        })
+        .await
+        .expect("set dark and rtl");
+    open_probe(&mut driver).await;
+    assert_eq!(
+        wait_probe(&mut driver, "data-theme", "dark").await,
+        json!("dark")
+    );
+    assert_eq!(
+        wait_probe(&mut driver, "data-dir", "rtl").await,
+        json!("rtl")
+    );
+
+    let epoch = host_epoch(&driver).await;
+    driver
+        .set_environment(&HostEnvironment {
+            dir: Some("ltr".into()),
+            ..HostEnvironment::default()
+        })
+        .await
+        .expect("set ltr");
+    assert_eq!(
+        wait_probe(&mut driver, "data-dir", "ltr").await,
+        json!("ltr"),
+        "the open widget's direction changes live"
+    );
+    assert_eq!(host_epoch(&driver).await, epoch, "no reload");
+    assert_eq!(
+        driver
+            .attr(PROBE_ROOT, "data-theme")
+            .await
+            .expect("read data-theme"),
+        json!("dark"),
+        "an absent theme leaves the theme as it is"
+    );
+    driver.close().await.expect("close Chrome");
+}
+
+/// Choose `locale` in the host page's `#locale` control, as a person would,
+/// once the page has loaded its config; answers the control's value.
+async fn choose_locale(driver: &ChromeUiDriver, locale: &str) -> Value {
+    driver
+        .host_eval(&format!(
+            "(async () => {{ await window.previewRuntime.initDone; \
+             const s = document.getElementById('locale'); s.value = {}; \
+             s.dispatchEvent(new Event('change')); return s.value; }})()",
+            json!(locale)
+        ))
+        .await
+        .expect("choose a locale")
+}
+
+/// G-130-R3-02 (130-25): an RTL locale implies `dir="rtl"` on the widget
+/// document unless a direction is given explicitly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn environment_rtl_locale_implies_rtl() {
+    let Some(mut driver) = probe_preview().await else {
+        return;
+    };
+    assert_eq!(choose_locale(&driver, "he-IL").await, json!("he-IL"));
+    open_probe(&mut driver).await;
+    assert_eq!(
+        wait_probe(&mut driver, "data-dir", "rtl").await,
+        json!("rtl")
+    );
+    assert_eq!(
+        wait_probe(&mut driver, "data-lang", "he-IL").await,
+        json!("he-IL")
+    );
+
+    driver
+        .set_environment(&HostEnvironment {
+            dir: Some("ltr".into()),
+            ..HostEnvironment::default()
+        })
+        .await
+        .expect("set ltr explicitly");
+    assert_eq!(choose_locale(&driver, "he-IL").await, json!("he-IL"));
+    open_probe(&mut driver).await;
+    assert_eq!(
+        wait_probe(&mut driver, "data-lang", "he-IL").await,
+        json!("he-IL")
+    );
+    assert_eq!(
+        driver
+            .attr(PROBE_ROOT, "data-dir")
+            .await
+            .expect("read data-dir"),
+        json!("ltr"),
+        "an explicit direction wins over the locale"
+    );
+    driver.close().await.expect("close Chrome");
+}
