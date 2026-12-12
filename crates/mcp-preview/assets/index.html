@@ -333,6 +333,12 @@
       position: relative;
     }
 
+    /* A frame sized by a host environment (G-130-R3-01) keeps its size; the
+       container scrolls when the frame is larger than it. */
+    .widget-frame-container.sized-frame {
+      overflow: auto;
+    }
+
     .widget-frame-container.fullscreen {
       position: fixed;
       top: 0;
@@ -2147,6 +2153,13 @@
         this.maxHeight = 600;
         this.safeArea = { top: 0, bottom: 0, left: 0, right: 0 };
         this.view = 'default';
+        // Host environment set by a scenario (G-130-R3-01, G-130-R3-02):
+        // the widget frame's size in CSS pixels and the text direction.
+        // null = unset: the frame fills its container, and the widget
+        // document carries no dir unless the locale implies one.
+        this.frameWidth = null;
+        this.frameHeight = null;
+        this.dir = null;
 
         // The supported read surface for automated drivers (D-04). since()
         // is the one a driver reads; pending() is for display and debugging.
@@ -2165,6 +2178,14 @@
           // A widget with a synthetic tool result and no tool call
           // (G-130-R3-03); counted in hostCallsDone() like a tool run.
           renderSynthetic(spec) { return runtime.renderSynthetic(spec); },
+          // The host environment (G-130-R3-01, G-130-R3-02): apply
+          // {width, height, theme?, dir?} and answer with environment().
+          async setEnvironment(env) {
+            await runtime.initDone;
+            runtime.applyEnvironment(env || {});
+            return runtime.environment();
+          },
+          environment() { return runtime.environment(); },
         });
 
         // Kept so a synthetic render can wait for the session to be set up.
@@ -2617,6 +2638,80 @@
         });
         this.emitGlobalsUpdate();
         this.logEvent('themeChange', { theme });
+      }
+
+      // The host context a widget receives on ui/initialize and on every
+      // host-context change. containerDimensions is the MCP Apps field for
+      // the size a host gives the widget; it is sent only when a host
+      // environment sized the frame, so an unsized preview sends exactly the
+      // keys it always did. The sizes are provisional: what claude.ai and
+      // ChatGPT really send is unmeasured (130-UAT test 2).
+      hostContext() {
+        const ctx = {
+          theme: this.theme,
+          locale: this.locale,
+          displayMode: this.displayMode,
+          styles: {
+            variables: THEME_PALETTES[this.theme] || THEME_PALETTES.light,
+          },
+        };
+        if (this.frameWidth || this.frameHeight) {
+          const dims = {};
+          if (this.frameWidth) dims.width = this.frameWidth;
+          if (this.frameHeight) dims.height = this.frameHeight;
+          ctx.containerDimensions = dims;
+        }
+        return ctx;
+      }
+
+      // Size the widget frame the way a host constrains its iframe: the
+      // frame element gets a CSS size, the host page is not resized.
+      applyFrameSize() {
+        const frame = document.getElementById('widget-frame');
+        const container = document.getElementById('widget-container');
+        frame.style.width = this.frameWidth ? this.frameWidth + 'px' : '';
+        frame.style.height = this.frameHeight ? this.frameHeight + 'px' : '';
+        container.classList.toggle('sized-frame', !!(this.frameWidth || this.frameHeight));
+      }
+
+      // Apply a host environment {width?, height?, theme?, dir?}. A size is
+      // null (fill the container) or an integer 100..4096; a theme is light
+      // or dark. Any other value is logged and ignored. An absent key leaves
+      // the current value as it is.
+      applyEnvironment(env) {
+        const has = (key) => !!env && typeof env === 'object'
+          && Object.prototype.hasOwnProperty.call(env, key);
+        for (const key of ['width', 'height']) {
+          if (!has(key)) continue;
+          const v = env[key];
+          if (v === null || (Number.isInteger(v) && v >= 100 && v <= 4096)) {
+            if (key === 'width') this.frameWidth = v;
+            else this.frameHeight = v;
+          } else {
+            this.logEvent('error', { message: `environment ${key} ignored: not null or 100..4096` });
+          }
+        }
+        this.applyFrameSize();
+        if (has('theme')) {
+          if (env.theme === 'light' || env.theme === 'dark') {
+            this.setTheme(env.theme);
+          } else {
+            this.logEvent('error', { message: 'environment theme ignored: not light or dark' });
+          }
+        }
+        // An open widget learns the new containerDimensions.
+        this.emitGlobalsUpdate();
+      }
+
+      // The host environment as applied.
+      environment() {
+        return {
+          width: this.frameWidth,
+          height: this.frameHeight,
+          theme: this.theme,
+          dir: null,
+          locale: this.locale,
+        };
       }
 
       setupDevToolsTabs() {
@@ -3287,14 +3382,7 @@
         //
         // If a tool was just called (pendingToolContext), include the tool
         // data in hostContext so ext-apps widgets receive it at init time.
-        const hostCtx = {
-          theme: this.theme,
-          locale: this.locale,
-          displayMode: this.displayMode,
-          styles: {
-            variables: THEME_PALETTES[this.theme] || THEME_PALETTES.light,
-          },
-        };
+        const hostCtx = this.hostContext();
         if (this.pendingToolContext) {
           hostCtx.toolInput = this.pendingToolContext.toolInput;
           hostCtx.toolOutput = this.pendingToolContext.toolOutput;
@@ -3605,14 +3693,7 @@ ${html}
 
         // Also update AppBridge host context if active
         if (this.appBridge) {
-          this.appBridge.sendHostContextChanged({
-            theme: this.theme,
-            locale: this.locale,
-            displayMode: this.displayMode,
-            styles: {
-              variables: THEME_PALETTES[this.theme] || THEME_PALETTES.light,
-            },
-          });
+          this.appBridge.sendHostContextChanged(this.hostContext());
         }
       }
 

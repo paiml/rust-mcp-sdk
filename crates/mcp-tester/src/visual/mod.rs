@@ -14,7 +14,9 @@
 //!   `hostCallsDone()` (host tool runs and synthetic renders finished, read
 //!   to know a host call is done even when it loaded no widget) and
 //!   `renderSynthetic(spec)` (a widget with a synthetic tool result, used
-//!   only by [`UiDriver::open_synthetic`]).
+//!   only by [`UiDriver::open_synthetic`]) and `setEnvironment(env)` (the
+//!   frame size, theme and direction, used only by
+//!   [`UiDriver::set_environment`]).
 //!
 //! The widget is reached through its frame's execution context and tapped
 //! with CDP mouse events at computed coordinates (D-01). State history comes
@@ -36,7 +38,8 @@ use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
 use crate::visual_core::{
-    BridgeLogSlice, SelectorError, SelectorErrorKind, SyntheticOpen, TapPoint, UiDriver, UiFuture,
+    BridgeLogSlice, HostEnvironment, SelectorError, SelectorErrorKind, SyntheticOpen, TapPoint,
+    UiDriver, UiFuture,
 };
 
 use self::browser::ProfileDir;
@@ -154,6 +157,10 @@ enum HostAction<'a> {
 /// The refusal when the host page never exposes `automation.renderSynthetic`.
 const NO_RENDER_SYNTHETIC: &str = "preview host has no automation.renderSynthetic; synthetic \
      results need mcp-preview 0.4.0 or later";
+
+/// The refusal when the host page never exposes `automation.setEnvironment`.
+const NO_SET_ENVIRONMENT: &str = "preview host has no automation.setEnvironment; host \
+     environments need mcp-preview 0.4.0 or later";
 
 impl ChromeUiDriver {
     /// Launch Chrome for `opts`.
@@ -414,6 +421,37 @@ impl ChromeUiDriver {
             CallKind::Open,
         )
         .await
+    }
+
+    /// Apply `env` in the host page (G-130-R3-01, G-130-R3-02): wait for
+    /// `automation.setEnvironment`, call it (awaited; it answers with the
+    /// host's `environment()`), and fail when a requested field was not
+    /// applied. When a widget is live, the host-context change it receives
+    /// is settled like any other bridge traffic (D-04).
+    async fn set_environment_inner(&mut self, env: &HostEnvironment) -> anyhow::Result<()> {
+        let page = self.page()?;
+        let has = "typeof window.previewRuntime?.automation?.setEnvironment === 'function'";
+        if wait_host(&page, has, self.timeout).await.is_none() {
+            bail!(NO_SET_ENVIRONMENT);
+        }
+        let before = if self.has_frame_inner().await? {
+            Some(mark(&page).await?)
+        } else {
+            None
+        };
+        let spec = serde_json::to_string(env)?;
+        let got = eval_host(
+            &page,
+            &format!("window.previewRuntime.automation.setEnvironment({spec})"),
+        )
+        .await?;
+        if let Some((key, want, have)) = env.mismatch(&got) {
+            bail!("the preview host did not apply {key}: asked {want}, got {have}");
+        }
+        if let Some(before) = before {
+            settle(&page, before, self.settle_timeout).await?;
+        }
+        Ok(())
     }
 
     /// The host page and the live widget document's context (WR-05).
@@ -772,6 +810,10 @@ impl UiDriver for ChromeUiDriver {
         ready_css: &'a str,
     ) -> UiFuture<'a, ()> {
         Box::pin(self.open_synthetic_inner(spec, ready_css))
+    }
+
+    fn set_environment<'a>(&'a mut self, env: &'a HostEnvironment) -> UiFuture<'a, ()> {
+        Box::pin(self.set_environment_inner(env))
     }
 
     fn has_frame(&mut self) -> UiFuture<'_, bool> {

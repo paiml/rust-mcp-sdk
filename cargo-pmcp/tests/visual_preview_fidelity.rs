@@ -45,8 +45,8 @@ use fixture_server::{start_fixture, FailMode, Fixture, SAVE_FAILURE_TEXT};
 use mcp_preview::{OAuthPreviewConfig, PreviewConfig, PreviewMode, PreviewServer};
 use mcp_tester::visual::{launch_for_tests, ChromeUiDriver};
 use mcp_tester::visual_core::{
-    BridgeLogSlice, EntryKind, LogEntry, SelectorError, SelectorErrorKind, SyntheticDelivery,
-    SyntheticOpen, UiDriver, WidgetSource,
+    BridgeLogSlice, EntryKind, HostEnvironment, LogEntry, SelectorError, SelectorErrorKind,
+    SyntheticDelivery, SyntheticOpen, UiDriver, WidgetSource,
 };
 use pmcp::server::streamable_http_server::{StreamableHttpServer, StreamableHttpServerConfig};
 use pmcp::server::ServerBuilder;
@@ -1341,5 +1341,211 @@ async fn synthetic_loading_delivers_input_only() {
         .downcast_ref::<SelectorError>()
         .unwrap_or_else(|| panic!("a selector error, got {err:#}"));
     assert_eq!(selector.kind, SelectorErrorKind::NotFound, "{err:#}");
+    driver.close().await.expect("close Chrome");
+}
+
+/// The probe widget's root, and its ready selector: the probe reports its
+/// width, direction, language, theme and locale as data attributes and sets
+/// `data-rendered` once the bridge has handed it a theme.
+const PROBE_ROOT: &str = r#"[data-testid="probe"]"#;
+const PROBE_READY: &str = r#"[data-testid="probe"][data-rendered]"#;
+
+/// A preview host with NO MCP server (a dead URL) serving the shipped fixture
+/// widgets (`ui://app/probe` among them) from
+/// `examples/fixtures/visual/widgets`, and a Chrome driver with the host page
+/// open. Nothing is written.
+async fn probe_preview() -> Option<ChromeUiDriver> {
+    let widgets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/fixtures/visual/widgets");
+    let (_url, driver) = boot_preview_with(PreviewConfig {
+        mcp_url: "http://127.0.0.1:9/mcp".into(),
+        port: 0,
+        widgets_dir: Some(widgets),
+        widget_sandbox: true,
+        ..PreviewConfig::default()
+    })
+    .await?;
+    Some(driver)
+}
+
+/// Render the probe widget with an empty synthetic result.
+async fn open_probe(driver: &mut ChromeUiDriver) {
+    driver
+        .open_synthetic(
+            &synthetic(
+                "ui://app/probe",
+                json!({}),
+                SyntheticDelivery::Result(json!({"structuredContent": {}})),
+            ),
+            PROBE_READY,
+        )
+        .await
+        .expect("open the probe widget");
+}
+
+/// The probe's `attr` once it equals `want` (or the last value read).
+async fn wait_probe(driver: &mut ChromeUiDriver, attr: &str, want: &str) -> Value {
+    let deadline = Instant::now() + POLL_TIMEOUT;
+    loop {
+        let value = driver
+            .attr(PROBE_ROOT, attr)
+            .await
+            .expect("read a probe attribute");
+        if value == json!(want) || Instant::now() >= deadline {
+            return value;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The host context of the CURRENT widget document's `ui/initialize` answer,
+/// read from the host's bridge log (`null` when there is none).
+async fn init_host_context(driver: &ChromeUiDriver) -> Value {
+    driver
+        .host_eval(
+            "(() => { const a = window.previewRuntime.automation; const ep = a.epoch(); \
+             const hits = a.since(0).entries.filter((e) => !e.incoming && e.epoch === ep \
+             && e.raw && e.raw.result && e.raw.result.hostContext); \
+             return hits.length ? hits[hits.length - 1].raw.result.hostContext : null; })()",
+        )
+        .await
+        .expect("read the initialize host context")
+}
+
+/// The `containerDimensions` of every host-to-widget message of the CURRENT
+/// widget document whose params carry one (the host-context changes).
+async fn sent_container_dimensions(driver: &ChromeUiDriver) -> Vec<Value> {
+    let v = driver
+        .host_eval(
+            "(() => { const a = window.previewRuntime.automation; const ep = a.epoch(); \
+             return a.since(0).entries.filter((e) => !e.incoming && e.epoch === ep \
+             && e.raw && e.raw.params && e.raw.params.containerDimensions) \
+             .map((e) => e.raw.params.containerDimensions); })()",
+        )
+        .await
+        .expect("read the host-context changes");
+    v.as_array().cloned().unwrap_or_default()
+}
+
+/// The widget document generation.
+async fn host_epoch(driver: &ChromeUiDriver) -> Value {
+    driver
+        .host_eval("window.previewRuntime.automation.epoch()")
+        .await
+        .expect("read the epoch")
+}
+
+/// A width-only environment.
+fn width_env(width: u32) -> HostEnvironment {
+    HostEnvironment {
+        width: Some(width),
+        ..HostEnvironment::default()
+    }
+}
+
+/// G-130-R3-01 (130-25): a stated width sizes the widget frame the way a host
+/// constrains its iframe, so the widget's own `innerWidth` is exactly that
+/// width; the host context reports it as `containerDimensions`; and a live
+/// change resizes the open widget without reloading it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn environment_width_reaches_widget() {
+    let Some(mut driver) = probe_preview().await else {
+        return;
+    };
+    driver
+        .set_environment(&width_env(320))
+        .await
+        .expect("set a 320 px frame");
+    open_probe(&mut driver).await;
+    assert_eq!(
+        wait_probe(&mut driver, "data-width", "320").await,
+        json!("320"),
+        "the widget sees a 320 px frame"
+    );
+    let ctx = init_host_context(&driver).await;
+    assert_eq!(
+        ctx["containerDimensions"],
+        json!({"width": 320}),
+        "ui/initialize reports the width: {ctx:#}"
+    );
+
+    let epoch = host_epoch(&driver).await;
+    driver
+        .set_environment(&width_env(390))
+        .await
+        .expect("set a 390 px frame");
+    assert_eq!(
+        wait_probe(&mut driver, "data-width", "390").await,
+        json!("390"),
+        "the open widget is resized live"
+    );
+    let dims = sent_container_dimensions(&driver).await;
+    assert!(
+        dims.iter().any(|d| d["width"] == json!(390)),
+        "a host-context change carries the new width: {dims:?}"
+    );
+    assert_eq!(host_epoch(&driver).await, epoch, "no reload");
+    driver.close().await.expect("close Chrome");
+}
+
+/// G-130-R3-01 (130-25): with no environment set, the frame has no inline
+/// size, the widget fills the container, and the host context has exactly the
+/// keys it had at 8770ffde (no `containerDimensions`) and the document no `dir`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn environment_default_leaves_frame_and_host_context_unchanged() {
+    let Some(mut driver) = probe_preview().await else {
+        return;
+    };
+    open_probe(&mut driver).await;
+    let style = driver
+        .host_eval(
+            "(() => { const f = document.getElementById('widget-frame'); \
+             return [f.style.width, f.style.height]; })()",
+        )
+        .await
+        .expect("read the frame style");
+    assert_eq!(style, json!(["", ""]), "no inline frame size");
+    let ctx = init_host_context(&driver).await;
+    let mut keys: Vec<&str> = ctx
+        .as_object()
+        .unwrap_or_else(|| panic!("an initialize host context: {ctx:#}"))
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "displayMode",
+            "locale",
+            "styles",
+            "theme",
+            "toolInput",
+            "toolOutput",
+            "toolResponseMetadata"
+        ],
+        "the host context keys are unchanged: {ctx:#}"
+    );
+    assert!(sent_container_dimensions(&driver).await.is_empty());
+    let width = driver
+        .attr(PROBE_ROOT, "data-width")
+        .await
+        .expect("read data-width");
+    let width: u32 = width
+        .as_str()
+        .and_then(|w| w.parse().ok())
+        .unwrap_or_else(|| panic!("a numeric data-width, got {width}"));
+    println!("unsized probe innerWidth: {width}");
+    assert!(width > 320, "the widget fills the container: {width}");
+    assert_eq!(
+        driver
+            .attr(PROBE_ROOT, "data-dir")
+            .await
+            .expect("read data-dir"),
+        json!(""),
+        "no dir attribute by default"
+    );
     driver.close().await.expect("close Chrome");
 }

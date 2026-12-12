@@ -185,10 +185,75 @@ pub trait UiDriver: Send {
         let _ = (spec, ready_css);
         Box::pin(async { Err(anyhow::anyhow!(NO_SYNTHETIC_RESULTS)) })
     }
+
+    /// Set the host environment the widget runs in (G-130-R3-01,
+    /// G-130-R3-02): the frame width and height a host gives its iframe, the
+    /// theme and the text direction. It applies to the widget open now (live,
+    /// without reloading it) and to every widget opened later in the same
+    /// host page. See [`HostEnvironment`] for what each field means when it
+    /// is absent.
+    ///
+    /// The default implementation refuses: a driver that cannot set the
+    /// environment keeps compiling and fails a scenario that asks for one.
+    fn set_environment<'a>(&'a mut self, env: &'a HostEnvironment) -> UiFuture<'a, ()> {
+        let _ = env;
+        Box::pin(async { Err(anyhow::anyhow!(NO_HOST_ENVIRONMENT)) })
+    }
 }
 
 /// The refusal of a [`UiDriver`] that cannot render a synthetic result.
 pub const NO_SYNTHETIC_RESULTS: &str = "this UI driver cannot render a synthetic result";
+
+/// The refusal of a [`UiDriver`] that cannot set the host environment.
+pub const NO_HOST_ENVIRONMENT: &str = "this UI driver cannot set the host environment";
+
+/// The environment a host gives a widget (G-130-R3-01, G-130-R3-02), as
+/// [`UiDriver::set_environment`] applies it.
+///
+/// Serialized for the host page's `automation.setEnvironment(env)`:
+///
+/// - `width` and `height` are ALWAYS present. A number is the frame size in
+///   CSS pixels, the way a host constrains its iframe; `null` means no size:
+///   the frame fills its container's width (or height), as it does by default.
+/// - `theme` (`light` or `dark`) and `dir` (`ltr` or `rtl`) are present only
+///   when set; an absent key leaves the host's current value as it is.
+///
+/// The width the frame gets is also reported to the widget as the host
+/// context's `containerDimensions`. Real hosts' values are unmeasured, so no
+/// width here claims to match claude.ai or ChatGPT.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct HostEnvironment {
+    /// The frame width in CSS pixels; `None` fills the container
+    pub width: Option<u32>,
+    /// The frame height in CSS pixels; `None` fills the container
+    pub height: Option<u32>,
+    /// `light` or `dark`; `None` leaves the theme as it is
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// `ltr` or `rtl`; `None` leaves the direction as it is
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+}
+
+impl HostEnvironment {
+    /// The first field the host did not apply, compared with `got` (the
+    /// host's `automation.environment()` after the change):
+    /// `(key, asked, got)`. `width` and `height` are always compared (`null`
+    /// asks for no size); `theme` and `dir` only when set.
+    pub fn mismatch(&self, got: &Value) -> Option<(&'static str, Value, Value)> {
+        let asked = [
+            ("width", Some(json!(self.width))),
+            ("height", Some(json!(self.height))),
+            ("theme", self.theme.as_ref().map(|t| json!(t))),
+            ("dir", self.dir.as_ref().map(|d| json!(d))),
+        ];
+        asked.into_iter().find_map(|(key, want)| {
+            let want = want?;
+            let have = got.get(key).cloned().unwrap_or(Value::Null);
+            (want != have).then_some((key, want, have))
+        })
+    }
+}
 
 /// The widget a synthetic open renders.
 #[derive(Debug, Clone, PartialEq)]
@@ -975,6 +1040,53 @@ mod tests {
         };
         let err = Plain.open_synthetic(&spec, "#x").await.unwrap_err();
         assert_eq!(err.to_string(), NO_SYNTHETIC_RESULTS);
+        let err = Plain
+            .set_environment(&HostEnvironment::default())
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), NO_HOST_ENVIRONMENT);
+    }
+
+    /// `width` and `height` are always serialized (null = no size), `theme`
+    /// and `dir` only when set; `mismatch` names the first field the host
+    /// did not apply.
+    #[test]
+    fn visual_host_environment_shape_and_mismatch() {
+        let width_only = HostEnvironment {
+            width: Some(320),
+            ..HostEnvironment::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&width_only).unwrap(),
+            json!({"width": 320, "height": null})
+        );
+        let all = HostEnvironment {
+            width: Some(320),
+            height: Some(600),
+            theme: Some("dark".into()),
+            dir: Some("rtl".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&all).unwrap(),
+            json!({"width": 320, "height": 600, "theme": "dark", "dir": "rtl"})
+        );
+        let applied =
+            json!({"width": 320, "height": 600, "theme": "dark", "dir": "rtl", "locale": "en-US"});
+        assert_eq!(all.mismatch(&applied), None);
+        assert_eq!(
+            width_only
+                .mismatch(&json!({"width": 320, "height": null, "theme": "light", "dir": null})),
+            None,
+            "unset theme and dir are not compared"
+        );
+        assert_eq!(
+            all.mismatch(&json!({"width": 320, "height": 600, "theme": "dark", "dir": null})),
+            Some(("dir", json!("rtl"), Value::Null))
+        );
+        assert_eq!(
+            width_only.mismatch(&json!({"width": null, "height": null})),
+            Some(("width", json!(320), Value::Null))
+        );
     }
 
     #[test]
