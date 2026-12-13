@@ -1508,3 +1508,161 @@ async fn visual_run_strict_without_layout_changes_nothing() {
         describe(&run)
     );
 }
+
+// ---------------------------------------------------------------------------
+// 130-28 (G-130-R3-04 acceptance): the shipped card whose Save button is
+// pushed off its card at 320 px fails in strict mode; the fixed card passes.
+// ---------------------------------------------------------------------------
+
+/// Run a shipped layout fixture (`layout-broken` or `layout-fixed`)
+/// server-less in json mode, plus `extra`. The target dir is returned so the
+/// evidence under it outlives the run.
+async fn run_layout(fixture: &str, extra: &[&str]) -> Option<(CliRun, Value, tempfile::TempDir)> {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let fixtures = manifest_dir().join("examples/fixtures/visual");
+    let mut args = vec!["--format", "json"];
+    args.extend_from_slice(extra);
+    let run = run_cli(
+        serverless_args(
+            Some(&fixtures.join("widgets")),
+            &fixtures.join(format!("{fixture}.visual.yaml")),
+            &args,
+        ),
+        target.path(),
+    )
+    .await;
+    if skipped_without_chrome(&run) {
+        return None;
+    }
+    let report = single_report(&run);
+    Some((run, report, target))
+}
+
+/// The first scenario's step named `name`.
+fn step_named<'r>(report: &'r Value, name: &str) -> &'r Value {
+    report["scenarios"][0]["step_results"]
+        .as_array()
+        .expect("step_results")
+        .iter()
+        .find(|s| s["step_name"] == name)
+        .unwrap_or_else(|| panic!("no step `{name}`: {report:#}"))
+}
+
+/// The artifact paths of one step.
+fn artifacts_of(step: &Value) -> Vec<String> {
+    step["artifacts"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+const LAYOUT_320: &str = "layout at 320";
+const LAYOUT_700: &str = "layout at 700";
+
+/// The broken card, strict: the 320 px layout step fails with an
+/// `interactive_visible` finding naming the Save button, the two steps after
+/// it are blocked, and the run exits 1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_layout_broken_strict_fails() {
+    let Some((run, report, _target)) = run_layout("layout-broken", &["--strict"]).await else {
+        return;
+    };
+    assert_eq!(run.code, 1, "{}", describe(&run));
+    let totals = &report["totals"];
+    assert_eq!(totals["pass"], 1, "{report:#}");
+    assert_eq!(totals["fail"], 1, "{report:#}");
+    assert_eq!(totals["blocked"], 2, "{report:#}");
+    assert_eq!(totals["executed"], 2, "{report:#}");
+    assert_eq!(
+        status_list(&report),
+        ["pass", "fail", "blocked", "blocked"],
+        "{report:#}"
+    );
+    let failed = step_named(&report, LAYOUT_320);
+    assert_eq!(failed["status"], "fail", "{failed:#}");
+    let findings = failed["response"]["findings"].as_array().expect("findings");
+    assert!(
+        findings.iter().any(|f| f["check"] == "interactive_visible"
+            && f["element"]
+                .as_str()
+                .is_some_and(|e| e.contains("data-testid=\"save\""))),
+        "{failed:#}"
+    );
+}
+
+/// The fixed card, strict: every step passes and both layout steps find
+/// nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_layout_fixed_strict_passes() {
+    let Some((run, report, _target)) = run_layout("layout-fixed", &["--strict"]).await else {
+        return;
+    };
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    assert_eq!(report["totals"]["pass"], 4, "{report:#}");
+    assert_eq!(report["totals"]["executed"], 4, "{report:#}");
+    for name in [LAYOUT_320, LAYOUT_700] {
+        let step = step_named(&report, name);
+        assert_eq!(step["response"]["count"], 0, "{step:#}");
+    }
+}
+
+/// The broken card without `--strict`: the run passes and warns about the
+/// 320 px step only; at 700 px the button fits, so the finding depends on
+/// the width.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_layout_broken_warns_without_strict() {
+    let Some((run, report, _target)) = run_layout("layout-broken", &[]).await else {
+        return;
+    };
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    assert_eq!(report["totals"]["pass"], 4, "{report:#}");
+    let all = warnings(&report);
+    assert!(
+        all.iter()
+            .any(|w| w.starts_with(&format!("layout: step '{LAYOUT_320}'"))),
+        "{report:#}"
+    );
+    assert!(!all.iter().any(|w| w.contains(LAYOUT_700)), "{report:#}");
+}
+
+/// The failing layout step gets screenshot evidence through the existing
+/// policy (D-15): by default only the failed step, with `--artifacts always`
+/// every executed step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_layout_failure_writes_evidence() {
+    let Some((run, report, _target)) = run_layout("layout-broken", &["--strict"]).await else {
+        return;
+    };
+    assert_eq!(run.code, 1, "{}", describe(&run));
+    let run_dir = PathBuf::from(report["run_dir"].as_str().expect("run_dir"));
+    let failed = step_named(&report, LAYOUT_320);
+    let artifacts = artifacts_of(failed);
+    let png = artifacts
+        .iter()
+        .find(|a| a.ends_with(".png"))
+        .unwrap_or_else(|| panic!("no .png among the artifacts: {failed:#}"));
+    assert!(run_dir.join(png).is_file(), "{} is missing", png);
+    let open = step_named(&report, "open the card");
+    assert!(artifacts_of(open).is_empty(), "{open:#}");
+
+    let Some((run, report, _target)) =
+        run_layout("layout-broken", &["--strict", "--artifacts", "always"]).await
+    else {
+        return;
+    };
+    assert_eq!(run.code, 1, "{}", describe(&run));
+    let executed: Vec<&Value> = report["scenarios"][0]["step_results"]
+        .as_array()
+        .expect("step_results")
+        .iter()
+        .filter(|s| s["status"] == "pass" || s["status"] == "fail")
+        .collect();
+    assert_eq!(executed.len(), 2, "{report:#}");
+    for step in executed {
+        assert!(!artifacts_of(step).is_empty(), "{step:#}");
+    }
+}

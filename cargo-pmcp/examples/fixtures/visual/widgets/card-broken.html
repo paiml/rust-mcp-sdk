@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!--
+  Fixture widget for layout-broken.visual.yaml (Phase 130, G-130-R3-04): a
+  card that is broken ON PURPOSE. Its title never wraps, so at 320 px a
+  50-character title (about 480 px of 16 px monospace) pushes the Save button
+  past the card's right edge, where the card's `overflow: hidden` clips it.
+  At 700 px the title and the button both fit. The fixed variant is
+  card-fixed.html; the two differ only in the title and card rules marked
+  "THE BUG" below.
+
+  It has no SDK of its own: the preview's wrapper supplies the bridge. It
+  draws `structuredContent.title` with textContent on each tool result, then
+  sets data-rendered on the root. Stable hooks: data-testid on every part.
+-->
+<title>Card (broken layout)</title>
+<style>
+  body { margin: 0; }
+  main { padding: 8px; }
+  .card {
+    display: flex; align-items: center; gap: 8px; padding: 12px;
+    border: 1px solid #d0d7de; border-radius: 8px;
+    overflow: hidden; max-width: 100%; box-sizing: border-box;
+  }
+  /* THE BUG: the title never wraps or shrinks below its text width. */
+  .title { font: 16px/20px monospace; white-space: nowrap; margin: 0; }
+  .save { min-width: 64px; min-height: 44px; flex-shrink: 0; }
+</style>
+</head>
+<body>
+<main data-testid="root">
+  <article class="card" data-testid="card">
+    <h3 class="title" data-testid="title"></h3>
+    <button class="save" data-testid="save" type="button">Save</button>
+  </article>
+</main>
+<script>
+  (() => {
+    'use strict';
+    const root = document.querySelector('[data-testid="root"]');
+    const title = document.querySelector('[data-testid="title"]');
+    window.addEventListener('message', (event) => {
+      if (event.source !== window.parent) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.method !== 'ui/notifications/tool-result' && msg.method !== 'ui/toolResult') return;
+      const params = msg.params && typeof msg.params === 'object' ? msg.params : {};
+      const sc = params.structuredContent && typeof params.structuredContent === 'object'
+        ? params.structuredContent : {};
+      title.textContent = String(sc.title ?? '');
+      root.setAttribute('data-rendered', '');
+    });
+  })();
+</script>
+</body>
+</html>
