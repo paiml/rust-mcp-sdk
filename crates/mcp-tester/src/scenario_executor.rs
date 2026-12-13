@@ -1260,11 +1260,11 @@ async fn ui_layout(
         return run_layout(driver, scope.as_deref(), &spec, step.target).await;
     };
     driver
-        .set_environment(&frame_environment(Some(viewport)))
+        .set_environment(&HostEnvironment::from(Some(viewport)))
         .await
         .map_err(|e| anyhow::anyhow!("the step viewport could not be applied: {e:#}"))?;
     let outcome = run_layout(driver, scope.as_deref(), &spec, step.target).await;
-    if let Err(e) = driver.set_environment(&frame_environment(frame)).await {
+    if let Err(e) = driver.set_environment(&HostEnvironment::from(frame)).await {
         warnings.push(format!(
             "layout: the scenario's frame size could not be restored after a step viewport: {e:#}"
         ));
@@ -1282,16 +1282,6 @@ async fn run_layout(
     match driver.layout(scope, spec).await {
         Ok(observed) => Ok(UiOutcome::Observed(observed)),
         Err(e) => driver_error(e, target.unwrap_or_default()),
-    }
-}
-
-/// The frame size `viewport` asks for (`None`: no size, the frame fills its
-/// container), leaving the theme and direction as they are
-fn frame_environment(viewport: Option<Viewport>) -> HostEnvironment {
-    HostEnvironment {
-        width: viewport.map(|v| v.width),
-        height: viewport.and_then(|v| v.height),
-        ..HostEnvironment::default()
     }
 }
 
@@ -2284,8 +2274,8 @@ mod tests {
                 HostEnvironment {
                     width: Some(320),
                     height: None,
-                    theme: Some("dark".into()),
-                    dir: Some("rtl".into()),
+                    theme: Some(crate::scenario::Theme::Dark),
+                    dir: Some(crate::scenario::TextDirection::Rtl),
                 }
             )]
         );

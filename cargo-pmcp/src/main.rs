@@ -451,14 +451,19 @@ enum Commands {
         /// The widget sees this as its window width and as containerDimensions.width
         /// in its host context. Presets in the page: 320, 390, 700; these are
         /// provisional, real host widths are unmeasured.
-        #[arg(long, value_parser = clap::value_parser!(u32).range(100..=4096))]
+        #[arg(
+            long,
+            value_parser = clap::value_parser!(u32).range(
+                i64::from(mcp_tester::scenario::MIN_FRAME_PX)..=i64::from(mcp_tester::scenario::MAX_FRAME_PX)
+            )
+        )]
         width: Option<u32>,
 
         /// Text direction of the widget document (ltr or rtl)
         ///
         /// An RTL --locale (he, ar, fa, ur) implies rtl unless --dir is given.
         #[arg(long, value_enum)]
-        dir: Option<DirValue>,
+        dir: Option<mcp_tester::scenario::TextDirection>,
 
         /// Scenario files whose server-less ui_open steps are listed in the page for delivery (synthetic results)
         ///
@@ -473,25 +478,6 @@ enum Commands {
         #[command(flatten)]
         auth_flags: AuthFlags,
     },
-}
-
-/// `cargo pmcp preview --dir`: the text direction of the widget document.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-enum DirValue {
-    /// Left to right
-    Ltr,
-    /// Right to left
-    Rtl,
-}
-
-impl DirValue {
-    /// The preview server's direction for this flag value.
-    fn into_text_direction(self) -> mcp_preview::TextDirection {
-        match self {
-            Self::Ltr => mcp_preview::TextDirection::Ltr,
-            Self::Rtl => mcp_preview::TextDirection::Rtl,
-        }
-    }
 }
 
 impl Commands {
@@ -797,7 +783,7 @@ fn dispatch_trait_based(command: Commands, global_flags: &GlobalFlags) -> Option
             mode,
             unsandboxed_widget,
             width,
-            dir.map(DirValue::into_text_direction),
+            dir.map(commands::preview::text_direction),
             scenarios,
             auth_flags,
             global_flags,

@@ -1573,8 +1573,8 @@ async fn environment_dir_and_theme_reach_widget() {
     };
     driver
         .set_environment(&HostEnvironment {
-            theme: Some("dark".into()),
-            dir: Some("rtl".into()),
+            theme: Some(mcp_tester::scenario::Theme::Dark),
+            dir: Some(mcp_tester::scenario::TextDirection::Rtl),
             ..HostEnvironment::default()
         })
         .await
@@ -1592,7 +1592,7 @@ async fn environment_dir_and_theme_reach_widget() {
     let epoch = host_epoch(&driver).await;
     driver
         .set_environment(&HostEnvironment {
-            dir: Some("ltr".into()),
+            dir: Some(mcp_tester::scenario::TextDirection::Ltr),
             ..HostEnvironment::default()
         })
         .await
@@ -1649,7 +1649,7 @@ async fn environment_rtl_locale_implies_rtl() {
 
     driver
         .set_environment(&HostEnvironment {
-            dir: Some("ltr".into()),
+            dir: Some(mcp_tester::scenario::TextDirection::Ltr),
             ..HostEnvironment::default()
         })
         .await

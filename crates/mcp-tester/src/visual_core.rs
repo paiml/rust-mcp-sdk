@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use crate::assertions::SubstitutionMode;
-use crate::scenario::{Operation, ScenarioResult};
+use crate::scenario::{Operation, ScenarioResult, TextDirection, Theme, Viewport};
 
 /// The boxed future every [`UiDriver`] method returns.
 pub type UiFuture<'a, T> = Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send + 'a>>;
@@ -261,10 +261,22 @@ pub struct HostEnvironment {
     pub height: Option<u32>,
     /// `light` or `dark`; `None` leaves the theme as it is
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub theme: Option<String>,
+    pub theme: Option<Theme>,
     /// `ltr` or `rtl`; `None` leaves the direction as it is
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub dir: Option<String>,
+    pub dir: Option<TextDirection>,
+}
+
+/// The frame size `viewport` asks for (`None`: no size, the frame fills its
+/// container), leaving the theme and direction as they are.
+impl From<Option<Viewport>> for HostEnvironment {
+    fn from(viewport: Option<Viewport>) -> Self {
+        Self {
+            width: viewport.map(|v| v.width),
+            height: viewport.and_then(|v| v.height),
+            ..Self::default()
+        }
+    }
 }
 
 impl HostEnvironment {
@@ -1100,8 +1112,8 @@ mod tests {
         let all = HostEnvironment {
             width: Some(320),
             height: Some(600),
-            theme: Some("dark".into()),
-            dir: Some("rtl".into()),
+            theme: Some(Theme::Dark),
+            dir: Some(TextDirection::Rtl),
         };
         assert_eq!(
             serde_json::to_value(&all).unwrap(),

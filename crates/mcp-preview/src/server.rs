@@ -71,6 +71,16 @@ pub enum TextDirection {
     Rtl,
 }
 
+impl TextDirection {
+    /// The serialized name, the HTML `dir` value: `ltr` or `rtl`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ltr => "ltr",
+            Self::Rtl => "rtl",
+        }
+    }
+}
+
 /// One synthetic tool result the preview page lists for delivery
 /// (G-130-R3-03): `cargo pmcp preview --scenarios` builds one per server-less
 /// `ui_open` step of a scenario file.

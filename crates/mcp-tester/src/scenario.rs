@@ -88,6 +88,16 @@ pub struct Viewport {
     pub height: Option<u32>,
 }
 
+impl Viewport {
+    /// Each frame size must be `MIN_FRAME_PX..=MAX_FRAME_PX`; the error names
+    /// the field (`viewport.width` or `viewport.height`).
+    pub fn check(&self) -> Result<()> {
+        check_frame_px("viewport.width", self.width)?;
+        self.height
+            .map_or(Ok(()), |h| check_frame_px("viewport.height", h))
+    }
+}
+
 /// The theme a host gives a widget (G-130-R3-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -98,34 +108,17 @@ pub enum Theme {
     Dark,
 }
 
-impl Theme {
-    /// The wire name: `light` or `dark`
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Light => "light",
-            Self::Dark => "dark",
-        }
-    }
-}
-
-/// The text direction of a widget document (G-130-R3-02).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The text direction of a widget document (G-130-R3-02): `ltr` or `rtl`.
+///
+/// Also the value type of `cargo pmcp preview --dir`, which is why it derives
+/// [`clap::ValueEnum`]; each variant's doc line is that flag's value help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum TextDirection {
-    /// `ltr`
+    /// Left to right
     Ltr,
-    /// `rtl`
+    /// Right to left
     Rtl,
-}
-
-impl TextDirection {
-    /// The wire name: `ltr` or `rtl`
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ltr => "ltr",
-            Self::Rtl => "rtl",
-        }
-    }
 }
 
 /// Represents a single test step in a scenario
@@ -710,10 +703,7 @@ impl TestScenario {
     /// scenario without UI steps may not set any of them.
     fn validate_environment(&self) -> Result<()> {
         if let Some(viewport) = &self.viewport {
-            check_frame_px("viewport.width", viewport.width)?;
-            if let Some(height) = viewport.height {
-                check_frame_px("viewport.height", height)?;
-            }
+            viewport.check()?;
         }
         let set = [
             ("viewport", self.viewport.is_some()),
@@ -735,10 +725,9 @@ impl TestScenario {
             return None;
         }
         Some(HostEnvironment {
-            width: self.viewport.map(|v| v.width),
-            height: self.viewport.and_then(|v| v.height),
-            theme: self.theme.map(|t| t.as_str().to_string()),
-            dir: self.dir.map(|d| d.as_str().to_string()),
+            theme: self.theme,
+            dir: self.dir,
+            ..HostEnvironment::from(self.viewport)
         })
     }
 
@@ -1054,12 +1043,8 @@ fn validate_ui_layout(section: &str, step: &TestStep) -> Result<()> {
             .map_err(|reason| anyhow::anyhow!("{section} step '{name}': {reason}"))?;
     }
     if let Some(viewport) = viewport {
-        check_frame_px("viewport.width", viewport.width)
-            .and_then(|()| {
-                viewport
-                    .height
-                    .map_or(Ok(()), |h| check_frame_px("viewport.height", h))
-            })
+        viewport
+            .check()
             .map_err(|e| anyhow::anyhow!("{section} step '{name}': {e}"))?;
     }
     Ok(())
@@ -1765,8 +1750,8 @@ steps:
             Some(crate::visual_core::HostEnvironment {
                 width: Some(320),
                 height: Some(640),
-                theme: Some("dark".into()),
-                dir: Some("rtl".into()),
+                theme: Some(Theme::Dark),
+                dir: Some(TextDirection::Rtl),
             })
         );
         let width_only = env_ui_scenario("viewport: { width: 320 }").expect("width only");

@@ -9,6 +9,15 @@ use mcp_tester::visual_core::WidgetSource;
 
 use crate::commands::flags::{AuthFlags, AuthMethod};
 
+/// The preview server's direction for a `--dir` value: the one conversion
+/// from the scenario format's direction to mcp-preview's.
+pub fn text_direction(dir: mcp_tester::scenario::TextDirection) -> mcp_preview::TextDirection {
+    match dir {
+        mcp_tester::scenario::TextDirection::Ltr => mcp_preview::TextDirection::Ltr,
+        mcp_tester::scenario::TextDirection::Rtl => mcp_preview::TextDirection::Rtl,
+    }
+}
+
 /// Start the MCP Apps preview server.
 ///
 /// `url` is `None` for a server-less preview (`--widgets-dir` or
@@ -264,11 +273,7 @@ fn preview_header_lines(
         lines.push(format!("  {} Frame width: {} px", "→".blue(), width));
     }
     if let Some(dir) = dir {
-        let name = match dir {
-            mcp_preview::TextDirection::Ltr => "ltr",
-            mcp_preview::TextDirection::Rtl => "rtl",
-        };
-        lines.push(format!("  {} Direction: {}", "→".blue(), name));
+        lines.push(format!("  {} Direction: {}", "→".blue(), dir.as_str()));
     }
     lines.push(String::new());
     lines
