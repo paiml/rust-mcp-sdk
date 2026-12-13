@@ -402,10 +402,12 @@ enum Commands {
   cargo pmcp preview http://localhost:3000 --open
   cargo pmcp preview http://localhost:3000 --mode chatgpt --open
   cargo pmcp preview http://localhost:3000 --widgets-dir ./widgets
-  cargo pmcp preview http://localhost:3000 --width 320 --dir rtl")]
+  cargo pmcp preview http://localhost:3000 --width 320 --dir rtl
+  cargo pmcp preview --widgets-dir ./widgets --scenarios widget-states.visual.yaml")]
     Preview {
-        /// URL of the running MCP server
-        url: String,
+        /// URL of the running MCP server (optional with --widgets-dir or --scenarios: no server)
+        #[arg(required_unless_present_any = ["widgets_dir", "scenarios"])]
+        url: Option<String>,
 
         /// Port for the preview server
         #[arg(long, default_value = "8765")]
@@ -457,6 +459,15 @@ enum Commands {
         /// An RTL --locale (he, ar, fa, ur) implies rtl unless --dir is given.
         #[arg(long, value_enum)]
         dir: Option<DirValue>,
+
+        /// Scenario files whose server-less ui_open steps are listed in the page for delivery (synthetic results)
+        ///
+        /// Each widget-form ui_open (a synthetic result, a malformed result or
+        /// a loading state) becomes one entry, labelled by its step name; the
+        /// page renders the chosen one as `cargo pmcp test run` does. Other
+        /// steps are ignored. A ui:// widget needs --widgets-dir or a server URL.
+        #[arg(long, num_args = 1..)]
+        scenarios: Vec<std::path::PathBuf>,
 
         /// Authentication flags for the target MCP server
         #[command(flatten)]
@@ -773,6 +784,7 @@ fn dispatch_trait_based(command: Commands, global_flags: &GlobalFlags) -> Option
             unsandboxed_widget,
             width,
             dir,
+            scenarios,
             auth_flags,
         } => execute_preview(
             url,
@@ -786,6 +798,7 @@ fn dispatch_trait_based(command: Commands, global_flags: &GlobalFlags) -> Option
             unsandboxed_widget,
             width,
             dir.map(DirValue::into_text_direction),
+            scenarios,
             auth_flags,
             global_flags,
         ),
@@ -1080,10 +1093,70 @@ mod configure_dispatch_tests {
     }
 }
 
+// Phase 130 plan 29 (G-130-R3-03): `preview`'s URL is optional only with a
+// widget source.
+#[cfg(test)]
+mod preview_cli_tests {
+    use super::*;
+    use clap::Parser;
+    use std::path::PathBuf;
+
+    /// The URL and the scenario files of a parsed `preview`.
+    fn preview_args(args: &[&str]) -> Result<(Option<String>, Vec<PathBuf>), clap::Error> {
+        let cli = Cli::try_parse_from(args)?;
+        match cli.command {
+            Commands::Preview { url, scenarios, .. } => Ok((url, scenarios)),
+            _ => panic!("expected Commands::Preview"),
+        }
+    }
+
+    #[test]
+    fn preview_url_optional_with_widget_source() {
+        let (url, scenarios) = preview_args(&[
+            "cargo-pmcp",
+            "preview",
+            "--scenarios",
+            "s.yaml",
+            "--widgets-dir",
+            "w",
+        ])
+        .expect("--scenarios with --widgets-dir needs no URL");
+        assert_eq!(url, None);
+        assert_eq!(scenarios, vec![PathBuf::from("s.yaml")]);
+
+        let (url, scenarios) = preview_args(&["cargo-pmcp", "preview", "--widgets-dir", "w"])
+            .expect("--widgets-dir alone needs no URL");
+        assert_eq!(url, None);
+        assert!(scenarios.is_empty());
+
+        let (url, _) = preview_args(&["cargo-pmcp", "preview", "--scenarios", "s.yaml"])
+            .expect("--scenarios alone needs no URL");
+        assert_eq!(url, None);
+
+        let (url, scenarios) =
+            preview_args(&["cargo-pmcp", "preview", "http://x", "--scenarios", "s.yaml"])
+                .expect("a URL with --scenarios");
+        assert_eq!(url.as_deref(), Some("http://x"));
+        assert_eq!(scenarios, vec![PathBuf::from("s.yaml")]);
+
+        let (url, scenarios) =
+            preview_args(&["cargo-pmcp", "preview", "http://x"]).expect("a URL alone");
+        assert_eq!(url.as_deref(), Some("http://x"));
+        assert!(scenarios.is_empty(), "no scenarios by default");
+
+        let err = preview_args(&["cargo-pmcp", "preview"]).expect_err("a bare preview");
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument,
+            "{err}"
+        );
+    }
+}
+
 /// Dispatcher for the Preview command (async; spins up its own tokio runtime).
 #[allow(clippy::too_many_arguments)]
 fn execute_preview(
-    url: String,
+    url: Option<String>,
     port: u16,
     open: bool,
     tool: Option<String>,
@@ -1094,6 +1167,7 @@ fn execute_preview(
     unsandboxed_widget: bool,
     width: Option<u32>,
     dir: Option<mcp_preview::TextDirection>,
+    scenarios: Vec<std::path::PathBuf>,
     auth_flags: commands::flags::AuthFlags,
     global_flags: &GlobalFlags,
 ) -> Result<()> {
@@ -1110,6 +1184,7 @@ fn execute_preview(
         unsandboxed_widget,
         width,
         dir,
+        &scenarios,
         &auth_flags,
         global_flags,
     ))

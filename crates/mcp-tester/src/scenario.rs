@@ -6,7 +6,10 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::visual_core::{step_runs_on_preview, HostEnvironment, StepStatus};
+use crate::visual_core::{
+    step_runs_on_preview, HostEnvironment, StepStatus, SyntheticDelivery, SyntheticOpen,
+    WidgetSource,
+};
 
 /// Represents a test scenario file that defines a sequence of MCP operations
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -876,6 +879,101 @@ impl TestScenario {
         }
         Ok(())
     }
+
+    /// Every server-less `ui_open` (the widget form) a preview run renders,
+    /// in file order over setup, steps and cleanup, as `(step name, open)`
+    /// pairs (G-130-R3-03). Each open is built by [`synthetic_open`], the
+    /// conversion the executor uses, so `cargo pmcp preview --scenarios`
+    /// delivers a state exactly as a CI run does. Tool-form opens, other
+    /// operations and steps whose `hosts` exclude preview are skipped.
+    /// Call [`TestScenario::resolve_widget_paths`] first so a path-form widget
+    /// names its file; the first open that cannot be built is the error,
+    /// naming its step.
+    // Why the allow: the mcp-tester binary compiles this module as a separate
+    // crate and never lists synthetic opens; the caller is `cargo pmcp
+    // preview --scenarios` (130-29). Scoped to this item, like `needs_server`.
+    #[allow(dead_code)]
+    pub fn synthetic_opens(&self) -> std::result::Result<Vec<(String, SyntheticOpen)>, String> {
+        let mut opens = Vec::new();
+        for step in self.sections().into_iter().flat_map(|(_, steps)| steps) {
+            if !step_runs_on_preview(&step.hosts, &step.operation) {
+                continue;
+            }
+            if let Some(open) = synthetic_open(&step.operation) {
+                let open = open.map_err(|e| format!("step `{}`: {e}", step.name))?;
+                opens.push((step.name.clone(), open));
+            }
+        }
+        Ok(opens)
+    }
+}
+
+/// The synthetic open a widget-form `ui_open` renders (G-130-R3-03): `None`
+/// for any other operation (a tool-form `ui_open` included). The one
+/// conversion from a `ui_open` to a [`SyntheticOpen`], shared by the executor
+/// and `cargo pmcp preview --scenarios`.
+///
+/// The delivery is exactly one of `result` (its parts as written),
+/// `malformed_result` (verbatim) or `loading`. A path-form widget
+/// ([`is_widget_path`]) is read now into [`WidgetSource::Html`] (a read error
+/// names the path); any other widget must pass [`check_widget_uri`] and
+/// becomes [`WidgetSource::Uri`]. Variables are not substituted here: the
+/// executor substitutes them before it calls this.
+pub fn synthetic_open(op: &Operation) -> Option<std::result::Result<SyntheticOpen, String>> {
+    let Operation::UiOpen {
+        widget: Some(widget),
+        arguments,
+        result,
+        malformed_result,
+        loading,
+        ..
+    } = op
+    else {
+        return None;
+    };
+    let open = synthetic_delivery(result.as_ref(), malformed_result.as_ref(), *loading).and_then(
+        |delivery| {
+            Ok(SyntheticOpen {
+                source: widget_source(widget)?,
+                arguments: arguments.clone(),
+                delivery,
+            })
+        },
+    );
+    Some(open)
+}
+
+/// The delivery a widget-form `ui_open` names: exactly one of `result`
+/// (its parts as written), `malformed_result` (verbatim) or `loading`.
+fn synthetic_delivery(
+    result: Option<&SyntheticResult>,
+    malformed: Option<&Value>,
+    loading: bool,
+) -> std::result::Result<SyntheticDelivery, String> {
+    match (result, malformed, loading) {
+        (Some(parts), None, false) => serde_json::to_value(parts)
+            .map(SyntheticDelivery::Result)
+            .map_err(|e| e.to_string()),
+        (None, Some(raw), false) => Ok(SyntheticDelivery::Malformed(raw.clone())),
+        (None, None, true) => Ok(SyntheticDelivery::Loading),
+        _ => Err(
+            "the widget form of `ui_open` takes exactly one of result, malformed_result or loading"
+                .to_string(),
+        ),
+    }
+}
+
+/// Where a widget-form `ui_open`'s widget comes from: a path-form widget is
+/// read now (a read error names the path); any other value must pass
+/// [`check_widget_uri`].
+fn widget_source(widget: &str) -> std::result::Result<WidgetSource, String> {
+    if is_widget_path(widget) {
+        return std::fs::read_to_string(widget)
+            .map(WidgetSource::Html)
+            .map_err(|e| format!("cannot read widget file {widget}: {e}"));
+    }
+    check_widget_uri(widget)?;
+    Ok(WidgetSource::Uri(widget.to_string()))
 }
 
 /// The form rules of a `ui_open` step (G-130-R3-03): exactly one of `tool`
@@ -1825,5 +1923,100 @@ steps:
         let err = layout_scenario("viewport: { width: 99 }, checks: [{ check: root_overflow }]")
             .unwrap_err();
         assert!(err.contains("100..=4096"), "{err}");
+    }
+
+    /// The shipped Podcast Coach episode-states scenario (cargo-pmcp's
+    /// fixture, read at run time).
+    fn episode_states_path() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../cargo-pmcp/examples/fixtures/visual/episode-states.visual.yaml")
+    }
+
+    /// G-130-R3-03 (130-29): `synthetic_opens` lists every server-less
+    /// `ui_open` in file order, labelled by step name; tool-form opens and
+    /// other steps are skipped; a path-form widget yields its file's HTML;
+    /// an open that cannot be built names its step.
+    #[test]
+    fn visual_synthetic_opens_lists_server_less_opens() {
+        let path = episode_states_path();
+        let mut scenario = TestScenario::from_yaml_file(&path).expect("parse episode-states");
+        scenario.validate().expect("a valid scenario");
+        scenario
+            .resolve_widget_paths(path.parent().expect("a parent dir"))
+            .expect("resolve widget paths");
+        let opens = scenario.synthetic_opens().expect("build the opens");
+        let names: Vec<&str> = opens.iter().map(|(name, _)| name.as_str()).collect();
+        let expected: Vec<&str> = scenario
+            .steps
+            .iter()
+            .filter(|s| matches!(s.operation, Operation::UiOpen { .. }))
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(opens.len(), 11, "{names:?}");
+        assert_eq!(names, expected, "file order, labelled by step name");
+        assert_eq!(names[0], "1 open a long title");
+        for (name, open) in &opens {
+            assert_eq!(
+                open.source,
+                WidgetSource::Uri("ui://app/episode".into()),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            opens[8].1.delivery,
+            SyntheticDelivery::Malformed(serde_json::json!({ "structuredContent": "oops" }))
+        );
+        assert_eq!(opens[10].1.delivery, SyntheticDelivery::Loading);
+        assert_eq!(
+            opens[10].1.arguments,
+            serde_json::json!({ "query": "rust podcasts" })
+        );
+        let SyntheticDelivery::Result(failed) = &opens[9].1.delivery else {
+            panic!("step 10 is a result: {:?}", opens[9]);
+        };
+        assert_eq!(failed["isError"], serde_json::json!(true));
+
+        // Mixed: a tool-form open and a tap are skipped; a path-form widget
+        // resolved against the file's directory yields the file's HTML.
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("card.html"), "<main>card</main>").expect("write card");
+        let yaml = r#"
+name: mixed
+selectors: { list: '[data-testid="list"]' }
+steps:
+  - name: tool open
+    operation: { type: ui_open, tool: show, ready: list }
+  - name: tap
+    operation: { type: ui_tap, target: list }
+  - name: file open
+    operation: { type: ui_open, widget: card.html, result: { structuredContent: { n: 1 } }, ready: list }
+"#;
+        let mut mixed: TestScenario = serde_yaml::from_str(yaml).expect("parse mixed");
+        mixed.validate().expect("a valid mixed scenario");
+        mixed.resolve_widget_paths(dir.path()).expect("resolve");
+        let opens = mixed.synthetic_opens().expect("build the opens");
+        assert_eq!(opens.len(), 1, "{opens:?}");
+        assert_eq!(opens[0].0, "file open");
+        assert_eq!(
+            opens[0].1.source,
+            WidgetSource::Html("<main>card</main>".into())
+        );
+        assert_eq!(
+            opens[0].1.delivery,
+            SyntheticDelivery::Result(serde_json::json!({ "structuredContent": { "n": 1 } }))
+        );
+
+        // An unsubstituted variable cannot name a widget for preview; the
+        // error names the step.
+        let yaml = r#"
+name: variable widget
+selectors: { list: '[data-testid="list"]' }
+steps:
+  - name: var open
+    operation: { type: ui_open, widget: 'ui://app/${w}', loading: true, ready: list }
+"#;
+        let var: TestScenario = serde_yaml::from_str(yaml).expect("parse");
+        let err = var.synthetic_opens().expect_err("a variable widget");
+        assert!(err.contains("var open"), "{err}");
     }
 }

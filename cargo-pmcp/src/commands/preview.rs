@@ -1,13 +1,24 @@
 //! Preview command - MCP Apps UI testing environment
 
-use anyhow::Result;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
 use colored::Colorize;
+use mcp_tester::scenario::TestScenario;
+use mcp_tester::visual_core::WidgetSource;
 
 use crate::commands::flags::{AuthFlags, AuthMethod};
 
-/// Start the MCP Apps preview server
+/// Start the MCP Apps preview server.
+///
+/// `url` is `None` for a server-less preview (`--widgets-dir` or
+/// `--scenarios` without a URL, G-130-R3-03): the server's MCP URL is then
+/// empty, which the proxy refuses without any network request, and no
+/// authentication is resolved. Each `--scenarios` file's server-less
+/// `ui_open` steps are listed in the page for delivery; a file that cannot
+/// give any stops `preview` before the server starts.
 pub async fn execute(
-    url: String,
+    url: Option<String>,
     port: u16,
     open: bool,
     tool: Option<String>,
@@ -18,6 +29,7 @@ pub async fn execute(
     unsandboxed_widget: bool,
     width: Option<u32>,
     dir: Option<mcp_preview::TextDirection>,
+    scenarios: &[PathBuf],
     auth_flags: &AuthFlags,
     global_flags: &crate::commands::GlobalFlags,
 ) -> Result<()> {
@@ -26,35 +38,30 @@ pub async fn execute(
     } else {
         mcp_preview::PreviewMode::Standard
     };
+    // Server-less (G-130-R3-03): an empty MCP URL, the convention 130-24 set
+    // for `test run`.
+    let url = url.unwrap_or_default();
+    let widgets_path = widgets_dir.as_deref().map(PathBuf::from);
+    let synthetic = synthetic_entries(scenarios, widgets_path.as_deref(), !url.is_empty())?;
 
     if global_flags.should_output() {
-        for line in preview_header_lines(
+        let mut lines = preview_header_lines(
             &url,
             port,
             widgets_dir.as_deref(),
             &preview_mode,
             width,
             dir,
-        ) {
+        );
+        if !scenarios.is_empty() {
+            add_synthetic_header_line(&mut lines, synthetic.len(), scenarios);
+        }
+        for line in lines {
             println!("{line}");
         }
     }
 
-    // Resolve authentication method from CLI flags
-    let auth_method = auth_flags.resolve();
-
-    // Build OAuth config for browser-based re-authentication FIRST (if OAuth configured).
-    // This happens before resolve_auth_header so that even if CLI OAuth fails,
-    // the browser can still authenticate via the popup flow.
-    let oauth_config = resolve_browser_oauth_config(&url, &auth_method, global_flags).await;
-
-    // Resolve CLI-level auth as best-effort (gets initial token for proxy).
-    // If this fails but oauth_config is set, the browser handles auth via popup.
-    let auth_header =
-        resolve_preview_auth_header(&url, &auth_method, oauth_config.is_some(), global_flags)
-            .await?;
-
-    let widgets_path = widgets_dir.map(std::path::PathBuf::from);
+    let (oauth_config, auth_header) = resolve_server_auth(&url, auth_flags, global_flags).await?;
 
     let config = mcp_preview::PreviewConfig {
         mcp_url: url,
@@ -69,7 +76,7 @@ pub async fn execute(
         widget_sandbox: !unsandboxed_widget,
         frame_width: width,
         dir,
-        synthetic: Vec::new(),
+        synthetic,
     };
 
     if unsandboxed_widget {
@@ -94,10 +101,124 @@ pub async fn execute(
     mcp_preview::PreviewServer::start(config).await
 }
 
+/// Resolve the proxy's authentication for `url`: the browser OAuth config
+/// (130-20, unchanged) and the CLI auth header. A server-less preview (empty
+/// `url`) has no server to authenticate to, so nothing is resolved and no
+/// discovery request is made; auth flags given anyway are reported as
+/// ignored.
+async fn resolve_server_auth(
+    url: &str,
+    auth_flags: &AuthFlags,
+    global_flags: &crate::commands::GlobalFlags,
+) -> Result<(Option<mcp_preview::OAuthPreviewConfig>, Option<String>)> {
+    // Resolve authentication method from CLI flags
+    let auth_method = auth_flags.resolve();
+
+    if url.is_empty() {
+        if !matches!(auth_method, AuthMethod::None) && global_flags.should_output() {
+            eprintln!(
+                "{} authentication flags are ignored: there is no MCP server URL",
+                "warning:".yellow().bold()
+            );
+        }
+        return Ok((None, None));
+    }
+
+    // Build OAuth config for browser-based re-authentication FIRST (if OAuth configured).
+    // This happens before resolve_auth_header so that even if CLI OAuth fails,
+    // the browser can still authenticate via the popup flow.
+    let oauth_config = resolve_browser_oauth_config(url, &auth_method, global_flags).await;
+
+    // Resolve CLI-level auth as best-effort (gets initial token for proxy).
+    // If this fails but oauth_config is set, the browser handles auth via popup.
+    let auth_header =
+        resolve_preview_auth_header(url, &auth_method, oauth_config.is_some(), global_flags)
+            .await?;
+    Ok((oauth_config, auth_header))
+}
+
+/// The synthetic results `cargo pmcp preview --scenarios` lists (G-130-R3-03):
+/// one entry per server-less `ui_open` of each file, in file order, labelled
+/// by step name, with the host spec of the conversion the CI runner uses
+/// (`TestScenario::synthetic_opens`, then `SyntheticOpen::host_spec`).
+///
+/// Each file is parsed and validated, and its path-form widgets are resolved
+/// against the file's directory and read (a missing file is an error naming
+/// it). A `ui://` widget needs `widgets_dir` or a server URL (`has_url`), and
+/// a file with no server-less `ui_open` is refused, so `preview` stops
+/// before the server starts with a message naming the cause. Other steps are
+/// ignored: `preview` is not a runner.
+pub(crate) fn synthetic_entries(
+    files: &[PathBuf],
+    widgets_dir: Option<&Path>,
+    has_url: bool,
+) -> Result<Vec<mcp_preview::SyntheticEntry>> {
+    let mut entries = Vec::new();
+    for file in files {
+        entries.extend(file_entries(file, widgets_dir.is_some() || has_url)?);
+    }
+    Ok(entries)
+}
+
+/// The entries of one `--scenarios` file; `can_read_uri` is whether a
+/// `ui://` widget has somewhere to come from.
+fn file_entries(file: &Path, can_read_uri: bool) -> Result<Vec<mcp_preview::SyntheticEntry>> {
+    let shown = file.display();
+    let mut scenario = TestScenario::from_yaml_file(file)
+        .with_context(|| format!("cannot load scenario file {shown}"))?;
+    scenario
+        .validate()
+        .with_context(|| format!("invalid scenario file {shown}"))?;
+    let base = file.parent().unwrap_or_else(|| Path::new("."));
+    scenario
+        .resolve_widget_paths(base)
+        .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    let opens = scenario
+        .synthetic_opens()
+        .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    if opens.is_empty() {
+        anyhow::bail!("{shown} has no server-less ui_open step (a `ui_open` with `widget`)");
+    }
+    if !can_read_uri {
+        let uri = opens.iter().find_map(|(_, open)| match &open.source {
+            WidgetSource::Uri(uri) => Some(uri),
+            WidgetSource::Html(_) => None,
+        });
+        if let Some(uri) = uri {
+            anyhow::bail!(
+                "scenario `{}` ({shown}) renders `{uri}`, which needs --widgets-dir or a server URL",
+                scenario.name
+            );
+        }
+    }
+    Ok(opens
+        .into_iter()
+        .map(|(label, open)| mcp_preview::SyntheticEntry {
+            label,
+            spec: open.host_spec(),
+        })
+        .collect())
+}
+
+/// Add the "Synthetic results" line (the entry count and the files) to a
+/// header from [`preview_header_lines`], before its closing blank line.
+fn add_synthetic_header_line(lines: &mut Vec<String>, count: usize, files: &[PathBuf]) {
+    let names: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+    let line = format!(
+        "  {} Synthetic results: {} from {}",
+        "→".blue(),
+        count,
+        names.join(", ")
+    );
+    let at = lines.len().saturating_sub(1);
+    lines.insert(at, line);
+}
+
 /// The "Starting MCP Apps Preview" banner (URL + port + mode + widgets), one
 /// entry per printed line. The frame width and the direction are named only
 /// when set, so a preview without `--width` and `--dir` prints what it always
-/// did.
+/// did. An empty `url` (a server-less preview, G-130-R3-03) is shown as
+/// `none (widgets and synthetic results only)`.
 fn preview_header_lines(
     url: &str,
     port: u16,
@@ -112,7 +233,15 @@ fn preview_header_lines(
         "─────────────────────────────────"
             .bright_cyan()
             .to_string(),
-        format!("  {} MCP Server: {}", "→".blue(), url.bright_yellow()),
+        if url.is_empty() {
+            format!(
+                "  {} MCP Server: {}",
+                "→".blue(),
+                "none (widgets and synthetic results only)".bright_yellow()
+            )
+        } else {
+            format!("  {} MCP Server: {}", "→".blue(), url.bright_yellow())
+        },
         format!(
             "  {} Preview URL: {}",
             "→".blue(),
@@ -354,6 +483,109 @@ mod tests {
         ));
         assert!(dir_only.contains("Direction: ltr"), "{dir_only}");
         assert!(!dir_only.contains("Frame width"), "{dir_only}");
+    }
+
+    /// The shipped visual fixtures directory (episode-states and its widgets).
+    fn fixtures() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/fixtures/visual")
+    }
+
+    /// G-130-R3-03 (130-29): `synthetic_entries` turns each server-less
+    /// `ui_open` of a scenario file into an entry labelled by its step name,
+    /// whose spec is the shared conversion's host spec; it refuses a URI
+    /// widget with no widget source, a file with no server-less `ui_open`,
+    /// and a missing widget file, each naming the cause.
+    #[test]
+    fn preview_synthetic_entries_from_scenarios() {
+        let states = fixtures().join("episode-states.visual.yaml");
+        let widgets = fixtures().join("widgets");
+        let entries = synthetic_entries(std::slice::from_ref(&states), Some(&widgets), false)
+            .expect("episode-states with --widgets-dir");
+        assert_eq!(entries.len(), 11, "{entries:?}");
+        assert_eq!(entries[0].label, "1 open a long title");
+        assert_eq!(entries[10].label, "11 open while the tool is still running");
+        assert_eq!(
+            entries[0].spec["source"],
+            serde_json::json!({"uri": "ui://app/episode"})
+        );
+        assert_eq!(entries[8].spec["delivery"], serde_json::json!("malformed"));
+        assert_eq!(
+            entries[8].spec["raw"],
+            serde_json::json!({"structuredContent": "oops"})
+        );
+        assert_eq!(entries[10].spec["delivery"], serde_json::json!("loading"));
+
+        let with_url = synthetic_entries(std::slice::from_ref(&states), None, true)
+            .expect("a server URL can serve ui:// widgets");
+        assert_eq!(with_url, entries, "the same entries with a URL");
+
+        let err = synthetic_entries(std::slice::from_ref(&states), None, false)
+            .expect_err("no widget source")
+            .to_string();
+        assert!(err.contains("ui://app/episode"), "{err}");
+        assert!(err.contains("--widgets-dir"), "{err}");
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let tool_only = dir.path().join("tool-only.visual.yaml");
+        std::fs::write(
+            &tool_only,
+            "name: tool only\nselectors: { list: '[data-testid=\"list\"]' }\nsteps:\n  \
+             - name: open\n    operation: { type: ui_open, tool: show, ready: list }\n",
+        )
+        .expect("write the tool-only scenario");
+        let err = synthetic_entries(&[tool_only.clone()], Some(&widgets), true)
+            .expect_err("no server-less ui_open")
+            .to_string();
+        assert!(err.contains("has no server-less ui_open"), "{err}");
+        assert!(err.contains("tool-only.visual.yaml"), "{err}");
+
+        let missing = dir.path().join("missing.visual.yaml");
+        std::fs::write(
+            &missing,
+            "name: missing widget\nselectors: { list: '[data-testid=\"list\"]' }\nsteps:\n  \
+             - name: open\n    operation: { type: ui_open, widget: gone.html, loading: true, \
+             ready: list }\n",
+        )
+        .expect("write the missing-widget scenario");
+        let err = synthetic_entries(&[missing], None, false)
+            .expect_err("a missing widget file")
+            .to_string();
+        assert!(
+            err.contains(&dir.path().join("gone.html").display().to_string()),
+            "{err}"
+        );
+    }
+
+    /// G-130-R3-03 (130-29): with no server URL the header says so in place of
+    /// the server line, and scenarios add one line naming the entry count and
+    /// the files; both lines appear only then.
+    #[test]
+    fn preview_header_names_serverless_and_synthetic() {
+        colored::control::set_override(false);
+        let standard = mcp_preview::PreviewMode::Standard;
+        let mut lines = preview_header_lines("", 18765, Some("w"), &standard, None, None);
+        add_synthetic_header_line(&mut lines, 11, &[std::path::PathBuf::from("s.yaml")]);
+        let text = printed(&lines);
+        assert!(
+            text.contains("MCP Server: none (widgets and synthetic results only)"),
+            "{text}"
+        );
+        assert!(text.contains("Synthetic results: 11 from s.yaml"), "{text}");
+        assert!(
+            text.ends_with("\n\n"),
+            "the closing blank line stays last: {text}"
+        );
+
+        let with_url = printed(&preview_header_lines(
+            "http://127.0.0.1:9/mcp",
+            18765,
+            None,
+            &standard,
+            None,
+            None,
+        ));
+        assert!(!with_url.contains("none (widgets"), "{with_url}");
+        assert!(!with_url.contains("Synthetic results"), "{with_url}");
     }
 
     /// A one-shot HTTP server on `127.0.0.1:0` that answers its first request

@@ -7,16 +7,14 @@ use tokio::time::sleep;
 
 use crate::assertions::{self, SubstitutionMode};
 use crate::scenario::{
-    check_widget_uri, is_widget_path, no_browser_driver_refusal, Assertion, AssertionResult,
-    LayoutCheck, Operation, PreviewCall, ScenarioResult, StepResult, SyntheticResult, TestScenario,
-    TestStep, Viewport,
+    no_browser_driver_refusal, synthetic_open, Assertion, AssertionResult, LayoutCheck, Operation,
+    PreviewCall, ScenarioResult, StepResult, SyntheticResult, TestScenario, TestStep, Viewport,
 };
 use crate::tester::ServerTester;
 use crate::visual_core::{
     bridge_observation, classify_match_count, disposition, evidence_dir, halts_after,
     resolve_selector, should_capture, step_runs_on_preview, ArtifactPolicy, Disposition,
-    HostEnvironment, LayoutSpec, SelectorError, SelectorErrorKind, StepStatus, SyntheticDelivery,
-    SyntheticOpen, UiDriver, WidgetSource,
+    HostEnvironment, LayoutSpec, SelectorError, SelectorErrorKind, StepStatus, UiDriver,
 };
 use std::path::{Path, PathBuf};
 
@@ -1400,66 +1398,41 @@ async fn ui_open_any(
         tool,
         widget,
         arguments,
-        result,
-        malformed_result,
-        loading,
         ready,
+        ..
     } = op
     else {
         anyhow::bail!("`{}` is not a ui_open", op.type_name());
     };
     match (widget, tool) {
-        (Some(widget), _) => {
-            let delivery =
-                synthetic_delivery(result.as_ref(), malformed_result.as_ref(), *loading)?;
-            ui_open_synthetic(driver, selectors, widget, arguments, delivery, ready).await
-        },
+        (Some(widget), _) => ui_open_synthetic(driver, selectors, op, widget, ready).await,
         (None, Some(tool)) => ui_open(driver, selectors, tool, arguments, ready).await,
         (None, None) => anyhow::bail!("`ui_open` takes exactly one of `tool` and `widget`"),
     }
 }
 
-/// The delivery a widget-form `ui_open` names: exactly one of `result`
-/// (its parts as written), `malformed_result` (verbatim) or `loading`.
-fn synthetic_delivery(
-    result: Option<&SyntheticResult>,
-    malformed: Option<&Value>,
-    loading: bool,
-) -> Result<SyntheticDelivery> {
-    match (result, malformed, loading) {
-        (Some(parts), None, false) => Ok(SyntheticDelivery::Result(serde_json::to_value(parts)?)),
-        (None, Some(raw), false) => Ok(SyntheticDelivery::Malformed(raw.clone())),
-        (None, None, true) => Ok(SyntheticDelivery::Loading),
-        _ => anyhow::bail!(
-            "the widget form of `ui_open` takes exactly one of result, malformed_result or loading"
-        ),
-    }
-}
-
 /// Render `widget` with a synthetic result and no tool call (G-130-R3-03);
-/// the observation is `{widget, rendered, delivered}`. A path-form widget
-/// ([`is_widget_path`]) is rendered from the file's HTML; otherwise the
-/// widget URI rule is checked again here, after variable substitution
-/// (T-130-100).
+/// the observation is `{widget, rendered, delivered}`. The open is built by
+/// [`synthetic_open`], the one conversion `cargo pmcp preview --scenarios`
+/// also uses (130-29): a path-form widget
+/// ([`crate::scenario::is_widget_path`]) is rendered
+/// from the file's HTML; otherwise the widget URI rule is checked again
+/// here, after variable substitution (T-130-100).
 async fn ui_open_synthetic(
     driver: &mut dyn UiDriver,
     selectors: &BTreeMap<String, String>,
+    op: &Operation,
     widget: &str,
-    arguments: &Value,
-    delivery: SyntheticDelivery,
     ready: &str,
 ) -> Result<UiOutcome> {
-    let source = widget_source(widget)?;
+    let spec = synthetic_open(op)
+        .ok_or_else(|| anyhow::anyhow!("`ui_open` has no widget"))?
+        .map_err(|reason| anyhow::anyhow!(reason))?;
     let css = match resolve_selector(selectors, ready, &BTreeMap::new()) {
         Ok(css) => css,
         Err(e) => return Ok(UiOutcome::Selector(e)),
     };
-    let delivered = delivery.name();
-    let spec = SyntheticOpen {
-        source,
-        arguments: arguments.clone(),
-        delivery,
-    };
+    let delivered = spec.delivery.name();
     // As for `open`, the driver checks `ready` in the NEW widget document
     match driver.open_synthetic(&spec, &css).await {
         Ok(()) => Ok(UiOutcome::Observed(
@@ -1467,19 +1440,6 @@ async fn ui_open_synthetic(
         )),
         Err(e) => driver_error(e, ready),
     }
-}
-
-/// Where a widget-form `ui_open`'s widget comes from: a path-form widget is
-/// read now (a read error fails the step, naming the path); any other value
-/// must pass [`check_widget_uri`].
-fn widget_source(widget: &str) -> Result<WidgetSource> {
-    if is_widget_path(widget) {
-        let html = std::fs::read_to_string(widget)
-            .map_err(|e| anyhow::anyhow!("cannot read widget file {widget}: {e}"))?;
-        return Ok(WidgetSource::Html(html));
-    }
-    check_widget_uri(widget).map_err(|reason| anyhow::anyhow!(reason))?;
-    Ok(WidgetSource::Uri(widget.to_string()))
 }
 
 async fn ui_open(
@@ -2187,6 +2147,41 @@ mod tests {
             driver.calls
         );
         assert!(driver.synthetic_opens.is_empty());
+    }
+
+    /// G-130-R3-03 (130-29): the open the executor hands the driver is the
+    /// one `TestScenario::synthetic_opens` builds for the same step (one
+    /// conversion, shared with `cargo pmcp preview --scenarios`), for a URI
+    /// result, a malformed result and a path-form widget.
+    #[tokio::test]
+    async fn visual_exec_synthetic_open_uses_shared_conversion() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("card.html");
+        std::fs::write(&file, "<main data-testid=\"list\"></main>").expect("write card");
+        let opens = [
+            json!({ "type": "ui_open", "widget": "ui://app/cards", "arguments": { "q": 1 },
+                    "result": { "structuredContent": { "n": 1 }, "isError": true }, "ready": "list" }),
+            json!({ "type": "ui_open", "widget": "ui://app/cards",
+                    "malformed_result": { "structuredContent": "oops" }, "ready": "list" }),
+            json!({ "type": "ui_open", "widget": file.display().to_string(), "loading": true,
+                    "ready": "list" }),
+        ];
+        for open in opens {
+            let scenario = synthetic_visual(open.clone(), json!({}));
+            scenario.validate().expect("a valid widget form");
+            let shared = scenario.synthetic_opens().expect("the shared conversion");
+            assert_eq!(shared.len(), 1, "{open}");
+            let mut driver = ScriptedDriver::default();
+            let result = run_reported(scenario, &mut driver).await;
+            let opened = step(&result, "open");
+            assert_eq!(opened.status, Some(StepStatus::Pass), "{:?}", opened.error);
+            assert_eq!(driver.synthetic_opens.len(), 1, "{open}");
+            assert_eq!(
+                driver.synthetic_opens[0].host_spec(),
+                shared[0].1.host_spec(),
+                "the executor and preview build the same spec: {open}"
+            );
+        }
     }
 
     /// G-130-R3-03 (130-24): a path-form widget reaches `open_synthetic` as

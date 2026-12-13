@@ -409,3 +409,61 @@ fn preview_rejects_unknown_dir() {
         assert!(stderr.contains(needle), "stderr lists {needle}:\n{stderr}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// `cargo pmcp preview --scenarios` and the optional URL (Phase 130 plan 29,
+// G-130-R3-03). Same file, for the gate reason above.
+// ---------------------------------------------------------------------------
+
+/// A bare `cargo pmcp preview` (no URL, no `--widgets-dir`, no `--scenarios`)
+/// still fails as it did before the URL became optional: clap's
+/// required-argument error naming `<URL>`, exit 2, nothing started. The
+/// baseline is W/target/phase-130/130-29-baseline-preview.txt (EXIT=2).
+#[test]
+fn preview_without_url_or_widget_source_keeps_error() {
+    let output = Command::cargo_bin("cargo-pmcp")
+        .expect("cargo-pmcp binary must be available")
+        .arg("preview")
+        .env("NO_COLOR", "1")
+        .timeout(std::time::Duration::from_secs(30))
+        .output()
+        .expect("a bare `preview` must run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("error: the following required arguments were not provided:")
+            && stderr.contains("<URL>"),
+        "the required-argument error names <URL>:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("Starting MCP Apps Preview"),
+        "nothing started:\n{stdout}"
+    );
+}
+
+/// `preview --help` lists `--scenarios` (naming server-less `ui_open` steps)
+/// and says the URL is optional with `--widgets-dir` or `--scenarios`.
+#[test]
+fn preview_help_lists_scenarios() {
+    let help = preview_help();
+    let scenarios = option_help(&help, "--scenarios");
+    for needle in ["ui_open", "synthetic"] {
+        assert!(
+            scenarios.contains(needle),
+            "the `--scenarios` help must name {needle:?}:\n{scenarios}"
+        );
+    }
+    assert!(
+        help.contains("optional with --widgets-dir or --scenarios"),
+        "the URL help says when it is optional:\n{help}"
+    );
+    assert!(
+        help.contains("--scenarios widget-states.visual.yaml"),
+        "the examples show a server-less replay:\n{help}"
+    );
+    assert!(
+        option_help(&help, "--widgets-dir").contains("widgets"),
+        "positive control: the existing --widgets-dir option still renders"
+    );
+}
