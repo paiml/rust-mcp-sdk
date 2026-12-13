@@ -594,6 +594,8 @@ async fn close_checked(driver: ChromeUiDriver) {
 
 #[path = "visual_preview_fidelity/chatgpt_output.rs"]
 mod chatgpt_output;
+#[path = "visual_preview_fidelity/display_mode.rs"]
+mod display_mode;
 #[path = "visual_preview_fidelity/environment.rs"]
 mod environment;
 #[path = "visual_preview_fidelity/frame_lifecycle.rs"]

@@ -347,6 +347,33 @@
       bottom: 0;
       z-index: 1000;
       border-radius: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* The way out of full screen (G-130-R5-08): a bar in the flow ABOVE the
+       frame, shown only in full screen, so it never overlaps the widget and
+       takes no space inline. */
+    .fullscreen-bar {
+      display: none;
+    }
+
+    .widget-frame-container.fullscreen .fullscreen-bar {
+      display: flex;
+      flex: 0 0 auto;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 12px;
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border-color);
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+
+    .widget-frame-container.fullscreen .widget-frame {
+      flex: 1 1 auto;
+      min-height: 0;
     }
 
     .widget-frame {
@@ -1281,6 +1308,10 @@
     <section class="preview-area">
       <div class="preview-container">
         <div class="widget-frame-container" id="widget-container">
+          <div class="fullscreen-bar" id="fullscreen-bar">
+            <span>Full screen</span>
+            <button type="button" id="fullscreen-exit" title="Exit full screen (Esc)">Exit full screen</button>
+          </div>
           <div class="widget-placeholder" id="widget-placeholder">
             Select a tool and click Execute to render the widget
           </div>
@@ -3170,6 +3201,11 @@
             });
           } else if (msg.method === 'ui/notifications/initialized') {
             this.logEvent('widgetReady', {});
+          } else if (msg.method === 'preview/escape-key') {
+            // An Escape the widget did not handle (G-130-R5-08): it can only
+            // leave full screen, the state a user can always leave; no
+            // params are read.
+            if (this.displayMode === 'fullscreen') this.setDisplayMode('inline');
           }
         });
       }
@@ -3260,10 +3296,19 @@
 
       setupEnvironmentControls() {
         document.getElementById('display-mode').addEventListener('change', (e) => {
-          this.displayMode = e.target.value;
-          this.updateDisplayMode();
-          this.emitGlobalsUpdate();
-          this.logEvent('displayModeChange', { mode: this.displayMode });
+          this.setDisplayMode(e.target.value);
+        });
+
+        // The ways out of full screen (G-130-R5-08): the exit control above
+        // the frame, and Escape with focus in the host page. Escape inside
+        // the widget arrives as preview/escape-key (setupWidgetMessages).
+        document.getElementById('fullscreen-exit').addEventListener('click', () => {
+          this.setDisplayMode('inline');
+        });
+        document.addEventListener('keydown', (e) => {
+          if (e.key !== 'Escape' || this.displayMode !== 'fullscreen') return;
+          e.preventDefault();
+          this.setDisplayMode('inline');
         });
 
         document.getElementById('locale').addEventListener('change', (e) => {
@@ -3289,6 +3334,19 @@
         });
 
         this.setupWidthAndDirControls();
+      }
+
+      // The ONE display-mode setter (G-130-R5-08): the select, the exit
+      // control, host Escape and the widget's forwarded Escape all go
+      // through it, so the widget is told the same thing (openai/setGlobals
+      // and the host-context change) and one displayModeChange is logged
+      // whichever way the mode changed.
+      setDisplayMode(mode) {
+        this.displayMode = mode;
+        document.getElementById('display-mode').value = mode;
+        this.updateDisplayMode();
+        this.emitGlobalsUpdate();
+        this.logEvent('displayModeChange', { mode: this.displayMode });
       }
 
       updateDisplayMode() {
@@ -3869,6 +3927,20 @@
     // the host's handshake gate knows any later initialized is this
     // document's. The stamp names the epoch it was built for (130-27).
     window.parent.postMessage({ jsonrpc: '2.0', method: 'preview/document-start', params: { _meta: { ${JSON.stringify(DOC_EPOCH_META)}: ${Number(this.widgetEpoch)} } } }, '*');
+  ${sc}
+  <script>
+    // Escape inside the widget (G-130-R5-08), in EVERY widget document: an
+    // Escape the widget leaves unhandled asks the host to leave full screen.
+    // Decided after the event's dispatch has finished, so a widget handler
+    // on window, document or an element wins whatever its registration
+    // order; only an Escape nobody prevented is forwarded.
+    window.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      setTimeout(() => {
+        if (event.defaultPrevented) return;
+        window.parent.postMessage({ jsonrpc: '2.0', method: 'preview/escape-key' }, '*');
+      }, 0);
+    });
   ${sc}
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   ${importMap}
