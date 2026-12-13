@@ -117,10 +117,15 @@ cargo pmcp test run http://localhost:3000 --scenarios scenarios/
 
 ## Reading the report
 
-`--format json` prints one report on stdout. Each step result carries its
-`status`, its `intent`, the `response` its assertions saw, the assertion results
-and, when evidence was written, its `artifacts`: a screenshot of the widget, its
-HTML, the bridge messages for the step and the recorded states. Evidence goes
+`--format json` prints one report on stdout. Its `scenarios` list holds one
+entry per scenario, named by `scenario_name`, whose `step_results` list holds
+one entry per step, named by `step_name`. Each step result carries its
+`status`, its `intent`, the `response` its assertions saw, its
+`assertion_results` and, when evidence was written, its `artifacts`: a
+screenshot of the widget, its HTML, the bridge messages for the step and the
+recorded states. The full key list, level by level, is in the
+[MCP Apps guide](https://github.com/paiml/rust-mcp-sdk/blob/main/src/server/mcp_apps/GUIDE.md#running-it)
+under "Running it"; the keys are stable and a test pins them there. Evidence goes
 under `target/pmcp-visual/{run-id}/` for failing steps, or for every step with
 `--artifacts always`.
 
@@ -185,6 +190,19 @@ and no tool is called:
 `isError`), `malformed_result` sends any JSON as it is, and `loading: true`
 delivers the tool input and withholds the result. `widget` is a `ui://` URI or
 an `.html` file next to the scenario.
+
+Which malformed results reach your widget's code depends on the App library it
+bundles. An object with the wrong fields, such as
+`structuredContent: { items: not-a-list }`, reaches the widget's own
+`ontoolresult` handler with any library, so use that form to test your own
+malformed-data handling. A non-object such as `oops` is different: a widget
+that bundles ext-apps 1.7.5 never sees it, because the library's schema rejects
+it and reports it through the App's `onerror`. The preview's bundled runtime
+does not validate this way, and a widget that reads raw messages reads it
+itself, so both receive either shape. The example above is still valid for
+that reason: the episode card reads raw messages and has no App of its own. A
+conforming MCP server cannot return a non-object `structuredContent`, and what
+claude.ai and ChatGPT do with one is not measured.
 
 A scenario made only of such steps needs no server at all. The SDK ships one:
 the eleven states of a podcast episode card (long title, long show name, long
@@ -266,6 +284,13 @@ The broken card fails at 320 px with an `interactive_visible` finding naming
 are blocked, and the run exits `1`. The same command on
 `layout-fixed.visual.yaml` passes with no findings and exits `0`.
 `cargo run -p cargo-pmcp --example visual_layout` runs both.
+
+A layout step with its own `viewport` (say `{ width: 700 }`) is measured and
+photographed at that width: its `widget.png` is 700 CSS pixels wide times the
+device pixel ratio, and the scenario's size comes back after the step. Findings
+also do not depend on whether the widget came from a server or from
+`--widgets-dir`, but they do depend on the widget's state, so make the `ready`
+selector name the drawn state.
 
 One caveat matters here. The widths 320, 390 and 700 are provisional. Nobody
 has yet measured the width claude.ai or ChatGPT really gives a widget, so a

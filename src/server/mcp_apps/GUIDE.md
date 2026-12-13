@@ -685,11 +685,21 @@ steps:
       result:
         structuredContent: { title: "A very long episode title ..." }
       ready: rendered
-  - name: open a malformed result
+  - name: open a result with the wrong fields
     operation:
       type: ui_open
       widget: ui://app/episode
-      malformed_result: { structuredContent: oops }   # sent verbatim
+      # An object with wrong or missing fields: reaches the widget's own
+      # ontoolresult handler, on any App. Use this to test your widget.
+      malformed_result: { structuredContent: { items: not-a-list } }
+      ready: rendered
+  - name: open a non-object structuredContent
+    operation:
+      type: ui_open
+      widget: ui://app/episode
+      # Not an object: an ext-apps App rejects it in the library and calls
+      # onerror, so the widget's ontoolresult never runs.
+      malformed_result: { structuredContent: oops }
       ready: rendered
   - name: open while the tool is still running
     operation:
@@ -709,6 +719,38 @@ steps:
   any other key is a parse error), `malformed_result` (any JSON but `null`) or
   `loading: true`.
 - The response is `{widget, rendered, delivered}`.
+
+**Malformed results: what reaches the widget.** The preview sends
+`malformed_result` verbatim. Whether the widget's own code sees it depends on
+the App library in the widget, measured with ext-apps 1.7.5 and the preview's
+bundled runtime:
+
+| Shape | Widget that bundles ext-apps 1.7.5 | Bundled runtime or raw listener |
+|---|---|---|
+| Object with wrong fields, e.g. `{ items: not-a-list }` | `ontoolresult` runs | `ontoolresult` (or the listener) runs |
+| Not an object, e.g. `oops` | the library's schema rejects it; `onerror` gets `Uncaught error in notification handler: ...` and `ontoolresult` never runs | `ontoolresult` (or the listener) runs, with the string |
+
+The bundled runtime (what `https://esm.sh/@modelcontextprotocol/ext-apps...`
+imports are redirected to in the preview) does not validate tool-result
+params as ext-apps 1.7.5 does. A raw-listener widget, such as the episode card
+below, reads the message itself. Both receive both shapes. So to test your own
+malformed-data handling, use the object form: it reaches your handler whichever
+library you bundle. The non-object form tests the App library, not the widget.
+A conforming MCP server cannot return a non-object `structuredContent`, because
+the MCP schema types it as an object. What claude.ai and ChatGPT do with one is
+not measured here.
+
+**When the data arrives.** On every path (a tool-form `ui_open`, a synthetic
+result, or **Execute** and **Deliver** by hand) the preview sends
+`ui/notifications/tool-input` and `ui/notifications/tool-result` only after the
+widget's `ui/initialize` has been answered and its App has sent
+`ui/notifications/initialized`, the order claude.ai, ChatGPT and the ext-apps
+spec use. The preview's bundled App, and the wrapper App it adds to a widget
+with no App of its own, send `ui/notifications/initialized` after the
+initialize result. A widget whose App never completes the handshake still gets
+its data, 3 s after the document loads, and the preview logs a
+`handshakeTimeout` event in its Events panel; treat that event as a bug in the
+widget.
 
 **With no server.** Leave out the URL:
 
@@ -998,12 +1040,42 @@ at 120 characters. A scope `target` that matches nothing is a
 
 **Warnings or failures.** Without `--strict` a finding never fails a step: the
 step passes and the run prints a warning, `layout: step '<name>': N
-finding(s): ...` (the first five). With `cargo pmcp test run --strict` a step
+finding(s): ...`. The warning always states the total `N` and names up to five
+findings; the step's `response` in the JSON report carries all of them (up to
+the 50 above). With `cargo pmcp test run --strict` a step
 with findings fails with the assertion `layout findings (--strict)`, the cascade
 blocks the steps after it, and the run exits `1`. `--strict` changes nothing
 else, so a run with no `ui_layout` step behaves the same with or without it.
 A failing layout step gets its evidence (screenshot, DOM, bridge log) through
 the ordinary `--artifacts` policy; there is no separate screenshot flag.
+
+**Evidence is taken at the width that was checked.** A layout step with its own
+`viewport` keeps that viewport applied while its evidence is captured, and the
+scenario's size is restored afterwards. So its `widget.png` is the step's
+`viewport` width times the device pixel ratio, and there is still one
+screenshot per step, named `widget.png`. The restore's host messages, including
+the `containerDimensions` host-context change, fall between two steps' bridge
+slices: they appear at the start of the next step's `bridge.json`, not at the
+end of the layout step's. A frame wider than the preview's visible widget area
+is still captured whole, with no resize reaching the widget.
+
+**Findings do not depend on how the widget was delivered.** The same widget
+document and the same result give the same findings, counts and widths whether
+the HTML comes from the MCP server or from `--widgets-dir`, and whether the
+result comes from a tool call or a synthetic `result:` (pinned by
+`visual_run_layout_findings_match_server_and_serverless`). `--widgets-dir` adds
+one bridge script tag, which does not affect layout. Two things can still make
+the paths differ, and both are the widget's own state, not the runner's:
+
+- **Findings are only as good as the state being measured.** A widget that
+  hides controls until its data is drawn reports fewer tap targets if the
+  step runs before the drawn state. Make `ready` name the drawn state, such as
+  a hook the widget sets only after drawing, not merely "the frame loaded".
+- **A bundle that detects how it was served** (for example one that shows a
+  development notice unless its build identity was substituted) shows different
+  content server-less unless you give it the bytes the server delivers. Save
+  the server's `resources/read` text as the `--widgets-dir` file to compare
+  like with like.
 
 **Worked example.** The acceptance pair ships with the tests:
 `cargo-pmcp/examples/fixtures/visual/layout-broken.visual.yaml` and
@@ -1117,7 +1189,15 @@ reads it through the host page, never the widget):
 | `environment()` | The current `{width, height, theme, dir, locale}` (`dir` is the effective direction, including one a locale implies) |
 
 The bridge log records both directions (widget requests and host responses),
-each entry carrying `seq`, `t` and `epoch`.
+each entry carrying `seq`, `t` and `epoch`. Each widget document starts with
+one incoming `preview/document-start` entry, the wrapper's stamp, which carries
+the document's epoch in `_meta["pmcp-preview/document-epoch"]`; it is not a
+widget message. Every `ui/notifications/initialized` entry is the widget App's
+own (the bundled App or the wrapper App sends it after the initialize result),
+so a driver that reads the handshake of the current document should count from
+that document's `preview/document-start` onward. A `handshakeTimeout` host
+event means the widget's App never completed the handshake and its data was
+delivered after the 3 s deadline.
 
 ## Reference implementations
 

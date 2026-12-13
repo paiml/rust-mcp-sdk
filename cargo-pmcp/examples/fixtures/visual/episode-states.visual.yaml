@@ -222,13 +222,17 @@ steps:
       - { type: equals, path: value, value: empty }
 
   # ---- 9 malformed ------------------------------------------------------------
+  # `oops` reaches this card because the card reads raw bridge messages and has
+  # no App of its own. A widget that bundles ext-apps would never see it: the
+  # library rejects a non-object structuredContent and calls the App's onerror
+  # (GUIDE, Synthetic results and server-less runs).
   - name: 9 open a malformed result
     intent: The tool result does not have the expected shape.
     operation:
       type: ui_open
       widget: ui://app/episode
       malformed_result:
-        structuredContent: oops
+        structuredContent: oops  # non-object: reaches raw listeners, not an ext-apps ontoolresult
       ready: rendered
   - name: 9 the card says it cannot read the result
     intent: The card shows its malformed state.
