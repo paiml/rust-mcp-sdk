@@ -158,6 +158,126 @@ an automated test in `cargo-pmcp/tests/visual_run.rs`.
    all three toggles. The runner refuses with "matched 3 elements, expected
    exactly 1" rather than tapping the first one, and the run exits `2`.
 
+## Widget states without a server
+
+Some states are hard to reach through a real server: a title too long for the
+card, an empty result, a tool that failed, a result the widget cannot read, a
+tool that is still running. A `ui_open` can name the widget and supply the
+result itself. The host delivers it exactly as it delivers a real tool result,
+and no tool is called:
+
+```yaml
+  - name: 9 open a malformed result
+    intent: The tool result does not have the expected shape.
+    operation:
+      type: ui_open
+      widget: ui://app/episode
+      malformed_result: { structuredContent: oops }
+      ready: rendered
+  - name: 9 the card says it cannot read the result
+    intent: The card shows its malformed state.
+    operation: { type: ui_observe_attr, target: episode, attr: data-state }
+    assertions:
+      - { type: equals, path: value, value: malformed }
+```
+
+`result` gives a normal result (`structuredContent`, `content`, `_meta`,
+`isError`), `malformed_result` sends any JSON as it is, and `loading: true`
+delivers the tool input and withholds the result. `widget` is a `ui://` URI or
+an `.html` file next to the scenario.
+
+A scenario made only of such steps needs no server at all. The SDK ships one:
+the eleven states of a podcast episode card (long title, long show name, long
+matched list, markup in text, no artwork, dead image URL, RTL title, empty,
+malformed, failed, loading), each opened and then observed:
+
+```bash
+cd cargo-pmcp
+cargo pmcp test run --widgets-dir examples/fixtures/visual/widgets \
+  --scenarios examples/fixtures/visual/episode-states.visual.yaml
+```
+
+```text
+totals: 22 passed, 0 failed, 0 selector errors, 0 blocked, 0 real-host-only, 22 executed
+```
+
+There is no URL. `--widgets-dir` serves `ui://app/episode` from
+`widgets/episode.html`, and the run says `Target: no MCP server`. A scenario
+that would call a tool is refused before it starts, with exit `2`, rather than
+failing halfway.
+
+The same file can be stepped through by hand. `cargo pmcp preview
+--widgets-dir examples/fixtures/visual/widgets --scenarios
+examples/fixtures/visual/episode-states.visual.yaml` starts the preview with no
+server, lists the eleven states by step name in a **Synthetic result**
+selector, and **Deliver** renders the chosen one the way the test run does.
+With a server, put its URL before `--scenarios`, which takes several files.
+
+A scenario can also set the host environment: `viewport: { width: 320 }`,
+`theme: dark` and `dir: rtl`. The widget's frame is then 320 CSS pixels wide,
+it gets the dark theme, and its document has `dir="rtl"`. In the preview,
+`--width` and `--dir` do the same, and the page has a width selector (320,
+390, 700 or a custom value; the presets are provisional, see the caveat under
+"Checking layout") and an LTR/RTL toggle that change the open widget live.
+
+## Checking layout
+
+A `ui_layout` step measures the widget in its frame and reports what would look
+broken: content wider than the frame, a button cut off or outside the frame, a
+tap target that is too small, a title that runs past its line clamp, and a
+control with no accessible name. Every threshold is written in the step; there
+are no hidden defaults. The accessible-name check is an approximation of the
+browser's computation, not a full accessibility audit.
+
+The SDK ships a broken card and a fixed one. The broken card's Save button is
+pushed off the card at 320 px by a long title:
+
+```yaml
+viewport: { width: 320 }
+steps:
+  - name: open the card
+    operation:
+      type: ui_open
+      widget: ui://app/card-broken
+      result:
+        structuredContent:
+          title: "Episode 42: Async Rust runtimes compared in depth!"
+      ready: root
+  - name: layout at 320
+    operation:
+      type: ui_layout
+      checks:
+        - { check: root_overflow }
+        - { check: interactive_visible }
+        - { check: tap_targets, min_tap_px: 24 }
+        - { check: clamp, target: title, max_lines: 2 }
+        - { check: accessible_names }
+```
+
+A layout finding is a warning by default. `--strict` makes it a failure:
+
+```bash
+cargo pmcp test run --widgets-dir examples/fixtures/visual/widgets \
+  --scenarios examples/fixtures/visual/layout-broken.visual.yaml --strict
+```
+
+The broken card fails at 320 px with an `interactive_visible` finding naming
+`button[data-testid="save"]` (296 px cut off by the card), the steps after it
+are blocked, and the run exits `1`. The same command on
+`layout-fixed.visual.yaml` passes with no findings and exits `0`.
+`cargo run -p cargo-pmcp --example visual_layout` runs both.
+
+One caveat matters here. The widths 320, 390 and 700 are provisional. Nobody
+has yet measured the width claude.ai or ChatGPT really gives a widget, so a
+pass at 390 px is a pass at 390 px, not proof that the widget fits on a host.
+
+The CI job `visual-scenarios` runs four legs in real Chrome on every pull
+request: the shortlist example with its fixture server (11 passed, 4
+real-host-only), the episode states with no server (22 passed), the fixed card
+with `--strict` (4 passed) and the broken card with `--strict`, which must
+fail with exit `1` and the Save button finding. `make visual-scenarios` runs
+the same legs locally.
+
 ## Starting your own
 
 You rarely write a scenario from scratch. With the server running:

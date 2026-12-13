@@ -602,7 +602,9 @@ A visual scenario tests the widget the way a user meets it: in a browser, inside
 a host. `cargo pmcp test run` opens your widget in mcp-preview, drives it in a
 real Chrome over the DevTools Protocol, and checks what it draws, what states it
 passes through and what it sends over the bridge. The server must already be
-running; the runner starts mcp-preview and Chrome itself.
+running, unless every UI step hands the widget a synthetic result (see
+[Synthetic results and server-less runs](#synthetic-results-and-server-less-runs));
+the runner starts mcp-preview and Chrome itself.
 
 A visual scenario is an ordinary mcp-tester scenario with UI operations in it, so
 one file can mix `tool_call` steps and UI steps, and both report in one shape.
@@ -639,8 +641,149 @@ cargo pmcp test run http://localhost:3000 --scenarios scenarios/shortlist.visual
   for runners that cannot use the sandbox; a workstation never needs it.
 - Chrome is found automatically. Set `CHROME=/path/to/chrome` to choose one.
 
+- `--widgets-dir <dir>` serves `ui://app/{name}` from `{dir}/{name}.html`, as
+  `cargo pmcp preview --widgets-dir` does.
+- `--strict` turns `ui_layout` findings into failures; see
+  [Layout testing](#layout-testing).
+
 `cargo pmcp test upload` skips visual scenarios: the pmcp.run runner has no
 browser.
+
+### Synthetic results and server-less runs
+
+A widget's states (a long title, an empty list, a failed call, a result that is
+not the shape the widget expects, a tool still running) are hard to reach
+through a real server. The widget form of `ui_open` skips the server: it names
+the widget and gives the result itself, and the host delivers that result
+exactly as it delivers a real tool result, through the same function, as
+`ui/notifications/tool-input` and `ui/notifications/tool-result`. No tool is
+called.
+
+```yaml
+steps:
+  - name: open a long title
+    operation:
+      type: ui_open
+      widget: ui://app/episode          # or an .html file next to this scenario
+      arguments: { query: rust podcasts }  # the tool input the widget receives
+      result:
+        structuredContent: { title: "A very long episode title ..." }
+      ready: rendered
+  - name: open a malformed result
+    operation:
+      type: ui_open
+      widget: ui://app/episode
+      malformed_result: { structuredContent: oops }   # sent verbatim
+      ready: rendered
+  - name: open while the tool is still running
+    operation:
+      type: ui_open
+      widget: ui://app/episode
+      arguments: { query: rust podcasts }
+      loading: true                     # input delivered, result withheld
+      ready: loading
+```
+
+- `widget` is a `ui://` URI, or a path to an `.html` file (no `://`, ending in
+  `.html` or `.htm`) resolved against the scenario file's directory. A
+  `ui://app/` name must be a plain stem (`[A-Za-z0-9._-]+`, not starting with
+  `.`).
+- Give exactly one source (`tool` or `widget`) and, in the widget form, exactly
+  one delivery: `result` (`structuredContent`, `content`, `_meta`, `isError`;
+  any other key is a parse error), `malformed_result` (any JSON but `null`) or
+  `loading: true`.
+- The response is `{widget, rendered, delivered}`.
+
+**With no server.** Leave out the URL:
+
+```bash
+cargo pmcp test run --widgets-dir ./widgets --scenarios states.visual.yaml
+```
+
+The run goes server-less when `--widgets-dir` is given or a scenario needs no
+server, says `Target: no MCP server (server-less run)`, and contacts no MCP
+server. A scenario that would need one is refused before it runs, with exit
+`2`: a step that talks to the server (`tool_call`, a list or read step, a
+tool-form `ui_open`, a `model_turn` with a `preview_script`), or a `ui://`
+widget when `--widgets-dir` is not given (an `.html` path widget needs
+neither). Without `--widgets-dir` and
+without a server-less scenario, a run with no URL fails as it always did
+(`Either a URL or --server must be specified`, exit `1`).
+
+The shipped example is the Podcast Coach widget harness, eleven states of one
+episode card (long title, long show name, long matched list, markup in text,
+no artwork, dead image URL, RTL title, empty, malformed, failed, loading):
+
+```bash
+cd cargo-pmcp
+cargo pmcp test run --widgets-dir examples/fixtures/visual/widgets \
+  --scenarios examples/fixtures/visual/episode-states.visual.yaml
+# totals: 22 passed, 0 failed, ... 22 executed; exit 0
+```
+
+**By hand, in the preview.** The same file drives the preview:
+
+```bash
+cargo pmcp preview --widgets-dir examples/fixtures/visual/widgets \
+  --scenarios examples/fixtures/visual/episode-states.visual.yaml
+```
+
+With no URL the preview starts without a server (`MCP Server: none`); it never
+shows a connection error, and any server call is refused with `no MCP server
+configured`. The page lists every server-less `ui_open` step of the file by
+step name in a **Synthetic result** selector; **Deliver** renders the chosen
+one through `automation.renderSynthetic`, the path a test run uses. Other
+steps are ignored: the preview is not a runner. Step through the states, then
+change the width and direction with the controls described under
+[Host environment](#host-environment). With a server, put the URL first:
+`--scenarios` takes several files, so `cargo pmcp preview --scenarios a.yaml
+http://localhost:3000` would read the URL as a scenario file. Write
+`cargo pmcp preview http://localhost:3000 --scenarios a.yaml`, or repeat
+`--scenarios` for each file.
+
+### Host environment
+
+A host gives a widget a width, a theme and a text direction. A scenario can set
+all three; a scenario that sets none runs as before:
+
+```yaml
+name: Episode card, narrow, dark, right to left
+viewport: { width: 320 }   # height is optional; 100 to 4096 CSS pixels
+theme: dark                # light or dark
+dir: rtl                   # ltr or rtl
+steps: ...
+```
+
+They apply once, before the first step, and only to scenarios with UI steps
+(elsewhere they are a validation error). If the host cannot apply them, the
+scenario is refused. In Chrome:
+
+- **Width.** The preview sizes the widget's frame element, the way a host
+  constrains its iframe, so the widget's `window.innerWidth` is the width. The
+  host context reports it as `containerDimensions` only when a width (or
+  height) is set; with none, the host context is unchanged.
+- **Theme.** The same light or dark theme the preview's theme toggle sets.
+- **Direction.** The widget document's `<html>` element gets `dir="rtl"` (or
+  `ltr`). Direction travels only as that attribute plus the host context's
+  `locale`: neither the MCP Apps host context nor ChatGPT's `window.openai`
+  defines a direction key, so the preview does not invent one (a widget that
+  read a preview-only key would pass here and fail on every host). A locale
+  whose language is written right to left (he, ar, fa, ur) implies `rtl`
+  unless a direction is given.
+
+In the preview, `cargo pmcp preview <url> --width 320 --dir rtl` starts with
+those values (`--width` takes 100 to 4096). The page has a width selector next
+to the locale picker (full width, 320, 390, 700 or a custom value) and an
+LTR/RTL toggle; both change the open widget live, without reloading it. The
+light/dark toggle is the one the preview always had. An RTL `--locale` implies
+`rtl` unless `--dir` is given.
+
+> **The width presets are provisional.** 320, 390 and 700 px are guesses at a
+> narrow phone, a wide phone and a chat column. Nobody has yet measured the
+> inline width or the `containerDimensions` that claude.ai and ChatGPT really
+> give a widget, so these presets are unmeasured. Do not treat a pass at 390
+> as a pass on a host. In the default preview window the widget area is about
+> 582 px wide, so a 700 px frame is wider than the area and the area scrolls.
 
 ### Writing scenarios
 
@@ -665,16 +808,18 @@ Write the test in prose first, then turn it into steps. The rules:
 - **"When X is drawn again, does it show saved"** becomes `ui_observe_states`
   with an `equals` assertion on `current`.
 
-The eight UI operation types, and the response each gives its assertions:
+The nine UI operation types, and the response each gives its assertions:
 
 | `type` | Fields | Response |
 |---|---|---|
 | `ui_open` | `tool`, `arguments`, `ready` | `{tool, rendered}`: calls the tool, renders its widget, waits until the `ready` selector matches exactly one element |
+| `ui_open` (widget form) | `widget`, `arguments`, one of `result` / `malformed_result` / `loading`, `ready` | `{widget, rendered, delivered}`: renders the widget and delivers the given result with no tool call; see [Synthetic results](#synthetic-results-and-server-less-runs) |
 | `ui_tap` | `target`, `with` | `{tapped, x, y}`: clicks the one element `target` resolves to, then waits for the bridge to settle |
 | `ui_observe_states` | `target`, `with`, `attr` | `{states, current}`: every value the attribute took, recorded in the page as it changed (never polled) |
 | `ui_observe_attr` | `target`, `with`, `attr` | `{value}`: the attribute's current value |
 | `ui_observe_text` | `target`, `with` | `{text}`: the element's text |
 | `ui_observe_bridge` | `method` | `{origin, method, count, messages, tool_calls_after_last}`: the widget's bridge messages for one method |
+| `ui_layout` | `target`, `with`, `checks`, `viewport` | `{width, height, count, findings, truncated}`: read-only layout checks in the widget frame; see [Layout testing](#layout-testing) |
 | `model_turn` | `say`, `preview_script` | `{said, simulated, reply, tool_calls}`: preview replays `preview_script` as host tool calls; no model is called |
 | `judge` | `question` | none: a question only a real host or a person can answer |
 
@@ -779,6 +924,95 @@ the run exits 2 until you fill it in. Every seeded selector carries a comment
 that it may match more than one element. A widget that could not be read keeps
 its step, with the read error in a comment and a warning on stderr.
 
+### Layout testing
+
+A `ui_layout` step measures the live widget in its frame and reports what
+would look broken to a user. It is read-only: it never changes the document,
+its styles, the scroll position or the focus.
+
+```yaml
+viewport: { width: 320 }
+steps:
+  - name: layout at 320
+    operation:
+      type: ui_layout
+      target: card                 # optional: a selector name, exactly one match
+      checks:
+        - { check: root_overflow }
+        - { check: interactive_visible }
+        - { check: tap_targets, min_tap_px: 24 }
+        - { check: clamp, target: title, max_lines: 2 }
+        - { check: accessible_names }
+  - name: layout at 700
+    operation:
+      type: ui_layout
+      viewport: { width: 700 }     # this step only; the scenario's size comes back after it
+      checks:
+        - { check: interactive_visible }
+```
+
+The checks run over the `target` element (a selector name, filled from `with`,
+that must match exactly one element) or over the whole widget document. An
+interactive element is a rendered `a[href]`, `button`, `input` (not hidden),
+`select`, `textarea`, `summary`, editable element, element with a `tabindex`
+other than `-1`, or element with a widget `role` (button, link, checkbox,
+radio, switch, tab, menuitem, option, textbox).
+
+| `check` | Fields | Finds |
+|---|---|---|
+| `root_overflow` | none | The scope is wider than its box (`scrollWidth > clientWidth`). The outermost elements that cross its left or right edge are listed (up to 10), except those inside an intentional scroller or clip (an ancestor whose `overflow-x` is not `visible`); with none found, the scope itself is the finding |
+| `interactive_visible` | none | An interactive element cut off by an ancestor whose `overflow` is `hidden` or `clip`, or lying left or right of the frame outside a horizontal scroller. Only left and right count as outside the frame, since a widget may be taller than its frame. A part counts once at least 1 CSS pixel is cut off |
+| `tap_targets` | `min_tap_px` (1 to 200) | An interactive element whose smaller side is below `min_tap_px` CSS pixels |
+| `clamp` | `target`, `max_lines` (1 to 100) | An element of the `target` selector name (at least one must match) whose content is taller than `max_lines` lines, by more than 1 px. A line is the computed `line-height`, or the first line box when it is `normal` |
+| `accessible_names` | none | An interactive element with no accessible name. This is an **approximation** of the accessible-name computation: it looks at `aria-labelledby`, `aria-label`, associated labels, a submit/button/reset input's value, text content, a contained image's `alt`, `title` and `placeholder`, in that order. It is not the full algorithm, so treat a finding as a lead rather than an accessibility audit |
+
+**Thresholds are explicit.** `min_tap_px` and `max_lines` have no defaults: a
+check that needs one and lacks it, or has it out of range, makes the scenario
+fail to load, and so does a step with no check. A layout step fires only on
+what its author asked about.
+
+**Findings.** Each finding is `{check, element, detail, measured, limit}`, with
+`element` a short description such as `button[data-testid="save"] "Save"` and
+`measured`/`limit` numbers (CSS pixels or lines). At most 50 are returned
+(`count` is how many were found and `truncated` says whether some were left
+out), and their strings are cleaned of control and bidi characters and capped
+at 120 characters. A scope `target` that matches nothing is a
+`selector_error`; for a `clamp` target that matches nothing, the message says
+"expected exactly 1" although the clamp target needs only at least one.
+
+**Warnings or failures.** Without `--strict` a finding never fails a step: the
+step passes and the run prints a warning, `layout: step '<name>': N
+finding(s): ...` (the first five). With `cargo pmcp test run --strict` a step
+with findings fails with the assertion `layout findings (--strict)`, the cascade
+blocks the steps after it, and the run exits `1`. `--strict` changes nothing
+else, so a run with no `ui_layout` step behaves the same with or without it.
+A failing layout step gets its evidence (screenshot, DOM, bridge log) through
+the ordinary `--artifacts` policy; there is no separate screenshot flag.
+
+**Worked example.** The acceptance pair ships with the tests:
+`cargo-pmcp/examples/fixtures/visual/layout-broken.visual.yaml` and
+`layout-fixed.visual.yaml`, identical except for the widget. Each opens a card
+with a 50-character title from a synthetic result (no server) and checks it at
+the scenario's 320 px and at 700 px.
+
+```bash
+cd cargo-pmcp
+cargo pmcp test run --widgets-dir examples/fixtures/visual/widgets \
+  --scenarios examples/fixtures/visual/layout-broken.visual.yaml --strict
+# layout at 320 fails: interactive_visible button[data-testid="save"] "Save",
+# 296 px cut off by the card; 1 passed, 1 failed, 2 blocked; exit 1
+cargo pmcp test run --widgets-dir examples/fixtures/visual/widgets \
+  --scenarios examples/fixtures/visual/layout-fixed.visual.yaml --strict
+# 4 passed, both layout steps report count 0; exit 0
+```
+
+Without `--strict` the broken card passes (exit `0`) with one layout warning.
+`cargo run -p cargo-pmcp --example visual_layout` runs both and prints
+`broken: exit 1` and `fixed: exit 0`. Both legs also run in the CI
+`visual-scenarios` job. The same caveat applies as for
+[Host environment](#host-environment): 320 and 700 are provisional widths, so a
+pass at a preset is a pass at that width, not on a host.
+
 ### Statuses and the cascade
 
 | Status | Meaning |
@@ -802,6 +1036,8 @@ never counts as a pass.
 | `0` | Every executed step passed, and at least one step executed (`real_host_only` steps do not change it) | Nothing |
 | `1` | A step failed or was blocked | The app: it did not do what the scenario says |
 | `2` | A selector error, a scenario that does not parse, a runner setup failure, or nothing ran (no scenario file, or no step executed on preview) | The test or its setup |
+
+With `--strict`, a `ui_layout` step with findings fails, so the run exits `1`.
 
 A run that tests nothing never passes: a mistyped `--scenarios` path, an empty
 directory, or a file whose every step is `real_host_only` exits `2`. The rule
@@ -860,6 +1096,9 @@ reads it through the host page, never the widget):
 | `now()` | The host page's clock |
 | `modelContext()` | The latest `ui/update-model-context` as `{params, t}`, or `null` |
 | `hostCallsDone()` | How many host tool runs have finished; a driver waits for it to advance after clicking run |
+| `renderSynthetic(spec)` | Renders a widget and delivers a synthetic result, malformed result or loading state through the host's one tool-result delivery function; counted in `hostCallsDone()` |
+| `setEnvironment(env)` | Applies `{width, height, theme?, dir?}` to the open widget live (sizes `null` mean fill the container) |
+| `environment()` | The current `{width, height, theme, dir, locale}` (`dir` is the effective direction, including one a locale implies) |
 
 The bridge log records both directions (widget requests and host responses),
 each entry carrying `seq`, `t` and `epoch`.
