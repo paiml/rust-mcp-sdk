@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use crate::proxy::{McpRequestError, ToolCallResult, ToolInfo};
-use crate::server::{AppState, TextDirection};
+use crate::server::{AppState, SyntheticEntry, TextDirection};
 
 /// Configuration response
 #[derive(Serialize)]
@@ -34,6 +34,11 @@ pub struct ConfigResponse {
     /// Direction of the widget document (G-130-R3-02); omitted when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dir: Option<TextDirection>,
+    /// Synthetic tool results the page lists for delivery (G-130-R3-03);
+    /// omitted when there are none, so a default preview's config is
+    /// unchanged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub synthetic: Vec<SyntheticEntry>,
 }
 
 /// OAuth configuration exposed to the browser.
@@ -99,6 +104,7 @@ fn config_response(config: &crate::server::PreviewConfig) -> ConfigResponse {
         oauth_config,
         frame_width: config.frame_width,
         dir: config.dir,
+        synthetic: config.synthetic.clone(),
     }
 }
 
@@ -610,6 +616,42 @@ mod tests {
         assert!(
             body.get("frame_width").is_none(),
             "width stays unset: {body}"
+        );
+    }
+
+    /// G-130-R3-03 (130-29): `/api/config` carries `synthetic` only when the
+    /// preview has entries, so a default preview's config body is unchanged;
+    /// with entries it is the list of `{label, spec}` in order.
+    #[test]
+    fn config_omits_synthetic_when_empty() {
+        let body = serde_json::to_value(config_response(&crate::server::PreviewConfig::default()))
+            .unwrap();
+        let obj = body.as_object().expect("a JSON object");
+        assert!(
+            obj.contains_key("widget_sandbox"),
+            "positive control: the body carries its usual keys: {body}"
+        );
+        assert!(!obj.contains_key("synthetic"), "no synthetic: {body}");
+
+        let entry = |label: &str, delivery: &str| crate::server::SyntheticEntry {
+            label: label.to_string(),
+            spec: json!({"source": {"uri": "ui://app/episode"}, "arguments": {}, "delivery": delivery}),
+        };
+        let replay = crate::server::PreviewConfig {
+            synthetic: vec![
+                entry("long title", "result"),
+                entry("malformed", "malformed"),
+            ],
+            ..Default::default()
+        };
+        let body = serde_json::to_value(config_response(&replay)).unwrap();
+        assert_eq!(
+            body["synthetic"],
+            json!([
+                {"label": "long title", "spec": {"source": {"uri": "ui://app/episode"}, "arguments": {}, "delivery": "result"}},
+                {"label": "malformed", "spec": {"source": {"uri": "ui://app/episode"}, "arguments": {}, "delivery": "malformed"}}
+            ]),
+            "{body}"
         );
     }
 

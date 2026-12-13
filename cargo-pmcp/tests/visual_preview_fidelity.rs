@@ -42,7 +42,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use fixture_server::{start_fixture, FailMode, Fixture, SAVE_FAILURE_TEXT};
-use mcp_preview::{OAuthPreviewConfig, PreviewConfig, PreviewMode, PreviewServer, TextDirection};
+use mcp_preview::{
+    OAuthPreviewConfig, PreviewConfig, PreviewMode, PreviewServer, SyntheticEntry, TextDirection,
+};
 use mcp_tester::visual::{launch_for_tests, ChromeUiDriver};
 use mcp_tester::visual_core::{
     BridgeLogSlice, EntryKind, HostEnvironment, LogEntry, SelectorError, SelectorErrorKind,
@@ -1881,5 +1883,209 @@ async fn preview_width_and_dir_controls_update_widget_live() {
     assert_eq!(state["custom"], json!("640"), "{state}");
 
     assert_eq!(host_epoch(&driver).await, epoch, "no reload");
+    driver.close().await.expect("close Chrome");
+}
+
+/// The episode widget's root, the stable hook every replay test reads.
+const EPISODE_ROOT: &str = r#"[data-testid="episode"]"#;
+
+/// A preview entry labelled `label` whose spec is `open`'s host spec, built
+/// the way `cargo pmcp preview --scenarios` builds one.
+fn entry(label: &str, open: &SyntheticOpen) -> SyntheticEntry {
+    SyntheticEntry {
+        label: label.to_string(),
+        spec: open.host_spec(),
+    }
+}
+
+/// A preview with NO MCP server (a dead URL), the shipped fixture widgets and
+/// `entries` in its synthetic selector, and a Chrome driver with the host page
+/// open. The driver opens the episode widget in its loading state first, so
+/// it has a widget document to follow when the PAGE reloads the widget.
+async fn replay_preview(entries: Vec<SyntheticEntry>) -> Option<ChromeUiDriver> {
+    let mut driver = probe_preview_with(PreviewConfig {
+        synthetic: entries,
+        ..probe_config()
+    })
+    .await?;
+    driver
+        .open_synthetic(
+            &synthetic("ui://app/episode", json!({}), SyntheticDelivery::Loading),
+            r#"[data-testid="episode"][data-state="loading"][data-input]"#,
+        )
+        .await
+        .expect("open the episode widget");
+    Some(driver)
+}
+
+/// The synthetic panel as the page shows it once its config is loaded: the
+/// panel's `hidden`, and each option's text and value.
+async fn synthetic_panel(driver: &ChromeUiDriver) -> Value {
+    driver
+        .host_eval(
+            "(async () => { await window.previewRuntime.initDone; \
+             const s = document.getElementById('synthetic-select'); \
+             const panel = s ? s.closest('.synthetic-panel') : null; \
+             return { present: !!s, hidden: panel ? panel.hidden : null, \
+             display: panel ? getComputedStyle(panel).display : null, \
+             options: s ? Array.from(s.options).map((o) => ({ text: o.textContent, value: o.value })) : [] }; })()",
+        )
+        .await
+        .expect("read the synthetic panel")
+}
+
+/// Choose the entry labelled `label` in the page's selector and click Deliver,
+/// as a person would; wait until the page has finished that delivery
+/// (`hostCallsDone` moved past its value before the click).
+async fn deliver_entry(driver: &ChromeUiDriver, label: &str) {
+    let before = driver
+        .host_eval(&format!(
+            "(async () => {{ await window.previewRuntime.initDone; \
+             const s = document.getElementById('synthetic-select'); \
+             const o = Array.from(s.options).find((x) => x.textContent === {}); \
+             if (!o) throw new Error('no such entry'); \
+             const before = window.previewRuntime.automation.hostCallsDone(); \
+             s.value = o.value; s.dispatchEvent(new Event('change')); \
+             document.getElementById('synthetic-deliver').click(); return before; }})()",
+            json!(label)
+        ))
+        .await
+        .unwrap_or_else(|e| panic!("deliver {label}: {e:#}"));
+    let before = before.as_u64().unwrap_or(0);
+    let done = wait_host(
+        driver,
+        "window.previewRuntime.automation.hostCallsDone()",
+        |v| v.as_u64().unwrap_or(0) > before,
+    )
+    .await;
+    assert!(
+        done.as_u64().unwrap_or(0) > before,
+        "the delivery of {label} did not finish: hostCallsDone {done}, before {before}"
+    );
+}
+
+/// The live widget's `attr` at `css` once it equals `want` (or the last value
+/// read); a read that fails while the page swaps the document is retried.
+async fn wait_widget_attr(driver: &mut ChromeUiDriver, css: &str, attr: &str, want: &str) -> Value {
+    let deadline = Instant::now() + POLL_TIMEOUT;
+    loop {
+        let value = driver.attr(css, attr).await.unwrap_or(Value::Null);
+        if value == json!(want) || Instant::now() >= deadline {
+            return value;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The live widget's text at `css` once it contains `needle` (or the last
+/// text read); a read that fails while the page swaps the document is retried.
+async fn wait_widget_text(driver: &mut ChromeUiDriver, css: &str, needle: &str) -> String {
+    let deadline = Instant::now() + POLL_TIMEOUT;
+    loop {
+        let text = driver.text(css).await.unwrap_or_default();
+        if text.contains(needle) || Instant::now() >= deadline {
+            return text;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// G-130-R3-03 (130-29): a preview given synthetic entries lists them by label
+/// in `#synthetic-select`, and Deliver renders the chosen one through the CI
+/// delivery path (`automation.renderSynthetic`): a malformed entry, then a
+/// result entry, each reaching the episode widget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn preview_synthetic_selector_delivers_chosen_entry() {
+    let long_title = synthetic(
+        "ui://app/episode",
+        json!({}),
+        SyntheticDelivery::Result(json!({"structuredContent": {"episode": {
+            "title": "A long episode title that keeps its last words END-OF-LONG-TITLE",
+            "show": "Rustacean Station",
+            "matches": []
+        }}})),
+    );
+    let malformed = synthetic(
+        "ui://app/episode",
+        json!({}),
+        SyntheticDelivery::Malformed(json!({"structuredContent": "oops"})),
+    );
+    let Some(mut driver) = replay_preview(vec![
+        entry("long title", &long_title),
+        entry("malformed", &malformed),
+    ])
+    .await
+    else {
+        return;
+    };
+    let panel = synthetic_panel(&driver).await;
+    assert_eq!(panel["present"], json!(true), "{panel}");
+    assert_eq!(panel["hidden"], json!(false), "the panel is shown: {panel}");
+    assert_ne!(panel["display"], json!("none"), "{panel}");
+    let texts: Vec<Value> = panel["options"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|o| o["text"].clone())
+        .collect();
+    assert_eq!(
+        texts,
+        vec![json!("long title"), json!("malformed")],
+        "one option per entry, labelled: {panel}"
+    );
+
+    deliver_entry(&driver, "malformed").await;
+    assert_eq!(
+        wait_widget_attr(&mut driver, EPISODE_ROOT, "data-state", "malformed").await,
+        json!("malformed"),
+        "the malformed entry reached the widget"
+    );
+
+    deliver_entry(&driver, "long title").await;
+    let title =
+        wait_widget_text(&mut driver, r#"[data-testid="title"]"#, "END-OF-LONG-TITLE").await;
+    assert!(
+        title.contains("END-OF-LONG-TITLE"),
+        "the long-title entry reached the widget: {title:?}"
+    );
+    assert_eq!(
+        wait_widget_attr(&mut driver, EPISODE_ROOT, "data-state", "ok").await,
+        json!("ok")
+    );
+    driver.close().await.expect("close Chrome");
+}
+
+/// G-130-R3-03, T-130-111 (130-29): an entry label is scenario-file text and
+/// reaches the host page only as text: a markup label shows literally in the
+/// selector, and neither listing nor delivering it runs anything in the host
+/// page (positive control: the detector sees a payload written as markup).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn preview_synthetic_label_rendered_as_text() {
+    let label = payload("synthetic-label");
+    let open = synthetic(
+        "ui://app/episode",
+        json!({}),
+        SyntheticDelivery::Result(json!({"structuredContent": {"episode": null}})),
+    );
+    let Some(mut driver) = replay_preview(vec![entry(&label, &open)]).await else {
+        return;
+    };
+    let panel = synthetic_panel(&driver).await;
+    assert_eq!(
+        panel["options"][0]["text"],
+        json!(label),
+        "the label is literal option text: {panel}"
+    );
+    deliver_entry(&driver, &label).await;
+    assert_eq!(
+        wait_widget_attr(&mut driver, EPISODE_ROOT, "data-state", "empty").await,
+        json!("empty"),
+        "positive control: the hostile-labelled entry was delivered"
+    );
+    assert_eq!(pwned(&driver).await, "[]", "a label ran as markup");
+    assert_detector_sees_control(&driver).await;
     driver.close().await.expect("close Chrome");
 }

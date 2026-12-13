@@ -71,6 +71,24 @@ pub enum TextDirection {
     Rtl,
 }
 
+/// One synthetic tool result the preview page lists for delivery
+/// (G-130-R3-03): `cargo pmcp preview --scenarios` builds one per server-less
+/// `ui_open` step of a scenario file.
+///
+/// The page shows `label` as text in its selector and, when the entry is
+/// delivered, hands `spec` to `automation.renderSynthetic`, the path a CI run
+/// uses.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SyntheticEntry {
+    /// What the selector shows (the scenario step's name). Rendered as text,
+    /// never as markup.
+    pub label: String,
+    /// The host spec of `mcp_tester`'s `SyntheticOpen::host_spec()`:
+    /// `{source: {uri} | {html}, arguments, delivery, result?, raw?}`.
+    /// mcp-preview does not interpret it beyond passing it to the page.
+    pub spec: serde_json::Value,
+}
+
 /// Configuration for the preview server
 #[derive(Debug, Clone)]
 pub struct PreviewConfig {
@@ -122,6 +140,10 @@ pub struct PreviewConfig {
     /// leaves it to the locale: a locale whose language is written right to
     /// left (he, ar, fa, ur) implies `rtl`, any other sets no `dir` at all.
     pub dir: Option<TextDirection>,
+    /// Synthetic tool results the page lists for delivery (G-130-R3-03).
+    /// Empty (the default) hides the page's synthetic panel and leaves
+    /// `/api/config` unchanged.
+    pub synthetic: Vec<SyntheticEntry>,
 }
 
 impl Default for PreviewConfig {
@@ -139,6 +161,7 @@ impl Default for PreviewConfig {
             widget_sandbox: true,
             frame_width: None,
             dir: None,
+            synthetic: Vec::new(),
         }
     }
 }

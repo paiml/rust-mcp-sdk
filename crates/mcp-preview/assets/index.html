@@ -396,6 +396,27 @@
       font-size: 12px;
     }
 
+    /* Synthetic results from `cargo pmcp preview --scenarios`
+       (G-130-R3-03). Hidden unless the config lists entries; the class rule
+       below would otherwise override the hidden attribute. */
+    .synthetic-panel[hidden] {
+      display: none;
+    }
+
+    .synthetic-panel select {
+      max-width: 260px;
+    }
+
+    .synthetic-panel button {
+      padding: 4px 10px;
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-size: 12px;
+      cursor: pointer;
+    }
+
     /* Live widget width and text direction (G-130-R3-01, G-130-R3-02).
        The direction toggle is shaped like the theme toggle. */
     .dir-toggle {
@@ -1267,6 +1288,11 @@
         </div>
       </div>
       <div class="env-controls">
+        <div class="env-control synthetic-panel" id="synthetic-panel" hidden>
+          <label for="synthetic-select">Synthetic result</label>
+          <select id="synthetic-select" title="Synthetic tool results from the --scenarios files: one per server-less ui_open step, labelled by step name"></select>
+          <button type="button" id="synthetic-deliver" title="Render the chosen synthetic result in its widget, as a scenario run does">Deliver</button>
+        </div>
         <div class="env-control">
           <label>Display Mode</label>
           <select id="display-mode">
@@ -2148,6 +2174,9 @@
     class PreviewRuntime {
       constructor() {
         this.tools = [];
+        // Synthetic results listed for delivery (G-130-R3-03), from the
+        // config's `synthetic`; empty hides the panel.
+        this.syntheticEntries = [];
         this.selectedTool = null;
         this.toolInput = {};
         this.toolOutput = null;
@@ -2254,6 +2283,7 @@
         this.setupBridgeToggle();
         this.setupDevToolsTabs();
         this.setupEnvironmentControls();
+        this.setupSyntheticPanel();
         this.setupExecuteButton();
         this.setupReconnectButton();
         await this.loadConfig();
@@ -2284,6 +2314,8 @@
           if (config.dir != null) env.dir = config.dir;
           if (Object.keys(env).length) this.applyEnvironment(env);
           else this.syncEnvironmentControls();
+
+          this.showSyntheticEntries(config.synthetic);
 
           if (config.initial_tool) {
             this.initialTool = config.initial_tool;
@@ -2322,6 +2354,38 @@
         } catch (e) {
           console.error('Failed to load config:', e);
         }
+      }
+
+      // List the config's synthetic results (`cargo pmcp preview --scenarios`,
+      // G-130-R3-03) in #synthetic-select and show the panel; with none the
+      // panel stays hidden. A label is scenario-file text, so each option is
+      // built with textContent, never markup (CR-02, T-130-111).
+      showSyntheticEntries(entries) {
+        this.syntheticEntries = Array.isArray(entries) ? entries : [];
+        if (this.syntheticEntries.length === 0) return;
+        const options = this.syntheticEntries.map((entry, i) => {
+          const option = document.createElement('option');
+          option.value = String(i);
+          option.textContent = String(entry && entry.label);
+          return option;
+        });
+        document.getElementById('synthetic-select').replaceChildren(...options);
+        document.getElementById('synthetic-panel').hidden = false;
+      }
+
+      // Deliver the chosen synthetic result through automation.renderSynthetic,
+      // the one path a CI run uses (130-23), so a state looks the same by hand
+      // and in CI. The label reaches the event log as text.
+      setupSyntheticPanel() {
+        document.getElementById('synthetic-deliver').addEventListener('click', () => {
+          const index = Number(document.getElementById('synthetic-select').value);
+          const entry = this.syntheticEntries[index];
+          if (!entry) return;
+          this.logEvent('syntheticDelivered', { label: String(entry.label) });
+          this.automation.renderSynthetic(entry.spec).catch((e) => {
+            this.logEvent('error', { message: `synthetic delivery failed: ${e && e.message}` });
+          });
+        });
       }
 
       // Show `locale` in the #locale control, adding an option for it when the

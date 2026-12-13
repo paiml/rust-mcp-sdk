@@ -69,6 +69,7 @@ pub async fn execute(
         widget_sandbox: !unsandboxed_widget,
         frame_width: width,
         dir,
+        synthetic: Vec::new(),
     };
 
     if unsandboxed_widget {
