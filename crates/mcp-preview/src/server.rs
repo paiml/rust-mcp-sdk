@@ -358,7 +358,7 @@ fn print_banner(config: &PreviewConfig) {
     );
     println!(
         "\x1b[1;36m║\x1b[0m  MCP Server: \x1b[1;32m{:<30}\x1b[0m   \x1b[1;36m║\x1b[0m",
-        truncate_url(&config.mcp_url, 30)
+        banner_server(&config.mcp_url)
     );
     if let Some(ref widgets_dir) = config.widgets_dir {
         println!(
@@ -389,6 +389,17 @@ fn print_banner(config: &PreviewConfig) {
     );
     println!("\x1b[1;36m╚══════════════════════════════════════════════════╝\x1b[0m");
     println!();
+}
+
+/// The banner's MCP Server value: the URL (truncated to the 30-column cell),
+/// or `none (no MCP server)` for a server-less preview (an empty URL,
+/// G-130-R3-03), so the banner never shows a blank server.
+fn banner_server(mcp_url: &str) -> String {
+    if mcp_url.is_empty() {
+        "none (no MCP server)".to_string()
+    } else {
+        truncate_url(mcp_url, 30)
+    }
 }
 
 fn truncate_url(url: &str, max_len: usize) -> String {
@@ -428,6 +439,22 @@ mod tests {
         ));
         assert!(!origin_matches_host("null", "127.0.0.1:8765"));
         assert!(!origin_matches_host("http://127.0.0.1:8765", ""));
+    }
+
+    /// G-130-R3-03 (130-29): a server-less preview's banner names no server
+    /// instead of a blank cell; a URL is shown as before.
+    #[test]
+    fn banner_server_names_serverless_preview() {
+        assert_eq!(banner_server(""), "none (no MCP server)");
+        assert_eq!(
+            banner_server("http://localhost:3000"),
+            "http://localhost:3000",
+            "positive control: a URL is shown unchanged"
+        );
+        assert_eq!(
+            banner_server(&"x".repeat(40)),
+            format!("{}...", "x".repeat(27))
+        );
     }
 
     #[test]

@@ -331,6 +331,20 @@ impl McpProxy {
         self.auth_header.read().is_some()
     }
 
+    /// Refuse every server call when no MCP server is configured (an empty
+    /// base URL: `cargo pmcp preview --widgets-dir` or `--scenarios` without
+    /// a URL, G-130-R3-03, T-130-112). Checked before any request is built,
+    /// so a server-less preview makes no network request at all, rather than
+    /// posting to a relative or default URL.
+    fn configured(&self) -> Result<(), McpRequestError> {
+        if self.base_url.is_empty() {
+            return Err(McpRequestError::Other(anyhow::anyhow!(
+                "no MCP server configured"
+            )));
+        }
+        Ok(())
+    }
+
     /// Get the next request ID
     fn next_id(&self) -> u64 {
         self.request_id.fetch_add(1, Ordering::Relaxed)
@@ -370,6 +384,8 @@ impl McpProxy {
     /// Fast path: read lock checks if session exists.
     /// Slow path: write lock re-checks, then performs initialize handshake.
     async fn ensure_initialized(&self) -> Result<()> {
+        self.configured()?;
+
         // Fast path: session already initialized
         {
             let guard = self.session.read().await;
@@ -444,6 +460,7 @@ impl McpProxy {
         method: &str,
         params: Option<Value>,
     ) -> Result<Value, McpRequestError> {
+        self.configured()?;
         let request = JsonRpcRequest {
             jsonrpc: "2.0",
             method: method.to_string(),
@@ -476,6 +493,7 @@ impl McpProxy {
     ///
     /// Notifications do not expect a response from the server.
     async fn send_notification(&self, method: &str) -> Result<()> {
+        self.configured()?;
         let notification = JsonRpcNotification {
             jsonrpc: "2.0",
             method: method.to_string(),
@@ -617,6 +635,7 @@ impl McpProxy {
         session_id: Option<&str>,
         protocol_version: Option<&str>,
     ) -> Result<RawForwardResult, McpRequestError> {
+        self.configured()?;
         let mut req_builder = self.mcp_post().body(body);
 
         // Forward MCP session headers from the WASM client
@@ -652,6 +671,47 @@ impl McpProxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// G-130-R3-03, T-130-112 (130-29): with no MCP server configured (an
+    /// empty URL) every server call is refused with `no MCP server
+    /// configured` before any request is built; a configured but dead URL
+    /// fails differently, with a connection error (positive control: the
+    /// refusal is the empty-URL branch, not any failure).
+    #[tokio::test]
+    async fn proxy_without_url_refuses_without_network() {
+        let none = McpProxy::new("");
+        let refusals = [
+            none.list_tools().await.map(|_| ()),
+            none.list_resources().await.map(|_| ()),
+            none.call_tool("t", json!({})).await.map(|_| ()),
+            none.read_resource("ui://app/x").await.map(|_| ()),
+            none.forward_raw("{}".into(), None, None).await.map(|_| ()),
+        ];
+        for refusal in refusals {
+            let err = refusal.expect_err("an empty URL is refused");
+            assert!(
+                matches!(err, McpRequestError::Other(_)),
+                "a plain refusal, not an auth status: {err}"
+            );
+            assert_eq!(err.to_string(), "no MCP server configured");
+        }
+        assert!(!none.is_connected().await, "no session was set up");
+        assert!(
+            none.send_notification("notifications/initialized")
+                .await
+                .is_err(),
+            "a notification is refused too"
+        );
+
+        let dead = McpProxy::new("http://127.0.0.1:9/mcp");
+        let err = dead.list_tools().await.expect_err("nothing answers port 9");
+        let text = err.to_string();
+        assert!(!text.is_empty(), "positive control: an error is reported");
+        assert!(
+            !text.contains("no MCP server configured"),
+            "a configured URL is tried, so it fails with a connection error: {text}"
+        );
+    }
 
     #[test]
     fn proxy_tool_call_result_carries_is_error() {

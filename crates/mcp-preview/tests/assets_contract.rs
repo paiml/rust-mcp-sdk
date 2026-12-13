@@ -857,3 +857,93 @@ fn assets_ready_signal_names_its_document() {
         "an unstamped wrapper signal would let the wait accept any document"
     );
 }
+
+/// The HTML-parsing sinks a slice of page code that handles scenario-file
+/// text must not use.
+const MARKUP_SINKS: [&str; 6] = [
+    "innerHTML",
+    "outerHTML",
+    "insertAdjacentHTML",
+    "document.write(",
+    "DOMParser",
+    "createContextualFragment",
+];
+
+/// G-130-R3-03, T-130-111/T-130-112 (130-29): the synthetic panel exists once
+/// and starts hidden; its options are built with `createElement` and
+/// `textContent` and the fill, the deliver handler and the server-less session
+/// start parse no string as markup; the deliver handler's only delivery call
+/// is `automation.renderSynthetic`; the server-less branch is guarded by an
+/// empty `mcp_url`.
+#[test]
+fn assets_synthetic_panel_and_serverless_start() {
+    assert_is_host_page();
+    assert_eq!(host_count(r#"id="synthetic-select""#), 1);
+    assert_eq!(host_count(r#"id="synthetic-deliver""#), 1);
+    let panel = host_slice(r#"<div class="env-control synthetic-panel""#, "</div>");
+    assert!(
+        panel.contains(r#"id="synthetic-panel" hidden>"#),
+        "the panel starts hidden: {panel}"
+    );
+    assert!(
+        host_count(".synthetic-panel[hidden]") == 1,
+        "the class rule must not override the hidden attribute"
+    );
+
+    let fill = host_slice("showSyntheticEntries(entries) {", "\n      }\n");
+    assert!(
+        fill.contains("document.createElement('option')") && fill.contains("textContent"),
+        "positive control: the options are built as elements with text: {fill}"
+    );
+    let deliver = host_slice("setupSyntheticPanel() {", "\n      }\n");
+    let serverless = host_slice("async initServerlessSession() {", "\n      }\n");
+    assert!(
+        serverless.contains("textContent") && serverless.contains("setStatus(true,"),
+        "positive control: the server-less start writes its note as text: {serverless}"
+    );
+    for (name, slice) in [
+        ("showSyntheticEntries", fill),
+        ("setupSyntheticPanel", deliver),
+        ("initServerlessSession", serverless),
+    ] {
+        for sink in MARKUP_SINKS {
+            assert!(!slice.contains(sink), "{name} uses `{sink}`");
+        }
+    }
+    assert!(
+        !serverless.contains("/api/tools"),
+        "the server-less start must not ask for tools"
+    );
+
+    assert_eq!(
+        deliver.matches("renderSynthetic(").count(),
+        1,
+        "the deliver handler calls renderSynthetic once: {deliver}"
+    );
+    assert!(
+        deliver.contains("this.automation.renderSynthetic(entry.spec)"),
+        "the deliver handler uses the frozen automation member: {deliver}"
+    );
+    for other in [
+        "deliverToolResult(",
+        "loadResourceWidget(",
+        "loadWidget(",
+        "sendWidgetNotification(",
+    ] {
+        assert!(
+            !deliver.contains(other),
+            "the deliver handler calls {other} directly"
+        );
+    }
+
+    assert_eq!(
+        host_count("this.serverless = config.mcp_url === '';"),
+        1,
+        "the server-less flag comes from an empty mcp_url"
+    );
+    let session = host_slice("async initSession() {", "try {");
+    assert!(
+        session.contains("if (this.serverless)") && session.contains("initServerlessSession()"),
+        "initSession branches to the server-less start before fetching anything: {session}"
+    );
+}

@@ -1903,11 +1903,16 @@ fn entry(label: &str, open: &SyntheticOpen) -> SyntheticEntry {
 /// open. The driver opens the episode widget in its loading state first, so
 /// it has a widget document to follow when the PAGE reloads the widget.
 async fn replay_preview(entries: Vec<SyntheticEntry>) -> Option<ChromeUiDriver> {
-    let mut driver = probe_preview_with(PreviewConfig {
+    replay_preview_with(PreviewConfig {
         synthetic: entries,
         ..probe_config()
     })
-    .await?;
+    .await
+}
+
+/// [`replay_preview`] booted from `config`.
+async fn replay_preview_with(config: PreviewConfig) -> Option<ChromeUiDriver> {
+    let mut driver = probe_preview_with(config).await?;
     driver
         .open_synthetic(
             &synthetic("ui://app/episode", json!({}), SyntheticDelivery::Loading),
@@ -2087,5 +2092,144 @@ async fn preview_synthetic_label_rendered_as_text() {
     );
     assert_eq!(pwned(&driver).await, "[]", "a label ran as markup");
     assert_detector_sees_control(&driver).await;
+    driver.close().await.expect("close Chrome");
+}
+
+/// The shipped episode-states scenario's entries, built as `cargo pmcp preview
+/// --scenarios` builds them: `TestScenario::synthetic_opens` (the conversion
+/// the CI runner uses), labelled by step name, each spec its host spec.
+fn episode_state_entries() -> Vec<SyntheticEntry> {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/fixtures/visual/episode-states.visual.yaml");
+    let mut scenario =
+        mcp_tester::scenario::TestScenario::from_yaml_file(&path).expect("parse episode-states");
+    scenario
+        .resolve_widget_paths(path.parent().expect("a parent dir"))
+        .expect("resolve widget paths");
+    scenario
+        .synthetic_opens()
+        .expect("the shared conversion")
+        .iter()
+        .map(|(label, open)| entry(label, open))
+        .collect()
+}
+
+/// The host page's session start as the user sees it: the status text and
+/// dot, the tool list's text, and the URIs of the listed resources.
+async fn session_start(driver: &ChromeUiDriver) -> Value {
+    driver
+        .host_eval(
+            "(async () => { const rt = window.previewRuntime; await rt.initDone; \
+             return { status: document.getElementById('status-text').textContent, \
+             dot: document.getElementById('status-dot').className, \
+             tools: document.getElementById('tool-list').textContent.trim(), \
+             serverless: rt.serverless, \
+             resources: (rt.uiResources || []).map((r) => r.uri) }; })()",
+        )
+        .await
+        .expect("read the session start")
+}
+
+/// G-130-R3-03, T-130-112 (130-29): a preview with NO MCP server (an empty
+/// URL, `cargo pmcp preview --widgets-dir --scenarios`) says so instead of
+/// reporting a connection error, lists the disk widgets, and delivers the
+/// shipped scenario's states, built through the shared conversion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn preview_serverless_page_has_no_connection_error() {
+    let entries = episode_state_entries();
+    assert_eq!(entries.len(), 11, "the eleven episode states");
+    let Some(mut driver) = replay_preview_with(PreviewConfig {
+        mcp_url: String::new(),
+        synthetic: entries,
+        ..probe_config()
+    })
+    .await
+    else {
+        return;
+    };
+    let start = session_start(&driver).await;
+    let status = start["status"].as_str().unwrap_or_default();
+    assert!(status.contains("No MCP server"), "{start}");
+    assert!(!status.contains("Error:"), "no error status: {start}");
+    assert!(
+        start["dot"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("connected")
+            && !start["dot"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("disconnected"),
+        "{start}"
+    );
+    let tools = start["tools"].as_str().unwrap_or_default();
+    assert!(!tools.contains("Error"), "no error row: {start}");
+    assert!(!tools.contains("Failed to connect"), "{start}");
+    assert!(
+        tools.contains("No MCP server"),
+        "the tool list says why: {start}"
+    );
+    assert_eq!(start["serverless"], json!(true), "{start}");
+    assert!(
+        start["resources"]
+            .as_array()
+            .is_some_and(|r| r.contains(&json!("ui://app/episode"))),
+        "the disk widgets are listed: {start}"
+    );
+    let panel = synthetic_panel(&driver).await;
+    assert_eq!(
+        panel["options"].as_array().map(Vec::len),
+        Some(11),
+        "{panel}"
+    );
+
+    deliver_entry(&driver, "7 open a right-to-left title").await;
+    let title = wait_widget_text(&mut driver, r#"[data-testid="title"]"#, "פרק").await;
+    assert!(title.contains("פרק"), "the RTL state rendered: {title:?}");
+
+    deliver_entry(&driver, "10 open a failed tool result").await;
+    assert_eq!(
+        wait_widget_attr(&mut driver, EPISODE_ROOT, "data-state", "error").await,
+        json!("error"),
+        "the failed state rendered"
+    );
+    let status = wait_widget_text(
+        &mut driver,
+        r#"[data-testid="status"]"#,
+        "Search backend unavailable",
+    )
+    .await;
+    assert!(status.contains("Search backend unavailable"), "{status:?}");
+    driver.close().await.expect("close Chrome");
+}
+
+/// G-130-R3-03 (130-29): with a server URL and no `--scenarios`, the session
+/// start is what it was before this plan: a dead server's error reaches the
+/// tool list, the status is the usual one, and the synthetic panel stays
+/// hidden (positive control for the server-less branch).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn preview_with_url_unchanged_session_start() {
+    let Some(driver) = probe_preview().await else {
+        return;
+    };
+    let start = session_start(&driver).await;
+    let tools = start["tools"].as_str().unwrap_or_default();
+    assert!(
+        tools.starts_with("Error: "),
+        "the connection error reaches the tool list as before: {start}"
+    );
+    let status = start["status"].as_str().unwrap_or_default();
+    assert!(
+        status.starts_with("Connected (0 tools, "),
+        "the status line is the one this path always set: {start}"
+    );
+    assert!(!status.contains("No MCP server"), "{start}");
+    assert_eq!(start["serverless"], json!(false), "{start}");
+    let panel = synthetic_panel(&driver).await;
+    assert_eq!(panel["hidden"], json!(true), "{panel}");
+    assert_eq!(panel["display"], json!("none"), "{panel}");
+    assert_eq!(panel["options"], json!([]), "{panel}");
     driver.close().await.expect("close Chrome");
 }

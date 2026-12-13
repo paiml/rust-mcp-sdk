@@ -2177,6 +2177,9 @@
         // Synthetic results listed for delivery (G-130-R3-03), from the
         // config's `synthetic`; empty hides the panel.
         this.syntheticEntries = [];
+        // True when the preview has no MCP server (an empty mcp_url:
+        // `cargo pmcp preview --widgets-dir/--scenarios` without a URL).
+        this.serverless = false;
         this.selectedTool = null;
         this.toolInput = {};
         this.toolOutput = null;
@@ -2323,6 +2326,9 @@
           if (config.mcp_url) {
             this.mcpUrl = config.mcp_url;
           }
+          // No MCP server at all (G-130-R3-03): initSession skips the tool
+          // list and says so, instead of reporting a connection error.
+          this.serverless = config.mcp_url === '';
 
           // Mode and protocol keys
           this.mode = config.mode || 'standard';
@@ -2404,6 +2410,10 @@
       }
 
       async initSession() {
+        if (this.serverless) {
+          await this.initServerlessSession();
+          return;
+        }
         try {
           const [toolsResponse, resourcesResponse] = await Promise.all([
             this.apiFetch('/api/tools'),
@@ -2486,6 +2496,33 @@
           this.showWidgetError('Failed to connect to MCP server. Check that the server is running.');
           document.getElementById('tool-list').innerHTML =
             `<div class="empty-state">Failed to connect to MCP server</div>`;
+        }
+      }
+
+      // The session start of a preview with no MCP server (G-130-R3-03,
+      // T-130-112): no tools/list (the proxy would refuse it), a status that
+      // says plainly there is no server, and the disk widgets from
+      // --widgets-dir, the first loaded as usual. Text only (CR-02).
+      async initServerlessSession() {
+        const note = 'No MCP server: widgets from --widgets-dir and synthetic results only';
+        this.tools = [];
+        const row = document.createElement('div');
+        row.className = 'empty-state';
+        row.textContent = note;
+        document.getElementById('tool-list').replaceChildren(row);
+        try {
+          const resourcesData = await (await this.apiFetch('/api/resources')).json();
+          this.uiResources = Array.isArray(resourcesData.resources) ? resourcesData.resources : [];
+          this.renderResourcePicker();
+          if (this.uiResources.length > 0) {
+            await this.loadResourceWidget(this.uiResources[0].uri);
+          } else {
+            this.showWidgetPlaceholder('No widgets in --widgets-dir: deliver a synthetic result to render one.');
+          }
+          this.setStatus(true, note);
+        } catch (e) {
+          this.setStatus(false, 'Preview server unreachable');
+          this.showWidgetError('Could not read the widgets from the preview server.');
         }
       }
 
