@@ -823,13 +823,15 @@ fn assets_environment_controls() {
     assert_eq!(host_count(r#"class="theme-toggle""#), 1);
 }
 
-/// 130-27: the host waits for the NEW widget document's ready signal before it
-/// delivers a tool input and result. The frame's window survives srcdoc
-/// navigations, so the previous document's `ui/notifications/initialized`,
-/// still queued when the wait begins, used to resolve it and the delivery was
-/// lost with the old document (a 1-in-6 flake of the synthetic tests). The
-/// wrapper stamps its signal with its document's epoch, and only that stamp
-/// resolves the wait.
+/// 130-27, G-130-R4-01 (130-31): the host tells the NEW widget document's
+/// messages from the previous one's by a stamp. The frame's window survives
+/// srcdoc navigations, so the previous document's messages, still queued when
+/// a wait begins, used to resolve it and the delivery was lost with the old
+/// document (a 1-in-6 flake of the synthetic tests). The wrapper's first
+/// message is `preview/document-start`, carrying its document's epoch, and
+/// only the loaded document's stamp opens the handshake gate. The stamp is no
+/// longer a `ui/notifications/initialized`, so it cannot pass for an App's
+/// handshake.
 #[test]
 fn assets_ready_signal_names_its_document() {
     assert_is_host_page();
@@ -843,19 +845,72 @@ fn assets_ready_signal_names_its_document() {
         deliver.contains("const docEpoch = this.widgetEpoch;"),
         "the wait must capture the epoch of the document it loaded"
     );
+    let gate = host_slice("waitForWidgetHandshake(docEpoch) {", "\n      }\n");
     assert!(
-        deliver.contains("msg.params._meta[DOC_EPOCH_META] === docEpoch"),
-        "only the loaded document's stamp may resolve the wait"
+        gate.contains("msg.params._meta[DOC_EPOCH_META] === docEpoch"),
+        "only the loaded document's stamp may open the gate"
     );
     let wrapper = host_slice("wrapWidgetHtml(html) {", "</html>`;");
     assert!(
-        wrapper.contains("method: 'ui/notifications/initialized', params: { _meta: { ${JSON.stringify(DOC_EPOCH_META)}: ${Number(this.widgetEpoch)} } }"),
-        "the wrapper's ready signal must carry its document's epoch stamp"
+        wrapper.contains("method: 'preview/document-start', params: { _meta: { ${JSON.stringify(DOC_EPOCH_META)}: ${Number(this.widgetEpoch)} } }"),
+        "the wrapper's document-start stamp must carry its document's epoch"
     );
     assert!(
-        !wrapper.contains("method: 'ui/notifications/initialized', params: {} }"),
-        "an unstamped wrapper signal would let the wait accept any document"
+        wrapper.contains("method: 'preview/")
+            && !wrapper.contains("method: 'ui/notifications/initialized'"),
+        "the wrapper must not send an initialized of its own: only an App's handshake may"
     );
+}
+
+/// G-130-R4-01 (130-31), T-130-114/T-130-115: tool input and tool result reach
+/// a widget only after its App's handshake. There is one gate,
+/// `waitForWidgetHandshake`, defined once and called once, from
+/// `deliverToolResult`, which keeps no timer of its own. The gate opens on the
+/// first `ui/notifications/initialized` after the loaded document's
+/// `preview/document-start`, or after one 3000 ms deadline that logs
+/// `handshakeTimeout`. The stamp is the first script of the wrapper's head,
+/// ahead of the import map and the wrapper App.
+#[test]
+fn assets_tool_data_waits_for_widget_handshake() {
+    assert_is_host_page();
+    assert_eq!(
+        host_count("waitForWidgetHandshake("),
+        2,
+        "the gate must be defined once and called once"
+    );
+    let deliver = host_slice("async deliverToolResult(", "\n      }\n");
+    assert!(
+        deliver.contains("this.waitForWidgetHandshake("),
+        "deliverToolResult must wait through the handshake gate"
+    );
+    assert!(
+        !deliver.contains("setTimeout("),
+        "deliverToolResult must keep no timer of its own: the gate owns the one deadline"
+    );
+    let gate = host_slice("waitForWidgetHandshake(docEpoch) {", "\n      }\n");
+    for needle in [
+        "'ui/notifications/initialized'",
+        "'preview/document-start'",
+        "DOC_EPOCH_META",
+        "handshakeTimeout",
+        "3000",
+        "if (!fromWidget(",
+    ] {
+        assert!(gate.contains(needle), "the gate lacks {needle}:\n{gate}");
+    }
+    let wrapper = host_slice("wrapWidgetHtml(html) {", "</html>`;");
+    let stamp = wrapper
+        .find("method: 'preview/document-start'")
+        .expect("the wrapper posts preview/document-start");
+    for later in ["${importMap}", "${bridgeScript}", "${openaiStub}"] {
+        let at = wrapper
+            .find(later)
+            .unwrap_or_else(|| panic!("positive control: {later} is in the wrapper"));
+        assert!(
+            stamp < at,
+            "the document-start stamp must precede {later} in the wrapper head"
+        );
+    }
 }
 
 /// The HTML-parsing sinks a slice of page code that handles scenario-file

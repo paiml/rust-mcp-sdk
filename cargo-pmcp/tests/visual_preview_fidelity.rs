@@ -2233,3 +2233,351 @@ async fn preview_with_url_unchanged_session_start() {
     assert_eq!(panel["options"], json!([]), "{panel}");
     driver.close().await.expect("close Chrome");
 }
+
+// =============================================================================
+// G-130-R4-01 (130-31): tool data only after the widget's handshake
+// =============================================================================
+
+/// The recording script every handshake widget carries: a classic body script
+/// that writes, as space-separated tokens in `data-order` on the
+/// `[data-testid="hs"]` root, the first time it sees each of three messages
+/// from `window.parent`: `init-response` (a response whose `result` has a
+/// `hostContext` key), `tool-input` and `tool-result`. The tool result also
+/// sets `data-rendered`.
+macro_rules! hs_recorder {
+    () => {
+        r#"<script>
+  (function () {
+    const root = document.querySelector('[data-testid="hs"]');
+    const seen = new Set();
+    function note(token) {
+      if (seen.has(token)) return;
+      seen.add(token);
+      const prev = root.getAttribute('data-order');
+      root.setAttribute('data-order', prev ? prev + ' ' + token : token);
+    }
+    window.addEventListener('message', (e) => {
+      if (e.source !== window.parent) return;
+      const m = e.data;
+      if (!m || typeof m !== 'object') return;
+      const isResponse = m.id !== undefined && m.id !== null && m.method === undefined;
+      if (isResponse && m.result && typeof m.result === 'object' && 'hostContext' in m.result) {
+        note('init-response');
+      } else if (m.method === 'ui/notifications/tool-input') {
+        note('tool-input');
+      } else if (m.method === 'ui/notifications/tool-result') {
+        note('tool-result');
+        root.setAttribute('data-rendered', '');
+      }
+    });
+  })();
+</script>"#
+    };
+}
+
+/// A handshake probe with no SDK of its own: the preview's wrapper App does
+/// the handshake.
+const HS_RAW_WIDGET: &str = concat!(
+    "<!doctype html><html><body>\n<main data-testid=\"hs\"></main>\n",
+    hs_recorder!(),
+    "\n</body></html>"
+);
+
+/// The same probe with its own ext-apps App. The CDN import makes the wrapper
+/// skip its App, and the import map redirects it to the bundled runtime.
+const HS_OWN_APP_WIDGET: &str = concat!(
+    "<!doctype html><html><body>\n<main data-testid=\"hs\"></main>\n",
+    hs_recorder!(),
+    r#"
+<script type="module">
+  import { App } from 'https://esm.sh/@modelcontextprotocol/ext-apps@1.7.5';
+  const app = new App({ name: 'hs', version: '1.0.0' });
+  app.ontoolresult = () => {};
+  await app.connect();
+</script>
+</body></html>"#
+);
+
+/// A probe that never handshakes: the text below makes the wrapper's own-App
+/// detection skip its App, and the page has none.
+const HS_NO_APP_WIDGET: &str = concat!(
+    "<!doctype html><html><body>\n<!-- mentions _requestHandlers but runs no App -->\n",
+    "<main data-testid=\"hs\"></main>\n",
+    hs_recorder!(),
+    "\n</body></html>"
+);
+
+/// The handshake probe's root and its ready selector (a tool result arrived).
+const HS_ROOT: &str = r#"[data-testid="hs"]"#;
+const HS_READY: &str = r#"[data-testid="hs"][data-rendered]"#;
+
+/// The handshake steps, in the order the MCP Apps spec requires.
+const HS_LABELS: [&str; 5] = [
+    "initialize",
+    "init-response",
+    "initialized",
+    "tool-input",
+    "tool-result",
+];
+
+/// The (label, seq) of each handshake step present in the CURRENT widget
+/// document's host bridge log, in [`HS_LABELS`] order: the widget's first
+/// `ui/initialize` request, the host's first response to it, the widget's
+/// first `ui/notifications/initialized` that carries no document-epoch stamp
+/// (the App's own), and the host's first tool-input and tool-result.
+async fn handshake_order(driver: &ChromeUiDriver) -> Vec<(String, u64)> {
+    let js = "(() => { const a = window.previewRuntime.automation; const ep = a.epoch(); \
+        const es = a.since(0).entries.filter((e) => e.epoch === ep); \
+        const stamped = (e) => !!(e.raw && e.raw.params && e.raw.params._meta \
+          && e.raw.params._meta['pmcp-preview/document-epoch'] !== undefined); \
+        const first = (p) => { const e = es.find(p); return e ? e.seq : null; }; \
+        const marks = [ \
+          ['initialize', first((e) => e.incoming && e.kind === 'request' && e.method === 'ui/initialize')], \
+          ['init-response', first((e) => !e.incoming && e.kind === 'response' && e.method === 'ui/initialize')], \
+          ['initialized', first((e) => e.incoming && e.method === 'ui/notifications/initialized' && !stamped(e))], \
+          ['tool-input', first((e) => !e.incoming && e.method === 'ui/notifications/tool-input')], \
+          ['tool-result', first((e) => !e.incoming && e.method === 'ui/notifications/tool-result')], \
+        ]; \
+        return marks.filter((m) => m[1] !== null); })()";
+    let marks = driver
+        .host_eval(js)
+        .await
+        .expect("read the handshake order");
+    marks
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            (
+                m[0].as_str().unwrap_or_default().to_string(),
+                m[1].as_u64().unwrap_or(0),
+            )
+        })
+        .collect()
+}
+
+/// The seq of every host-to-widget tool-data message (`ui/toolInput`,
+/// `ui/notifications/tool-input`, `ui/toolResult`,
+/// `ui/notifications/tool-result`) in the CURRENT widget document.
+async fn tool_data_seqs(driver: &ChromeUiDriver) -> Vec<u64> {
+    let js = "(() => { const a = window.previewRuntime.automation; const ep = a.epoch(); \
+        const data = ['ui/toolInput', 'ui/notifications/tool-input', 'ui/toolResult', 'ui/notifications/tool-result']; \
+        return a.since(0).entries.filter((e) => e.epoch === ep && !e.incoming && data.includes(e.method)) \
+          .map((e) => e.seq); })()";
+    let seqs = driver.host_eval(js).await.expect("read the tool-data seqs");
+    seqs.as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_u64)
+        .collect()
+}
+
+/// Fail unless the current document's bridge log shows the spec's order
+/// (initialize < response < initialized < tool-input < tool-result), every
+/// tool-data message follows the App's initialized, and the widget itself saw
+/// the init response before the tool input and the tool result.
+async fn assert_handshake_order(driver: &mut ChromeUiDriver, case: &str) {
+    let order = handshake_order(driver).await;
+    let labels: Vec<&str> = order.iter().map(|(l, _)| l.as_str()).collect();
+    let increasing = order.windows(2).all(|w| w[0].1 < w[1].1);
+    assert!(
+        labels == HS_LABELS && increasing,
+        "{case}: the host bridge log must show {HS_LABELS:?} in strictly increasing seq, found {order:?}"
+    );
+    let initialized = order[2].1;
+    let data = tool_data_seqs(driver).await;
+    assert!(
+        !data.is_empty() && data.iter().all(|s| *s > initialized),
+        "{case}: every tool-data message must follow the App's initialized (seq {initialized}): {data:?}"
+    );
+    let seen = driver
+        .attr(HS_ROOT, "data-order")
+        .await
+        .expect("read the widget's data-order");
+    let seen = seen.as_str().unwrap_or_default();
+    assert!(
+        seen.starts_with("init-response tool-input tool-result"),
+        "{case}: the widget saw the host's messages in the order {seen:?}"
+    );
+}
+
+/// The type of every entry in the host page's events log, in order.
+async fn host_event_types(driver: &ChromeUiDriver) -> anyhow::Result<Vec<String>> {
+    let types = driver
+        .host_eval(
+            "Array.from(document.querySelectorAll('#events-log .event-type'), (e) => e.textContent)",
+        )
+        .await?;
+    Ok(types
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|t| t.as_str().unwrap_or_default().to_string())
+        .collect())
+}
+
+/// A server-less preview (a dead MCP URL) serving `widget` as `ui://app/hs`
+/// from a temporary `widgets_dir`, and a Chrome driver with the host page
+/// open. The directory lives as long as the returned guard.
+async fn hs_serverless_preview(widget: &str) -> Option<(tempfile::TempDir, ChromeUiDriver)> {
+    let dir = tempfile::tempdir().expect("temp widgets dir");
+    std::fs::write(dir.path().join("hs.html"), widget).expect("write the widget");
+    let (_url, driver) = boot_preview_with(PreviewConfig {
+        mcp_url: "http://127.0.0.1:9/mcp".into(),
+        port: 0,
+        widgets_dir: Some(dir.path().to_path_buf()),
+        widget_sandbox: true,
+        ..PreviewConfig::default()
+    })
+    .await?;
+    Some((dir, driver))
+}
+
+/// The synthetic open every handshake test renders.
+fn hs_synthetic_open() -> SyntheticOpen {
+    synthetic(
+        "ui://app/hs",
+        json!({"q": 1}),
+        SyntheticDelivery::Result(json!({"structuredContent": {"ok": true}})),
+    )
+}
+
+/// Render `widget` synthetically with no server and assert the handshake order.
+async fn hs_synthetic_case(widget: &str, case: &str) {
+    let Some((_dir, mut driver)) = hs_serverless_preview(widget).await else {
+        return;
+    };
+    driver
+        .open_synthetic(&hs_synthetic_open(), HS_READY)
+        .await
+        .expect("render the handshake probe");
+    assert_handshake_order(&mut driver, case).await;
+    driver.close().await.expect("close Chrome");
+}
+
+/// Wait until the epoch has moved past `before` and the live widget matches
+/// [`HS_READY`]; a read that fails while the page swaps documents is retried.
+async fn wait_hs_ready_after(driver: &mut ChromeUiDriver, before: u64) {
+    let deadline = Instant::now() + POLL_TIMEOUT;
+    loop {
+        let epoch = host_epoch(driver).await.as_u64().unwrap_or(0);
+        let ready = driver.count(HS_READY).await.unwrap_or(0);
+        if epoch > before && ready == 1 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the by-hand run never rendered the probe in a new document (epoch {epoch}, before {before}, ready {ready})"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Serve `widget` as the fixture's `ui://app/shortlist`, open it through the
+/// real `show_shortlist` call (the tool form), then run the tool again by hand
+/// (the Execute flow), asserting the handshake order after each.
+async fn hs_server_backed_case(widget: &str, case: &str) {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start a fresh fixture");
+    let dir = tempfile::tempdir().expect("temp widgets dir");
+    std::fs::write(dir.path().join("shortlist.html"), widget).expect("write the widget");
+    let Some((_url, mut driver)) = boot_preview_with(PreviewConfig {
+        mcp_url: fixture.url.clone(),
+        port: 0,
+        widgets_dir: Some(dir.path().to_path_buf()),
+        widget_sandbox: true,
+        ..PreviewConfig::default()
+    })
+    .await
+    else {
+        return;
+    };
+    driver
+        .open("show_shortlist", &json!({}), HS_READY)
+        .await
+        .expect("open the probe through show_shortlist");
+    assert_handshake_order(&mut driver, &format!("{case} (tool form)")).await;
+
+    let before = host_epoch(&driver).await.as_u64().unwrap_or(0);
+    host_run_tool(&driver, "show_shortlist", "{}").await;
+    wait_hs_ready_after(&mut driver, before).await;
+    assert_handshake_order(&mut driver, &format!("{case} (by hand)")).await;
+    driver.close().await.expect("close Chrome");
+}
+
+/// G-130-R4-01 (130-31): on the synthetic path, with the wrapper's App doing
+/// the handshake, the widget receives its tool input and result only after
+/// the host answered its `ui/initialize` and the App sent
+/// `ui/notifications/initialized`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn handshake_precedes_tool_data_synthetic_wrapper_app() {
+    hs_synthetic_case(HS_RAW_WIDGET, "synthetic, wrapper App").await;
+}
+
+/// G-130-R4-01 (130-31): the synthetic path with the widget's own ext-apps App.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn handshake_precedes_tool_data_synthetic_own_app() {
+    hs_synthetic_case(HS_OWN_APP_WIDGET, "synthetic, own App").await;
+}
+
+/// G-130-R4-01 (130-31): the server-backed path (a real `show_shortlist` call
+/// through the tool form, then the by-hand Execute flow) with the widget's own
+/// ext-apps App.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn handshake_precedes_tool_data_server_backed_own_app() {
+    hs_server_backed_case(HS_OWN_APP_WIDGET, "server-backed, own App").await;
+}
+
+/// G-130-R4-01 (130-31): the server-backed path with the wrapper's App.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn handshake_precedes_tool_data_server_backed_wrapper_app() {
+    hs_server_backed_case(HS_RAW_WIDGET, "server-backed, wrapper App").await;
+}
+
+/// G-130-R4-01 (130-31), T-130-115: a widget whose App never handshakes is
+/// still delivered, late, after the one deadline, and the host logs a
+/// `handshakeTimeout` event. The tool result still follows the document's
+/// `preview/document-start` stamp.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn handshake_timeout_still_delivers_and_logs() {
+    let Some((_dir, mut driver)) = hs_serverless_preview(HS_NO_APP_WIDGET).await else {
+        return;
+    };
+    driver
+        .open_synthetic(&hs_synthetic_open(), HS_READY)
+        .await
+        .expect("the result is still delivered");
+    let types = host_event_types(&driver)
+        .await
+        .expect("read the host events log");
+    assert!(
+        types.iter().any(|t| t == "handshakeTimeout"),
+        "a widget that never handshakes must log handshakeTimeout: {types:?}"
+    );
+    let seqs = driver
+        .host_eval(
+            "(() => { const a = window.previewRuntime.automation; const ep = a.epoch(); \
+             const es = a.since(0).entries.filter((e) => e.epoch === ep); \
+             const f = (p) => { const e = es.find(p); return e ? e.seq : null; }; \
+             return { start: f((e) => e.incoming && e.method === 'preview/document-start'), \
+                      result: f((e) => !e.incoming && e.method === 'ui/notifications/tool-result') }; })()",
+        )
+        .await
+        .expect("read the stamp and result seqs");
+    let start = seqs["start"].as_u64();
+    let result = seqs["result"].as_u64();
+    assert!(
+        matches!((start, result), (Some(s), Some(r)) if r > s),
+        "the tool result must follow the document's preview/document-start: {seqs}"
+    );
+    driver.close().await.expect("close Chrome");
+}

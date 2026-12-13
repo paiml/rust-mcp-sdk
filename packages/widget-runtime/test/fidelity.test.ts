@@ -407,3 +407,42 @@ describe('AppBridge ui/openLink', () => {
     expect(open).toHaveBeenCalledWith('https://example.com/a?b=1', '_blank', 'noopener,noreferrer');
   });
 });
+
+// =============================================================================
+// App.connect handshake (G-130-R4-01, 130-31)
+// =============================================================================
+
+describe('App.connect handshake', () => {
+  it('App.connect sends ui/notifications/initialized after the initialize result', async () => {
+    const { parent } = installWidgetWithParent(answerInitialize);
+    const app = new App({ name: 'hs', version: '1.0.0' });
+    await app.connect();
+    await flush();
+
+    const initialized = parent.posted.filter((m) => m.method === 'ui/notifications/initialized');
+    expect(initialized).toHaveLength(1);
+    expect(initialized[0]).toMatchObject({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    expect(initialized[0].id).toBeUndefined();
+    const initAt = parent.posted.findIndex((m) => m.method === 'ui/initialize');
+    const initializedAt = parent.posted.indexOf(initialized[0]);
+    expect(initAt).toBeGreaterThanOrEqual(0);
+    expect(initializedAt).toBeGreaterThan(initAt);
+  });
+
+  it('App.connect sends no initialized when the host never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const { parent } = installWidgetWithParent(() => undefined);
+      const app = new App({ name: 'hs', version: '1.0.0' });
+      const connecting = app.connect();
+      // Fires the 2 s initialize timeout and drains the promise jobs it queues.
+      await vi.advanceTimersByTimeAsync(2000);
+      await connecting;
+
+      expect(parent.posted.some((m) => m.method === 'ui/initialize')).toBe(true);
+      expect(parent.posted.filter((m) => m.method === 'ui/notifications/initialized')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

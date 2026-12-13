@@ -1128,10 +1128,15 @@ var _App = class _App {
   }
   /**
    * Connect to the host by creating a PostMessageTransport to window.parent
-   * and sending the `ui/initialize` handshake.
+   * and performing the MCP Apps handshake, in the spec's order: send the
+   * `ui/initialize` request, receive the host's response, then send
+   * `ui/notifications/initialized`. Hosts deliver tool input and tool result
+   * only after that notification.
    *
-   * Gracefully degrades: if connect() times out (2 seconds), logs a warning
-   * and resolves anyway to allow standalone usage without a host.
+   * Gracefully degrades: if connect() times out (2 seconds) or the request
+   * fails, logs a warning and resolves anyway to allow standalone usage
+   * without a host. No `ui/notifications/initialized` is sent then: there is
+   * no host to tell.
    */
   async connect() {
     if (this._connected) {
@@ -1162,6 +1167,7 @@ var _App = class _App {
       if (result && typeof result === "object") {
         const r = result;
         this._hostContext = r.hostContext ?? result;
+        this._transport.notify("ui/notifications/initialized");
       } else {
         console.warn(
           "[App] Host did not respond to ui/initialize within 2s. Running in standalone mode (no host bridge)."

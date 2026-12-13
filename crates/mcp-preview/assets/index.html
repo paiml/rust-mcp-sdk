@@ -1450,9 +1450,10 @@
       return !!frame && !!event && event.source != null && event.source === frame.contentWindow;
     }
 
-    // The _meta key the widget wrapper stamps on its ui/notifications/initialized
-    // with the epoch of the document it was built for; deliverToolResult waits
-    // for the stamp of the document it loaded (130-27).
+    // The _meta key the widget wrapper stamps on its preview/document-start,
+    // the first message every widget document posts, with the epoch of the
+    // document it was built for. The handshake gate opens only after the
+    // stamp of the document deliverToolResult loaded (130-27, 130-31).
     const DOC_EPOCH_META = 'pmcp-preview/document-epoch';
 
     // Bridge log capacity. The display list keeps the latest entries for the
@@ -3153,8 +3154,9 @@
         this.bridgeDiagnostics.logOutgoingRaw(msg);
       }
 
-      // Messages the widget wrapper sends to the host: CSP violations and the
-      // ready signal. Accepted only from the current widget frame.
+      // Messages the widget frame sends to the host: CSP violations and its
+      // App's ui/notifications/initialized, the end of the handshake, logged
+      // as widgetReady. Accepted only from the current widget frame.
       setupWidgetMessages() {
         window.addEventListener('message', (event) => {
           if (!fromWidget(event)) return;
@@ -3429,6 +3431,44 @@
         return params;
       }
 
+      // The handshake gate (G-130-R4-01, T-130-114, T-130-115). Resolves once
+      // the widget document of epoch docEpoch has finished its MCP Apps
+      // handshake: on the first ui/notifications/initialized from the widget
+      // frame after that document's preview/document-start stamp. The stamp is
+      // the document's first message and messages from one source arrive in
+      // order, so an initialized after it belongs to that document. A stamp of
+      // any other epoch closes the gate again. A widget whose App never
+      // handshakes is released after one 3000 ms deadline from the load, with
+      // a handshakeTimeout event: delivered late, never lost. Called only by
+      // deliverToolResult.
+      waitForWidgetHandshake(docEpoch) {
+        return new Promise((resolve) => {
+          let started = false;
+          let timer = null;
+          let handler = null;
+          const finish = () => {
+            window.removeEventListener('message', handler);
+            clearTimeout(timer);
+            resolve();
+          };
+          window.addEventListener('message', handler = (event) => {
+            if (!fromWidget(event)) return;
+            const msg = event.data;
+            if (!msg || msg.jsonrpc !== '2.0') return;
+            if (msg.method === 'preview/document-start') {
+              started = !!(msg.params && msg.params._meta)
+                && msg.params._meta[DOC_EPOCH_META] === docEpoch;
+            } else if (started && msg.method === 'ui/notifications/initialized') {
+              finish();
+            }
+          });
+          timer = setTimeout(() => {
+            this.logEvent('handshakeTimeout', { epoch: docEpoch });
+            finish();
+          }, 3000);
+        });
+      }
+
       // Load a widget and hand it a tool input and (unless resultParams is
       // null) a tool result: the ONE delivery path for a host-run tool
       // result and a synthetic one (G-130-R3-03). `uri` is read through
@@ -3453,39 +3493,23 @@
           this.widgetCsp = null;
           this.loadWidget(html);
         }
-        // Listen for the NEW document's ui/notifications/initialized only
-        // after its srcdoc is set: the frame's contentWindow survives srcdoc
+        // Wait for the NEW document's handshake, listening only after its
+        // srcdoc is set: the frame's contentWindow survives srcdoc
         // navigations, so a listener added before the load would also accept
-        // the previous document's signal (130-23: a render right after the
+        // the previous document's messages (130-23: a render right after the
         // page loaded its first widget sent the result into the old one).
-        // The new document cannot signal before this runs: its scripts need a
+        // The new document cannot post before this runs: its scripts need a
         // task, and this continuation is a microtask.
         //
         // Listening late is not enough on its own (130-27): the previous
-        // document's signal can still be queued, posted but not yet
-        // dispatched, when this listener is added. The sending window cannot
-        // tell the two documents apart, so the wrapper stamps its signal with
-        // the epoch of the document it was built for (DOC_EPOCH_META) and
-        // only the new document's stamp resolves the wait. Real hosts deliver
-        // the tool input and result to the widget that is actually ready.
+        // document's messages can still be queued, posted but not yet
+        // dispatched, when the listener is added. So the handshake gate opens
+        // only on an App's initialized that follows the loaded document's own
+        // preview/document-start stamp (G-130-R4-01). Real hosts deliver the
+        // tool input and result after the widget's App has answered its
+        // ui/initialize handshake, never before.
         const docEpoch = this.widgetEpoch;
-        const readyPromise = new Promise((resolve) => {
-          let handler = null;
-          const done = () => {
-            window.removeEventListener('message', handler);
-            resolve();
-          };
-          window.addEventListener('message', handler = (event) => {
-            if (!fromWidget(event)) return;
-            const msg = event.data;
-            if (msg && msg.jsonrpc === '2.0' && msg.method === 'ui/notifications/initialized'
-                && msg.params && msg.params._meta && msg.params._meta[DOC_EPOCH_META] === docEpoch) {
-              done();
-            }
-          });
-          setTimeout(done, 3000);
-        });
-        await readyPromise;
+        await this.waitForWidgetHandshake(docEpoch);
 
         // Also send post-init notifications for widgets that listen for them
         this.sendWidgetNotification('ui/toolInput', 'ui/notifications/tool-input', toolInput);
@@ -3818,6 +3842,14 @@
 <html lang="${lang}"${dirAttr}>
 <head>
   <meta charset="UTF-8">${cspHead}
+  <script>
+    // The document's first message (G-130-R4-01): a classic script ahead of
+    // the import map and every module script, so it is posted before anything
+    // else this document sends. Messages from one window arrive in order, so
+    // the host's handshake gate knows any later initialized is this
+    // document's. The stamp names the epoch it was built for (130-27).
+    window.parent.postMessage({ jsonrpc: '2.0', method: 'preview/document-start', params: { _meta: { ${JSON.stringify(DOC_EPOCH_META)}: ${Number(this.widgetEpoch)} } } }, '*');
+  ${sc}
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   ${importMap}
   <style>
@@ -3844,13 +3876,6 @@ ${bridgeScript}
         else document.documentElement.removeAttribute('dir');
       }
     });
-
-    // Signal ready — always sent so the host resolves readyPromise
-    // regardless of whether the wrapper or the widget handled the handshake.
-    // The host logs widgetReady when it receives this. The _meta stamp names
-    // this document's epoch, so the host never mistakes the previous
-    // document's signal for this one's (130-27).
-    window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: { _meta: { ${JSON.stringify(DOC_EPOCH_META)}: ${Number(this.widgetEpoch)} } } }, '*');
   ${sc}
 </head>
 <body>
