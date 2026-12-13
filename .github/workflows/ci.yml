@@ -201,6 +201,18 @@ jobs:
   quality-gate:
     name: Quality Gate
     runs-on: ubuntu-latest
+    # Disk: `make quality-gate` fills this runner. Main's last green run
+    # (48225667561, 2026-12-09) ended with 16 GB free of 145 GB, and phase 130's
+    # larger build (Chrome driver, visual test binaries) ran out of space during
+    # the last leg, `test-fuzz-strict` (runs 49070589741 and 49125295905: "No
+    # space left on device"). Full debug info is most of target/; line tables
+    # keep file:line in panics and backtraces, and tests behave the same. CI
+    # only: a local `make quality-gate` is unchanged. The fuzz leg builds on
+    # nightly, release profile, into fuzz/target (its own workspace), so these
+    # two dev/test profile settings do not touch it.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     # Phase 75 Wave 5 / D-07: when adding PMAT here, pin via `cargo install pmat --version =3.15.0 --locked`
     # The pin matches .github/workflows/quality-badges.yml so badge and gate
     # semantics stay aligned. See .planning/phases/75-fix-pmat-issues/
