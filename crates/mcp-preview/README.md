@@ -140,7 +140,7 @@ Inspects the raw PostMessage traffic between the preview host and the widget ifr
 
 ### Standard Mode (default)
 
-Standard MCP Apps preview mode. The host provides an AppBridge that implements the ext-apps protocol (`ui/initialize`, `ui/toolResult`, `ui/teardown`). Widgets use the `@modelcontextprotocol/ext-apps` SDK's `App` class to communicate.
+Standard MCP Apps preview mode. The host provides an AppBridge that implements the ext-apps protocol (`ui/initialize`, `ui/notifications/tool-input`, `ui/notifications/tool-result`, `ui/teardown`). Widgets use the `@modelcontextprotocol/ext-apps` SDK's `App` class to communicate. The preview sends tool input and tool results under the spec names only, as claude.ai and ChatGPT do, so a widget that listens only for a short legacy tool-data name receives nothing in the preview, as on those hosts. Known difference: host-context changes are still sent under the short legacy name only, so an ext-apps widget that listens for the spec host-context name does not see them in the preview.
 
 ```bash
 mcp-preview --url http://localhost:3000 --open
