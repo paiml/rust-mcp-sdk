@@ -602,3 +602,5 @@ mod hostile;
 mod panel;
 #[path = "visual_preview_fidelity/synthetic.rs"]
 mod synthetic;
+#[path = "visual_preview_fidelity/tool_data.rs"]
+mod tool_data;

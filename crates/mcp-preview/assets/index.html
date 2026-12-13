@@ -3174,15 +3174,14 @@
         });
       }
 
-      // Send a notification to the widget iframe using both short and long method forms
-      sendWidgetNotification(shortMethod, longMethod, params) {
-        const fr = document.getElementById('widget-frame');
-        if (!fr || !fr.contentWindow) return;
-        for (const method of [shortMethod, longMethod]) {
-          const msg = { jsonrpc: '2.0', method, params };
-          fr.contentWindow.postMessage(msg, '*');
-          this.bridgeDiagnostics.logOutgoingRaw(msg);
-        }
+      // Send one tool-data notification to the widget frame under its MCP
+      // Apps spec name only, as claude.ai and ChatGPT do (G-130-R5-01). The
+      // preview no longer also sends the short legacy names: the bundled App
+      // maps both names to one handler, so sending both ran a widget's
+      // ontoolinput and ontoolresult twice per delivery. The bundled App
+      // still accepts the legacy names from other hosts.
+      sendWidgetNotification(method, params) {
+        this.postToWidget(method, params);
       }
 
       collectTabContent(tab) {
@@ -3511,12 +3510,13 @@
         const docEpoch = this.widgetEpoch;
         await this.waitForWidgetHandshake(docEpoch);
 
-        // Also send post-init notifications for widgets that listen for them
-        this.sendWidgetNotification('ui/toolInput', 'ui/notifications/tool-input', toolInput);
+        // Also send post-init notifications for widgets that listen for
+        // them: one each, under the spec names only (G-130-R5-01).
+        this.sendWidgetNotification('ui/notifications/tool-input', toolInput);
 
         // A loading state delivers the input and withholds the result.
         if (resultParams !== null) {
-          this.sendWidgetNotification('ui/toolResult', 'ui/notifications/tool-result', resultParams);
+          this.sendWidgetNotification('ui/notifications/tool-result', resultParams);
         }
 
         if (this.mode === 'chatgpt') {

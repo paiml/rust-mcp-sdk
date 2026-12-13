@@ -419,6 +419,54 @@ fn assets_synthetic_result_shares_tool_result_delivery() {
     );
 }
 
+/// G-130-R5-01 (130-37), T-130-126: the host page sends tool input and tool
+/// results under the spec names only, as real hosts do. It quotes neither
+/// short legacy tool-data name, and `sendWidgetNotification` takes one method
+/// and posts one message, so the bundled App (whose alias map routes both
+/// names to one handler) runs each handler once per delivery.
+#[test]
+fn assets_tool_data_uses_spec_names_only() {
+    assert_is_host_page();
+    assert!(
+        host_count("'ui/notifications/tool-result'") >= 1
+            && host_count("'ui/notifications/tool-input'") >= 1,
+        "positive control: the host page sends the spec tool-data names"
+    );
+    assert_eq!(
+        host_count("'ui/toolResult'"),
+        0,
+        "the host page must not send the short legacy tool-result name"
+    );
+    assert_eq!(
+        host_count("'ui/toolInput'"),
+        0,
+        "the host page must not send the short legacy tool-input name"
+    );
+    let send = host_slice("sendWidgetNotification(method, params) {", "\n      }\n");
+    let posts = send.matches("postMessage(").count() + send.matches("postToWidget(").count();
+    assert_eq!(
+        posts, 1,
+        "sendWidgetNotification must post exactly one message per call:\n{send}"
+    );
+    assert!(
+        !send.contains("for ("),
+        "sendWidgetNotification must not loop over method names:\n{send}"
+    );
+    let deliver = host_slice("async deliverToolResult(", "\n      }\n");
+    assert_eq!(
+        deliver.matches("this.sendWidgetNotification(").count(),
+        2,
+        "deliverToolResult sends one tool-input and one tool-result, nothing more"
+    );
+    assert!(
+        deliver.contains("this.sendWidgetNotification('ui/notifications/tool-input', toolInput)")
+            && deliver.contains(
+                "this.sendWidgetNotification('ui/notifications/tool-result', resultParams)"
+            ),
+        "deliverToolResult must send the spec names through the one-method sender"
+    );
+}
+
 #[test]
 fn assets_host_dom_contract() {
     assert_is_host_page();
