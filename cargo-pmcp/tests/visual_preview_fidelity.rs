@@ -441,7 +441,7 @@ async fn chatgpt_mode_call_tool_sandboxed() {
         "the stub's request id: {request:?}"
     );
     assert_eq!(responses_to(&log, request).len(), 1, "one answer: {log:?}");
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 
     // Standard mode: no host-injected window.openai, and nothing is saved.
     let Some((fixture, _url, mut driver)) =
@@ -454,7 +454,7 @@ async fn chatgpt_mode_call_tool_sandboxed() {
     let status = wait_text(&mut driver, PROBE_STATUS, |t| !t.is_empty()).await;
     assert_eq!(status, "no openai");
     assert!(fixture.state.calls_to("save_episode").is_empty());
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// Gap 4: the host logs its responses to widget requests, in the shared
@@ -483,7 +483,7 @@ async fn bridge_log_has_responses() {
     let log = driver.bridge_log(0).await.expect("bridge log");
     assert_eq!(log.dropped, 0, "nothing evicted");
     assert_answered_pairs(&log, 2).expect("every widget tools/call answered once");
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// 130-05's `_destroyed` guard and per-bridge epoch: a reply that arrives after
@@ -574,7 +574,7 @@ async fn reload_with_request_in_flight_not_delivered() {
                 .all(|e| e.method.as_deref() != Some("tools/call")),
         "the old request's reply was logged under the new epoch: {leaked:?}"
     );
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// D-12, gap 5: after two model-context updates, the host keeps only the
@@ -619,7 +619,7 @@ async fn model_context_panel_shows_latest() {
         !panel.contains("Lighthouse"),
         "panel keeps only the latest: {panel}"
     );
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// Gap 6: a widget request with a STRING id gets a response with the same id.
@@ -644,7 +644,7 @@ async fn string_id_request_answered() {
     let answers = responses_to(&log, request);
     assert_eq!(answers.len(), 1, "exactly one answer: {log:?}");
     assert_eq!(answers[0].raw["id"], id, "the wire id is the same string");
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// Gap 7 / control A: on both error paths the widget shows the server's text,
@@ -687,7 +687,7 @@ async fn control_a_error_text_reaches_widget() {
                 "an isError result: {raw}"
             ),
         }
-        driver.close().await.expect("close Chrome");
+        close_checked(driver).await;
     }
 }
 
@@ -769,7 +769,7 @@ async fn host_tool_result_notification_carries_is_error() {
         1,
         "exactly one save reached the server: {saves:?}"
     );
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// CR-02 (130-14, T-130-79): a hostile server's resource mimeType reaches the
@@ -827,7 +827,7 @@ async fn host_page_protocol_tab_renders_server_strings_inert() {
     );
 
     assert_detector_sees_control(&driver).await;
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// Wait until the host element `id`'s text contains `needle`, then return it.
@@ -951,7 +951,7 @@ async fn host_page_renders_server_strings_inert() {
     );
 
     assert_detector_sees_control(&driver).await;
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// A `javascript:` authorization endpoint in the reviewer's attack shape: run in
@@ -1113,7 +1113,7 @@ async fn host_page_oauth_login_refuses_non_web_endpoint() {
         .expect("parse the loopback URL");
     assert_eq!(origin, "http://127.0.0.1:9");
 
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// A widget with no SDK of its own (the preview's wrapper injects the bridge)
@@ -1268,7 +1268,7 @@ async fn synthetic_result_reaches_widget_without_server() {
         }),
         "an error result is flagged like a host-run one"
     );
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// G-130-R3-03 (130-23): a malformed result is delivered byte for byte as the
@@ -1300,7 +1300,7 @@ async fn synthetic_malformed_result_is_delivered_verbatim() {
         .await
         .expect("read data-state");
     assert_eq!(state, json!("malformed"));
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// G-130-R3-03 (130-23): a loading open delivers the tool input and no tool
@@ -1343,7 +1343,7 @@ async fn synthetic_loading_delivers_input_only() {
         .downcast_ref::<SelectorError>()
         .unwrap_or_else(|| panic!("a selector error, got {err:#}"));
     assert_eq!(selector.kind, SelectorErrorKind::NotFound, "{err:#}");
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// The probe widget's root, and its ready selector: the probe reports its
@@ -1498,7 +1498,7 @@ async fn environment_width_reaches_widget() {
         "a host-context change carries the new width: {dims:?}"
     );
     assert_eq!(host_epoch(&driver).await, epoch, "no reload");
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// G-130-R3-01 (130-25): with no environment set, the frame has no inline
@@ -1559,7 +1559,7 @@ async fn environment_default_leaves_frame_and_host_context_unchanged() {
         json!(""),
         "no dir attribute by default"
     );
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// G-130-R3-02 (130-25): a theme and a direction reach the widget through the
@@ -1611,7 +1611,7 @@ async fn environment_dir_and_theme_reach_widget() {
         json!("dark"),
         "an absent theme leaves the theme as it is"
     );
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// Choose `locale` in the host page's `#locale` control, as a person would,
@@ -1668,7 +1668,7 @@ async fn environment_rtl_locale_implies_rtl() {
         json!("ltr"),
         "an explicit direction wins over the locale"
     );
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// The value the host page's `#locale` control shows once the page has loaded
@@ -1717,7 +1717,7 @@ async fn preview_config_width_and_dir_reach_widget() {
         json!(320),
         "ui/initialize reports the width: {ctx:#}"
     );
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// G-130-R3-02 (130-26): a configured RTL locale (`--locale he`) implies rtl
@@ -1749,7 +1749,7 @@ async fn preview_config_rtl_locale_implies_rtl() {
         json!("rtl"),
         "an RTL locale implies rtl"
     );
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 
     let Some(mut driver) = probe_preview_with(PreviewConfig {
         locale: "he".into(),
@@ -1774,7 +1774,7 @@ async fn preview_config_rtl_locale_implies_rtl() {
         json!("ltr"),
         "an explicit direction wins over the locale"
     );
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// Choose `value` in the host page's width selector (with `custom` set to
@@ -1883,7 +1883,7 @@ async fn preview_width_and_dir_controls_update_widget_live() {
     assert_eq!(state["custom"], json!("640"), "{state}");
 
     assert_eq!(host_epoch(&driver).await, epoch, "no reload");
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// The episode widget's root, the stable hook every replay test reads.
@@ -2059,7 +2059,7 @@ async fn preview_synthetic_selector_delivers_chosen_entry() {
         wait_widget_attr(&mut driver, EPISODE_ROOT, "data-state", "ok").await,
         json!("ok")
     );
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// G-130-R3-03, T-130-111 (130-29): an entry label is scenario-file text and
@@ -2092,7 +2092,7 @@ async fn preview_synthetic_label_rendered_as_text() {
     );
     assert_eq!(pwned(&driver).await, "[]", "a label ran as markup");
     assert_detector_sees_control(&driver).await;
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// The shipped episode-states scenario's entries, built as `cargo pmcp preview
@@ -2201,7 +2201,7 @@ async fn preview_serverless_page_has_no_connection_error() {
     )
     .await;
     assert!(status.contains("Search backend unavailable"), "{status:?}");
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// G-130-R3-03 (130-29): with a server URL and no `--scenarios`, the session
@@ -2231,7 +2231,7 @@ async fn preview_with_url_unchanged_session_start() {
     assert_eq!(panel["hidden"], json!(true), "{panel}");
     assert_eq!(panel["display"], json!("none"), "{panel}");
     assert_eq!(panel["options"], json!([]), "{panel}");
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 // =============================================================================
@@ -2419,6 +2419,24 @@ async fn host_event_types(driver: &ChromeUiDriver) -> anyhow::Result<Vec<String>
         .collect())
 }
 
+/// The handshake-fallback tripwire every real-host-page test closes through
+/// (G-130-R4-01). It reads the host events log, closes the driver before it
+/// asserts anything (so a failing test never leaks Chrome), then fails if the
+/// read failed or the host fell back on the 3 s handshake deadline even once.
+/// A widget that trips it must be made to complete its handshake; no test
+/// other than `handshake_timeout_still_delivers_and_logs` is exempt.
+async fn close_checked(driver: ChromeUiDriver) {
+    let types = host_event_types(&driver).await;
+    driver.close().await.expect("close Chrome");
+    let types = types.expect("read the host events log before closing");
+    let timeouts = types.iter().filter(|t| *t == "handshakeTimeout").count();
+    assert_eq!(
+        timeouts, 0,
+        "the host fell back on the handshake deadline {timeouts} time(s): a widget in this \
+         test never finished its ui/initialize handshake: {types:?}"
+    );
+}
+
 /// A server-less preview (a dead MCP URL) serving `widget` as `ui://app/hs`
 /// from a temporary `widgets_dir`, and a Chrome driver with the host page
 /// open. The directory lives as long as the returned guard.
@@ -2455,7 +2473,7 @@ async fn hs_synthetic_case(widget: &str, case: &str) {
         .await
         .expect("render the handshake probe");
     assert_handshake_order(&mut driver, case).await;
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// Wait until the epoch has moved past `before` and the live widget matches
@@ -2506,7 +2524,7 @@ async fn hs_server_backed_case(widget: &str, case: &str) {
     host_run_tool(&driver, "show_shortlist", "{}").await;
     wait_hs_ready_after(&mut driver, before).await;
     assert_handshake_order(&mut driver, &format!("{case} (by hand)")).await;
-    driver.close().await.expect("close Chrome");
+    close_checked(driver).await;
 }
 
 /// G-130-R4-01 (130-31): on the synthetic path, with the wrapper's App doing
@@ -2579,5 +2597,146 @@ async fn handshake_timeout_still_delivers_and_logs() {
         matches!((start, result), (Some(s), Some(r)) if r > s),
         "the tool result must follow the document's preview/document-start: {seqs}"
     );
+    // handshake tripwire not applicable: this test causes the timeout
     driver.close().await.expect("close Chrome");
+}
+
+/// The current widget document's handshake evidence: the host events log
+/// types, and the seq, time, direction and method of each bridge entry of the
+/// current epoch, with whether it carries the document-epoch stamp.
+async fn current_document_evidence(driver: &ChromeUiDriver) -> Value {
+    driver
+        .host_eval(
+            "(() => { const a = window.previewRuntime.automation; const ep = a.epoch(); \
+             const stamped = (e) => !!(e.raw && e.raw.params && e.raw.params._meta \
+               && e.raw.params._meta['pmcp-preview/document-epoch'] !== undefined); \
+             return { events: Array.from(document.querySelectorAll('#events-log .event-type'), (e) => e.textContent), \
+                      entries: a.since(0).entries.filter((e) => e.epoch === ep) \
+                        .map((e) => ({ seq: e.seq, t: e.t, incoming: e.incoming, method: e.method, stamped: stamped(e) })) }; })()",
+        )
+        .await
+        .expect("read the current document's handshake evidence")
+}
+
+/// Fail, naming `widget`, unless the host logged no `handshakeTimeout`, the
+/// App's own (unstamped) `ui/notifications/initialized` precedes the first
+/// outgoing tool-input by seq, and delivery took under 3000 ms.
+fn assert_fixture_handshake(widget: &str, evidence: &Value, elapsed_ms: u64) {
+    let events = evidence["events"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !events.iter().any(|t| t == "handshakeTimeout"),
+        "{widget}: the host fell back on the handshake deadline: {events:?}"
+    );
+    let entries = evidence["entries"].as_array().cloned().unwrap_or_default();
+    let seq_of = |pred: &dyn Fn(&Value) -> bool| {
+        entries
+            .iter()
+            .find(|e| pred(e))
+            .and_then(|e| e["seq"].as_u64())
+    };
+    let initialized = seq_of(&|e| {
+        e["incoming"] == json!(true)
+            && e["method"] == json!("ui/notifications/initialized")
+            && e["stamped"] == json!(false)
+    });
+    let tool_input = seq_of(&|e| {
+        e["incoming"] == json!(false) && e["method"] == json!("ui/notifications/tool-input")
+    });
+    assert!(
+        matches!((initialized, tool_input), (Some(i), Some(t)) if i < t),
+        "{widget}: the App's own initialized (seq {initialized:?}) must precede the first \
+         tool-input (seq {tool_input:?}): {entries:?}"
+    );
+    assert!(
+        elapsed_ms < 3000,
+        "{widget}: delivery took {elapsed_ms} ms, at or past the handshake deadline"
+    );
+}
+
+/// Milliseconds from the current document's `preview/document-start` stamp to
+/// its first outgoing tool-input, from the bridge log's times.
+fn stamp_to_tool_input_ms(evidence: &Value) -> u64 {
+    let entries = evidence["entries"].as_array().cloned().unwrap_or_default();
+    let t_of = |method: &str, incoming: bool| {
+        entries
+            .iter()
+            .find(|e| e["method"] == json!(method) && e["incoming"] == json!(incoming))
+            .and_then(|e| e["t"].as_u64())
+    };
+    match (
+        t_of("preview/document-start", true),
+        t_of("ui/notifications/tool-input", false),
+    ) {
+        (Some(start), Some(input)) => input.saturating_sub(start),
+        _ => u64::MAX,
+    }
+}
+
+/// G-130-R4-01 (130-31): no shipped fixture widget relies on the handshake
+/// deadline. Every `*.html` under `examples/fixtures/visual/widgets` (so a new
+/// fixture is covered without editing this test), rendered synthetically with
+/// no server, and the fixture server's real shortlist, opened through
+/// `show_shortlist`, complete their handshake before tool data arrives, with
+/// no `handshakeTimeout` and in under 3000 ms.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn fixture_widgets_complete_the_handshake() {
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/fixtures/visual/widgets"
+    );
+    let mut stems: Vec<String> = std::fs::read_dir(dir)
+        .expect("list the fixture widgets")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "html"))
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .collect();
+    stems.sort();
+    // Positive control: card-broken, card-fixed, episode and probe at
+    // 6d898705. The shortlist is not in this directory (the fixture server
+    // serves examples/fixtures/visual/shortlist.html), so it is covered by
+    // the server-backed half below.
+    assert!(
+        stems.len() >= 4,
+        "positive control: expected at least 4 fixture widgets in {dir}, found {stems:?}"
+    );
+
+    let Some(driver) = probe_preview().await else {
+        return;
+    };
+    for stem in &stems {
+        let elapsed = driver
+            .host_eval(&format!(
+                "(async () => {{ const rt = window.previewRuntime; await rt.initDone; \
+                 const a = rt.automation; const t0 = a.now(); \
+                 await a.renderSynthetic({{ source: {{ uri: {} }}, arguments: {{}}, delivery: 'result', \
+                   result: {{ structuredContent: {{}} }} }}); \
+                 return a.now() - t0; }})()",
+                json!(format!("ui://app/{stem}"))
+            ))
+            .await
+            .unwrap_or_else(|e| panic!("render {stem}: {e:#}"));
+        let evidence = current_document_evidence(&driver).await;
+        assert_fixture_handshake(stem, &evidence, elapsed.as_u64().unwrap_or(u64::MAX));
+    }
+    close_checked(driver).await;
+
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start a fresh fixture");
+    let Some((_url, mut driver)) = boot_preview(fixture.url.clone(), PreviewMode::Standard).await
+    else {
+        return;
+    };
+    driver
+        .open("show_shortlist", &json!({}), SHORTLIST_READY)
+        .await
+        .expect("open the shortlist through show_shortlist");
+    let evidence = current_document_evidence(&driver).await;
+    assert_fixture_handshake(
+        "server-backed shortlist",
+        &evidence,
+        stamp_to_tool_input_ms(&evidence),
+    );
+    close_checked(driver).await;
 }
