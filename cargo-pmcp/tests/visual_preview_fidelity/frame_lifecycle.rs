@@ -1,4 +1,4 @@
-//! G-130-R5-02 (130-38): every widget load gets a fresh iframe, so a previous widget document can never speak under the next document's epoch.
+//! G-130-R5-02 (130-38): every widget load gets a fresh iframe, so a previous widget document can never speak under the next document's epoch. 130-39 (owner addendum): the previous document processes its `ui/teardown` before the swap, bounded by a timeout.
 
 use super::*;
 
@@ -259,5 +259,163 @@ async fn widget_load_replaces_frame_element() {
     assert_eq!(
         rest, want,
         "widget B must load in a new #widget-frame element"
+    );
+}
+
+/// The host page's bound on how long a load waits for the previous widget
+/// document to finish its teardown (`TEARDOWN_FLUSH_MS` in index.html).
+const TEARDOWN_FLUSH_MS: u64 = 250;
+
+/// The host's record of the last teardown flush
+/// (`previewRuntime.lastTeardownFlush`: `{ epoch, answered, waitedMs }`, or
+/// `null` when no load has waited for one).
+async fn last_teardown_flush(driver: &ChromeUiDriver) -> Value {
+    driver
+        .host_eval("window.previewRuntime.lastTeardownFlush ?? null")
+        .await
+        .expect("read the last teardown flush")
+}
+
+/// Where A's teardown answer landed: every bridge-log entry carrying A's
+/// marker with phase `teardown` (`{ seq, epoch }`), and the seq of the
+/// `preview/document-start` stamped with `epoch_b`.
+async fn teardown_evidence(driver: &ChromeUiDriver, epoch_b: u64) -> Value {
+    driver
+        .host_eval(&format!(
+            "(() => {{ const all = window.previewRuntime.automation.since(0).entries; \
+             const meta = (e) => (e.raw && e.raw.params && e.raw.params._meta) || {{}}; \
+             const stamp = all.find((e) => e.incoming && e.method === 'preview/document-start' \
+               && meta(e)['pmcp-preview/document-epoch'] === {epoch_b}); \
+             return {{ teardown: all.filter((e) => meta(e)['test/late'] !== undefined \
+                         && meta(e).phase === 'teardown').map((e) => ({{ seq: e.seq, epoch: e.epoch }})), \
+                       stampB: stamp ? stamp.seq : null }}; }})()"
+        ))
+        .await
+        .expect("read the teardown evidence")
+}
+
+/// G-130-R5-02 follow-up (130-39, owner addendum): the host lets the old
+/// widget document process `ui/teardown` BEFORE it swaps in the next frame,
+/// as real hosts ask first and then tear down. Widget A posts a marked
+/// message from its `ui/teardown` handler: the raw recorder (positive
+/// control, no source check) must see it, the host must log it under A's
+/// epoch before B's `preview/document-start`, and the flush must have been
+/// answered (not timed out).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn teardown_reaches_previous_widget_before_swap() {
+    let Some((_dir, mut driver)) = late_preview().await else {
+        return;
+    };
+    install_raw_late_recorder(&driver).await;
+    driver
+        .open_synthetic(&late_open("late-a"), LATE_A_READY)
+        .await
+        .expect("render widget A");
+    let epoch_a = host_epoch(&driver).await.as_u64().unwrap_or(0);
+    driver
+        .open_synthetic(&late_open("late-b"), LATE_B_READY)
+        .await
+        .expect("render widget B");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let epoch_b = host_epoch(&driver).await.as_u64().unwrap_or(0);
+    let raw = driver
+        .host_eval("window.__rawLate || []")
+        .await
+        .expect("read the raw late messages");
+    eprintln!("RAW_LATE_TEARDOWN_FIX={raw}");
+    let evidence = teardown_evidence(&driver, epoch_b).await;
+    let flush = last_teardown_flush(&driver).await;
+    close_checked(driver).await;
+
+    let phases: Vec<&str> = raw
+        .as_array()
+        .map(|a| a.iter().filter_map(|m| m["phase"].as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        phases.contains(&"teardown"),
+        "widget A never processed ui/teardown before it was replaced: raw phases {phases:?}"
+    );
+    let stamp_b = evidence["stampB"].as_u64().unwrap_or(0);
+    // The server-less start auto-loads late-a too, so an earlier A document
+    // (epoch below A's) may have answered its own teardown: only A's epoch
+    // and later are checked.
+    let teardown = evidence["teardown"].as_array().cloned().unwrap_or_default();
+    let epoch_of = |e: &Value| e["epoch"].as_u64().unwrap_or(0);
+    let of_a: Vec<&Value> = teardown.iter().filter(|e| epoch_of(e) == epoch_a).collect();
+    assert!(
+        !of_a.is_empty()
+            && stamp_b > 0
+            && of_a
+                .iter()
+                .all(|e| e["seq"].as_u64().unwrap_or(u64::MAX) < stamp_b)
+            && teardown.iter().all(|e| epoch_of(e) <= epoch_a),
+        "A's teardown answer must be logged under A's epoch {epoch_a}, before B's stamp \
+         (seq {stamp_b}, epoch {epoch_b}), and nothing of it under a later epoch: {evidence}"
+    );
+    assert!(
+        flush["epoch"].as_u64() == Some(epoch_a)
+            && flush["answered"] == json!(true)
+            && flush["waitedMs"].as_u64().unwrap_or(u64::MAX) < TEARDOWN_FLUSH_MS,
+        "A's document must answer the teardown flush within {TEARDOWN_FLUSH_MS} ms: {flush}"
+    );
+}
+
+/// The number of `pagehide` posts the raw recorder has seen.
+const PAGEHIDES_JS: &str = "window.__rawLate.filter((m) => m.phase === 'pagehide').length";
+
+/// G-130-R5-02 follow-up (130-39): a previous document that never answers
+/// the teardown flush costs at most the bound. Widget A's frame is navigated
+/// to `about:blank` by the host (a blank document has no wrapper, so nothing
+/// answers; A's `pagehide` in the raw recorder is the positive control that
+/// A's document is gone). The next widget still loads, and the host records
+/// an unanswered flush that waited about [`TEARDOWN_FLUSH_MS`].
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn unanswered_teardown_flush_swaps_after_timeout() {
+    let Some((_dir, mut driver)) = late_preview().await else {
+        return;
+    };
+    install_raw_late_recorder(&driver).await;
+    driver
+        .open_synthetic(&late_open("late-a"), LATE_A_READY)
+        .await
+        .expect("render widget A");
+    let epoch_a = host_epoch(&driver).await.as_u64().unwrap_or(0);
+    let before = driver
+        .host_eval(PAGEHIDES_JS)
+        .await
+        .expect("count A's pagehide posts")
+        .as_u64()
+        .unwrap_or(0);
+    driver
+        .host_eval(
+            "(() => { document.getElementById('widget-frame').contentWindow.location.replace('about:blank'); \
+             return true; })()",
+        )
+        .await
+        .expect("blank widget A's frame");
+    let gone = wait_host(&driver, PAGEHIDES_JS, |v| v.as_u64().unwrap_or(0) > before).await;
+    driver
+        .open_synthetic(&late_open("late-b"), LATE_B_READY)
+        .await
+        .expect("render widget B after an unanswered flush");
+    let epoch_b = host_epoch(&driver).await.as_u64().unwrap_or(0);
+    let flush = last_teardown_flush(&driver).await;
+    close_checked(driver).await;
+
+    assert!(
+        gone.as_u64().unwrap_or(0) > before,
+        "positive control: widget A's document must be unloaded by the blanking navigation \
+         (pagehide posts before it: {before}, after: {gone})"
+    );
+    assert!(epoch_b > epoch_a, "widget B must load in a new document");
+    let waited = flush["waitedMs"].as_u64().unwrap_or(0);
+    assert!(
+        flush["epoch"].as_u64() == Some(epoch_a)
+            && flush["answered"] == json!(false)
+            && waited + 5 >= TEARDOWN_FLUSH_MS
+            && waited < TEARDOWN_FLUSH_MS + 1000,
+        "an unanswered flush must be bounded by {TEARDOWN_FLUSH_MS} ms: {flush}"
     );
 }

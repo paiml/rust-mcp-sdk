@@ -1487,6 +1487,12 @@
     // stamp of the document deliverToolResult loaded (130-27, 130-31).
     const DOC_EPOCH_META = 'pmcp-preview/document-epoch';
 
+    // How long a widget load waits for the previous widget document to
+    // answer the teardown flush before it replaces the frame anyway (130-39,
+    // owner addendum to G-130-R5-02). A document that answers costs only its
+    // reply; a crashed or blank one costs at most this.
+    const TEARDOWN_FLUSH_MS = 250;
+
     // Bridge log capacity. The display list keeps the latest entries for the
     // Bridge tab; the automation log keeps far more for drivers, and counts
     // what it evicts so an overflow is reported instead of silent.
@@ -2247,6 +2253,11 @@
 
         // Widget document generation: incremented on every srcdoc load
         this.widgetEpoch = 0;
+        // Widget loads started (a load that waited on a teardown flush and
+        // was overtaken by a later load stops), and the record of the last
+        // teardown flush: { epoch, answered, waitedMs } (130-39).
+        this.loadSeq = 0;
+        this.lastTeardownFlush = null;
 
         // Host tool runs finished (success, error or early return): a driver
         // reads it to know the host has finished a tool call
@@ -2665,7 +2676,7 @@
           }
 
           if (htmlContent && htmlContent.text) {
-            this.loadWidget(htmlContent.text);
+            await this.loadWidget(htmlContent.text);
           } else {
             this.showWidgetError('Resource does not contain HTML content');
           }
@@ -3471,7 +3482,7 @@
         if (widgetContent && widgetContent.text) {
           // Inline legacy widgets have no resources/read contents to declare a CSP.
           this.widgetCsp = null;
-          this.loadWidget(widgetContent.text);
+          await this.loadWidget(widgetContent.text);
         }
         // Non-widget text content is rendered in the preview area; no separate DevTools logging needed.
 
@@ -3548,7 +3559,7 @@
         } else {
           // Inline HTML has no resources/read contents to declare a CSP.
           this.widgetCsp = null;
-          this.loadWidget(html);
+          await this.loadWidget(html);
         }
         // Wait for the NEW document's handshake, listening only after its
         // srcdoc is set: the frame's contentWindow survives srcdoc
@@ -3679,7 +3690,7 @@
                   c.mimeType.includes('html')
                 );
                 if (widgetContent && widgetContent.text) {
-                  runtime.loadWidget(widgetContent.text);
+                  await runtime.loadWidget(widgetContent.text);
                 }
               }
               // CallToolResult shape; isError carries the server's flag (gap 7)
@@ -3718,7 +3729,41 @@
         return frame;
       }
 
-      loadWidget(html) {
+      // Ask the current widget document to finish its teardown, then resolve
+      // (130-39, owner addendum to G-130-R5-02). Real hosts tear a widget
+      // down before they replace it; replacing the frame at once unloaded
+      // the document before its queued ui/teardown ran. postMessage from one
+      // window is delivered in order, so when the wrapper's answer to
+      // preview/teardown-flush arrives, every ui/teardown listener has run.
+      // Bounded by TEARDOWN_FLUSH_MS. The exchange belongs to the old
+      // document's epoch, which is still current while this waits.
+      flushTeardown() {
+        const frame = document.getElementById('widget-frame');
+        const target = frame ? frame.contentWindow : null;
+        const epoch = this.widgetEpoch;
+        const started = Date.now();
+        return new Promise((resolve) => {
+          let timer = null;
+          let handler = null;
+          const finish = (answered) => {
+            window.removeEventListener('message', handler);
+            clearTimeout(timer);
+            this.lastTeardownFlush = { epoch, answered, waitedMs: Date.now() - started };
+            resolve();
+          };
+          window.addEventListener('message', handler = (event) => {
+            if (!fromWidget(event) || event.source !== target) return;
+            const msg = event.data;
+            if (msg && msg.jsonrpc === '2.0' && msg.method === 'preview/teardown-flushed') {
+              finish(true);
+            }
+          });
+          timer = setTimeout(() => finish(false), TEARDOWN_FLUSH_MS);
+          this.postToWidget('preview/teardown-flush');
+        });
+      }
+
+      async loadWidget(html) {
         const placeholder = document.getElementById('widget-placeholder');
 
         // Clear any error state
@@ -3727,10 +3772,15 @@
 
         placeholder.style.display = 'none';
 
-        // Destroy previous AppBridge if any
+        // Tear the previous widget down, if any, and let its document finish
+        // that before the frame is replaced (ask first, then swap). A later
+        // load that started meanwhile wins: this one then stops.
+        const load = ++this.loadSeq;
         if (this.appBridge) {
           this.appBridge.destroy();
           this.appBridge = null;
+          await this.flushTeardown();
+          if (load !== this.loadSeq) return;
         }
 
         // A new widget document begins: everything logged from here on, and
@@ -3744,7 +3794,8 @@
         // previous document's late messages (its answer to ui/teardown, its
         // pagehide) passed fromWidget's source check and were logged, and
         // acted on, under this document's epoch. Replacing the element
-        // unloads the previous document now; its window is no longer the
+        // unloads the previous document now (after its teardown flush
+        // above); its window is no longer the
         // current frame's, so anything it still posts is ignored. The
         // listeners stay on the host window and re-query #widget-frame on
         // every message, so they follow the new element.
@@ -3929,18 +3980,33 @@
     window.parent.postMessage({ jsonrpc: '2.0', method: 'preview/document-start', params: { _meta: { ${JSON.stringify(DOC_EPOCH_META)}: ${Number(this.widgetEpoch)} } } }, '*');
   ${sc}
   <script>
-    // Escape inside the widget (G-130-R5-08), in EVERY widget document: an
-    // Escape the widget leaves unhandled asks the host to leave full screen.
-    // Decided after the event's dispatch has finished, so a widget handler
-    // on window, document or an element wins whatever its registration
-    // order; only an Escape nobody prevented is forwarded.
-    window.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape') return;
-      setTimeout(() => {
-        if (event.defaultPrevented) return;
-        window.parent.postMessage({ jsonrpc: '2.0', method: 'preview/escape-key' }, '*');
-      }, 0);
-    });
+    // Host plumbing in EVERY widget document (own-App, wrapper-App and
+    // ChatGPT mode alike), right after the stamp and before the import map.
+    (function () {
+      function fromParent(event) { return event.source === window.parent; }
+      // Escape inside the widget (G-130-R5-08): an Escape the widget leaves
+      // unhandled asks the host to leave full screen. Decided after the
+      // event's dispatch has finished, so a widget handler on window,
+      // document or an element wins whatever its registration order; only
+      // an Escape nobody prevented is forwarded.
+      window.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        setTimeout(() => {
+          if (event.defaultPrevented) return;
+          window.parent.postMessage({ jsonrpc: '2.0', method: 'preview/escape-key' }, '*');
+        }, 0);
+      });
+      // Teardown flush (130-39): the host posts preview/teardown-flush after
+      // ui/teardown and swaps the frame once this answers. Messages from
+      // the host arrive in order, so every ui/teardown listener has run.
+      window.addEventListener('message', (event) => {
+        if (!fromParent(event)) return;
+        const msg = event.data;
+        if (msg && msg.jsonrpc === '2.0' && msg.method === 'preview/teardown-flush') {
+          window.parent.postMessage({ jsonrpc: '2.0', method: 'preview/teardown-flushed' }, '*');
+        }
+      });
+    })();
   ${sc}
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   ${importMap}

@@ -1111,3 +1111,75 @@ fn assets_chatgpt_tool_output_keeps_falsy() {
         "a falsy structuredContent is still coerced to null with `|| null`"
     );
 }
+
+/// G-130-R5-02 follow-up (130-39, owner addendum): ask first, then swap.
+/// loadWidget tears the previous AppBridge down (posting ui/teardown), then
+/// awaits flushTeardown, and only then replaces the frame. flushTeardown is
+/// bounded by `TEARDOWN_FLUSH_MS`, posts `preview/teardown-flush` and accepts
+/// `preview/teardown-flushed` only from the current frame. The answer comes
+/// from the plumbing script every widget document gets, after the stamp and
+/// before the import map, never from `bridgeScript` or `openaiStub`.
+#[test]
+fn assets_load_widget_flushes_teardown_before_swap() {
+    assert_is_host_page();
+    assert_eq!(
+        host_count("const TEARDOWN_FLUSH_MS = 250;"),
+        1,
+        "the teardown flush bound must be one 250 ms constant"
+    );
+    let load = host_slice("async loadWidget(html) {", "\n      }\n");
+    let at = |needle: &str| {
+        load.find(needle)
+            .unwrap_or_else(|| panic!("loadWidget has no `{needle}`"))
+    };
+    let (destroy, flush, swap) = (
+        at("this.appBridge.destroy()"),
+        at("await this.flushTeardown()"),
+        at(".replaceWith("),
+    );
+    assert!(
+        destroy < flush && flush < swap,
+        "loadWidget must post ui/teardown ({destroy}), await the flush ({flush}), then swap \
+         ({swap})"
+    );
+    let flusher = host_slice("flushTeardown() {", "\n      }\n");
+    for needle in [
+        "TEARDOWN_FLUSH_MS",
+        "'preview/teardown-flush'",
+        "'preview/teardown-flushed'",
+        "if (!fromWidget(event)",
+        "answered",
+    ] {
+        assert!(flusher.contains(needle), "flushTeardown lacks `{needle}`");
+    }
+    let template = host_slice("return `<!DOCTYPE html>", "</html>`;");
+    let pos = |needle: &str| {
+        template
+            .find(needle)
+            .unwrap_or_else(|| panic!("the returned document has no `{needle}`"))
+    };
+    let (stamp, answer, import_map) = (
+        pos("preview/document-start"),
+        pos("preview/teardown-flushed"),
+        pos("${importMap}"),
+    );
+    assert!(
+        stamp < answer && answer < import_map,
+        "the flush answer must sit after the stamp ({stamp}) and before the import map \
+         ({import_map}), found at {answer}"
+    );
+    for (name, start, end) in [
+        ("bridgeScript", "const bridgeScript = ", "${sc}`;"),
+        ("openaiStub", "const openaiStub = ", "${sc}` : '';"),
+    ] {
+        let slice = host_slice(start, end);
+        assert!(
+            slice.contains("<script"),
+            "positive control: the {name} slice holds no script"
+        );
+        assert!(
+            !slice.contains("teardown-flush"),
+            "{name} must not carry the flush answer: it is not in every widget document"
+        );
+    }
+}
