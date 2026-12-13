@@ -594,6 +594,8 @@ async fn close_checked(driver: ChromeUiDriver) {
 
 #[path = "visual_preview_fidelity/environment.rs"]
 mod environment;
+#[path = "visual_preview_fidelity/frame_lifecycle.rs"]
+mod frame_lifecycle;
 #[path = "visual_preview_fidelity/handshake.rs"]
 mod handshake;
 #[path = "visual_preview_fidelity/hostile.rs"]

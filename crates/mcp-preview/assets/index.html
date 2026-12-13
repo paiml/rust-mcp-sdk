@@ -3642,16 +3642,32 @@
         };
       }
 
+      // A new widget frame element: id widget-frame, class widget-frame,
+      // shown, and sandboxed as real hosts do (opaque origin, scripts only)
+      // unless the preview was started with --unsandboxed-widget. With no
+      // config loaded yet, it stays sandboxed. The attribute is set before
+      // the element is attached, so it applies to every navigation it makes.
+      createWidgetFrame() {
+        const frame = document.createElement('iframe');
+        frame.id = 'widget-frame';
+        frame.className = 'widget-frame';
+        frame.style.display = 'block';
+        if (this.config && this.config.widget_sandbox === false) {
+          frame.removeAttribute('sandbox');
+        } else {
+          frame.setAttribute('sandbox', 'allow-scripts');
+        }
+        return frame;
+      }
+
       loadWidget(html) {
         const placeholder = document.getElementById('widget-placeholder');
-        const frame = document.getElementById('widget-frame');
 
         // Clear any error state
         const existing = document.getElementById('widget-error');
         if (existing) existing.remove();
 
         placeholder.style.display = 'none';
-        frame.style.display = 'block';
 
         // Destroy previous AppBridge if any
         if (this.appBridge) {
@@ -3665,9 +3681,23 @@
         const epoch = this.widgetEpoch;
         this.bridgeDiagnostics.beginEpoch(epoch);
 
+        // Every document gets a FRESH frame element (G-130-R5-02). A reused
+        // element keeps its contentWindow across srcdoc navigations, so the
+        // previous document's late messages (its answer to ui/teardown, its
+        // pagehide) passed fromWidget's source check and were logged, and
+        // acted on, under this document's epoch. Replacing the element
+        // unloads the previous document now; its window is no longer the
+        // current frame's, so anything it still posts is ignored. The
+        // listeners stay on the host window and re-query #widget-frame on
+        // every message, so they follow the new element.
+        const frame = this.createWidgetFrame();
+        document.getElementById('widget-frame').replaceWith(frame);
+        this.applyFrameSize();
+
         // Set up AppBridge BEFORE setting srcdoc so it's already listening
         // when the widget's bridge script sends ui/initialize and tool calls.
-        // iframe.contentWindow persists across srcdoc navigations.
+        // The new element's contentWindow exists once it is attached, and
+        // its WindowProxy persists across its one srcdoc navigation below.
         //
         // If a tool was just called (pendingToolContext), include the tool
         // data in hostContext so ext-apps widgets receive it at init time.
@@ -3687,16 +3717,6 @@
           onModelContext: (p) => this.setModelContext(p),
         });
         this.appBridge.initialize();
-
-        // Sandbox the widget as real hosts do (opaque origin, scripts only),
-        // unless the preview was started with --unsandboxed-widget. With no
-        // config loaded yet, stay sandboxed. The attribute applies to the
-        // navigation that the srcdoc assignment below starts.
-        if (this.config && this.config.widget_sandbox === false) {
-          frame.removeAttribute('sandbox');
-        } else {
-          frame.setAttribute('sandbox', 'allow-scripts');
-        }
 
         // Create wrapped HTML with shared library bridge loader
         const wrappedHtml = this.wrapWidgetHtml(html);

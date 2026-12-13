@@ -202,18 +202,25 @@ fn assets_host_has_no_frame_property_access() {
 #[test]
 fn assets_load_widget_sets_sandbox() {
     assert_is_host_page();
+    // Since G-130-R5-02 (130-38) the sandbox rule lives in createWidgetFrame,
+    // which builds the fresh element every load uses before its srcdoc is set.
     let load = host_slice("loadWidget(html) {", "frame.srcdoc = ");
     assert!(
-        load.contains("setAttribute('sandbox', 'allow-scripts')"),
-        "loadWidget does not sandbox the frame before setting srcdoc"
+        load.contains("this.createWidgetFrame()"),
+        "loadWidget does not build its frame with createWidgetFrame before setting srcdoc"
+    );
+    let create = host_slice("createWidgetFrame() {", "\n      }\n");
+    assert!(
+        create.contains("setAttribute('sandbox', 'allow-scripts')"),
+        "createWidgetFrame does not sandbox the frame"
     );
     assert!(
-        load.contains("removeAttribute('sandbox')"),
-        "loadWidget has no unsandboxed path for --unsandboxed-widget"
+        create.contains("removeAttribute('sandbox')"),
+        "createWidgetFrame has no unsandboxed path for --unsandboxed-widget"
     );
     assert!(
-        load.contains("widget_sandbox === false"),
-        "loadWidget does not read widget_sandbox from /api/config"
+        create.contains("widget_sandbox === false"),
+        "createWidgetFrame does not read widget_sandbox from /api/config"
     );
 }
 
