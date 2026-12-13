@@ -5,6 +5,30 @@
 import type { HostType, McpBridge } from './types';
 
 /**
+ * The text of the first `text` content block in an MCP tool result.
+ *
+ * Blocks of other types (image, resource, ...) are skipped, so a tool error
+ * whose first block is an image still yields the server's message.
+ *
+ * @param content - A tool result's `content` value (any shape)
+ * @returns The first text, or undefined when there is none
+ */
+export function firstTextOf(content: unknown): string | undefined {
+  if (!Array.isArray(content)) {
+    return undefined;
+  }
+  for (const item of content) {
+    if (item && typeof item === 'object') {
+      const block = item as { type?: unknown; text?: unknown };
+      if (block.type === 'text' && typeof block.text === 'string') {
+        return block.text;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
  * Detect the current host platform.
  *
  * @returns The detected host type

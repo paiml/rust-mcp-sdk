@@ -69,10 +69,15 @@ export class App {
 
   /**
    * Connect to the host by creating a PostMessageTransport to window.parent
-   * and sending the `ui/initialize` handshake.
+   * and performing the MCP Apps handshake, in the spec's order: send the
+   * `ui/initialize` request, receive the host's response, then send
+   * `ui/notifications/initialized`. Hosts deliver tool input and tool result
+   * only after that notification.
    *
-   * Gracefully degrades: if connect() times out (2 seconds), logs a warning
-   * and resolves anyway to allow standalone usage without a host.
+   * Gracefully degrades: if connect() times out (2 seconds) or the request
+   * fails, logs a warning and resolves anyway to allow standalone usage
+   * without a host. No `ui/notifications/initialized` is sent then: there is
+   * no host to tell.
    */
   async connect(): Promise<void> {
     if (this._connected) {
@@ -115,6 +120,9 @@ export class App {
         // Unwrap if present; fall back to treating the whole result as context.
         const r = result as Record<string, unknown>;
         this._hostContext = (r.hostContext ?? result) as HostContext;
+        // The handshake's last step: tell the host this App processed the
+        // response and is ready for tool input and tool result.
+        this._transport.notify('ui/notifications/initialized');
       } else {
         console.warn(
           '[App] Host did not respond to ui/initialize within 2s. ' +
@@ -137,7 +145,7 @@ export class App {
   async callServerTool(params: CallToolParams): Promise<CallToolResult> {
     if (!this._transport) {
       console.warn('[App] Not connected. Call connect() first.');
-      return { content: [], isError: true };
+      return App._errorResult('App is not connected to a host. Call connect() first.');
     }
 
     try {
@@ -148,7 +156,7 @@ export class App {
       return (result as CallToolResult) ?? { content: [] };
     } catch (err) {
       console.error('[App] callServerTool failed:', err);
-      return { content: [], isError: true };
+      return App._errorResult(String((err as Error)?.message ?? err));
     }
   }
 
@@ -168,6 +176,24 @@ export class App {
     } catch (err) {
       console.warn('[App] sendMessage not supported by host:', err);
     }
+  }
+
+  /**
+   * Update the model context the host holds for this widget
+   * (`ui/update-model-context`).
+   *
+   * Unlike `sendMessage`, a host rejection is rethrown so the widget can tell
+   * that the update did not land.
+   *
+   * @param params - The context to give the model
+   */
+  async updateModelContext(params: Record<string, unknown>): Promise<void> {
+    if (!this._transport) {
+      console.warn('[App] Not connected. Call connect() first.');
+      return;
+    }
+
+    await this._transport.send('ui/update-model-context', params);
   }
 
   /**
@@ -267,6 +293,11 @@ export class App {
     'ui/notifications/tool-cancelled': 'ui/toolCancelled',
     'ui/notifications/host-context-changed': 'ui/hostContextChanged',
   };
+
+  /** A tool result that carries `message` as its only text content. */
+  private static _errorResult(message: string): CallToolResult {
+    return { content: [{ type: 'text', text: message }], isError: true };
+  }
 
   private _normalizeMethod(method: string): string {
     return App._METHOD_ALIASES[method] ?? method;

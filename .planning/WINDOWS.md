@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 57
+open_count: 58
 waived_count: 0
 fixed_count: 9
-total_count: 66
-last_updated: 2026-09-04T20:49:19.150Z
+total_count: 67
+last_updated: 2026-12-11T07:18:04.323Z
 ---
 
 # Broken Windows Ledger
@@ -81,6 +81,7 @@ last_updated: 2026-09-04T20:49:19.150Z
 | 64 | 125 | unrun-verify | Makefile |  | make book-test remains RED repo-wide (26 chapters, mdbook not linking the pmcp rlib); measured identical to HEAD baseline by 125-04 and deliberately not chained into quality-gate | open |  | 2026-09-02T08:56:20.392Z |  |
 | 65 | 126 | unrun-verify | Makefile |  | Three doctest legs (workflow::sequential, skill_prepend, and the skills selector's blind spot) are reachable by no make leg; 126-07 ran them by hand | open |  | 2026-09-04T20:49:19.059Z |  |
 | 66 | 126 | deviation | src/server/builder.rs | 1501 | Phase 125 WR-03 still open: finalize_skills_resources panics inside a Result-returning build(); phase 126 neither fixes nor worsens it | open |  | 2026-09-04T20:49:19.150Z |  |
+| 67 | quick-261210-s4h | unrun-verify | Makefile |  | make quality-gate not run for quick-261210-s4h: ~6.5 GiB free disk was below the plan's ~10 GiB threshold; required before push (CLAUDE.md) | open |  | 2026-12-11T07:18:04.323Z |  |
 
 ````json
 [
@@ -875,6 +876,19 @@ last_updated: 2026-09-04T20:49:19.150Z
     "reason": "",
     "recorded_at": "2026-09-04T20:49:19.150Z",
     "resolved_at": null
+  },
+  {
+    "id": 67,
+    "kind": "unrun-verify",
+    "phase": "quick-261210-s4h",
+    "file": "Makefile",
+    "line": null,
+    "description": "make quality-gate not run for quick-261210-s4h: ~6.5 GiB free disk was below the plan's ~10 GiB threshold; required before push (CLAUDE.md)",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-11T07:18:04.323Z",
+    "resolved_at": null,
+    "milestone": "v2.7"
   }
 ]
 ````

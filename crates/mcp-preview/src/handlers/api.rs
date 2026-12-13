@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 use crate::proxy::{McpRequestError, ToolCallResult, ToolInfo};
-use crate::server::AppState;
+use crate::server::{AppState, SyntheticEntry, TextDirection};
 
 /// Configuration response
 #[derive(Serialize)]
@@ -22,9 +22,23 @@ pub struct ConfigResponse {
     pub mode: String,
     pub descriptor_keys: Vec<String>,
     pub invocation_keys: Vec<String>,
+    /// Whether the host page loads widgets with `sandbox="allow-scripts"`.
+    pub widget_sandbox: bool,
     /// OAuth configuration for browser-based PKCE flow (null when OAuth not configured).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oauth_config: Option<OAuthConfigResponse>,
+    /// Widget frame width in CSS pixels (G-130-R3-01); omitted when unset, so
+    /// a default preview's config is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_width: Option<u32>,
+    /// Direction of the widget document (G-130-R3-02); omitted when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<TextDirection>,
+    /// Synthetic tool results the page lists for delivery (G-130-R3-03);
+    /// omitted when there are none, so a default preview's config is
+    /// unchanged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub synthetic: Vec<SyntheticEntry>,
 }
 
 /// OAuth configuration exposed to the browser.
@@ -41,9 +55,14 @@ pub struct OAuthConfigResponse {
 /// extensions active). In chatgpt mode, the full set of ChatGPT-specific
 /// keys is returned so the browser-side AppBridge activates emulation.
 pub async fn get_config(State(state): State<Arc<AppState>>) -> Json<ConfigResponse> {
+    Json(config_response(&state.config))
+}
+
+/// Build the `/api/config` body from the preview configuration.
+fn config_response(config: &crate::server::PreviewConfig) -> ConfigResponse {
     use crate::server::PreviewMode;
 
-    let is_chatgpt = state.config.mode == PreviewMode::ChatGpt;
+    let is_chatgpt = config.mode == PreviewMode::ChatGpt;
 
     let descriptor_keys = if is_chatgpt {
         // Mirror of pmcp::types::ui::CHATGPT_DESCRIPTOR_KEYS
@@ -67,26 +86,26 @@ pub async fn get_config(State(state): State<Arc<AppState>>) -> Json<ConfigRespon
         vec![]
     };
 
-    let oauth_config = state
-        .config
-        .oauth_config
-        .as_ref()
-        .map(|oc| OAuthConfigResponse {
-            client_id: oc.client_id.clone(),
-            authorization_endpoint: oc.authorization_endpoint.clone(),
-            scopes: oc.scopes.clone(),
-        });
+    let oauth_config = config.oauth_config.as_ref().map(|oc| OAuthConfigResponse {
+        client_id: oc.client_id.clone(),
+        authorization_endpoint: oc.authorization_endpoint.clone(),
+        scopes: oc.scopes.clone(),
+    });
 
-    Json(ConfigResponse {
-        mcp_url: state.config.mcp_url.clone(),
-        theme: state.config.theme.clone(),
-        locale: state.config.locale.clone(),
-        initial_tool: state.config.initial_tool.clone(),
-        mode: state.config.mode.to_string(),
+    ConfigResponse {
+        mcp_url: config.mcp_url.clone(),
+        theme: config.theme.clone(),
+        locale: config.locale.clone(),
+        initial_tool: config.initial_tool.clone(),
+        mode: config.mode.to_string(),
         descriptor_keys,
         invocation_keys,
+        widget_sandbox: config.widget_sandbox,
         oauth_config,
-    })
+        frame_width: config.frame_width,
+        dir: config.dir,
+        synthetic: config.synthetic.clone(),
+    }
 }
 
 /// Tools list response
@@ -565,6 +584,95 @@ fn enrich_value_meta_for_chatgpt(resource: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// G-130-R3-01/02 (130-26): `frame_width` and `dir` reach `/api/config`
+    /// only when set, so a default preview's config body is unchanged.
+    #[test]
+    fn config_reports_environment_only_when_set() {
+        let body = serde_json::to_value(config_response(&crate::server::PreviewConfig::default()))
+            .unwrap();
+        let obj = body.as_object().expect("a JSON object");
+        assert!(
+            obj.contains_key("widget_sandbox"),
+            "positive control: the body carries its usual keys: {body}"
+        );
+        assert!(!obj.contains_key("frame_width"), "no frame_width: {body}");
+        assert!(!obj.contains_key("dir"), "no dir: {body}");
+
+        let sized = crate::server::PreviewConfig {
+            frame_width: Some(390),
+            dir: Some(crate::server::TextDirection::Rtl),
+            ..Default::default()
+        };
+        let body = serde_json::to_value(config_response(&sized)).unwrap();
+        assert_eq!(body["frame_width"], json!(390));
+        assert_eq!(body["dir"], json!("rtl"));
+        let ltr = crate::server::PreviewConfig {
+            dir: Some(crate::server::TextDirection::Ltr),
+            ..Default::default()
+        };
+        let body = serde_json::to_value(config_response(&ltr)).unwrap();
+        assert_eq!(body["dir"], json!("ltr"));
+        assert!(
+            body.get("frame_width").is_none(),
+            "width stays unset: {body}"
+        );
+    }
+
+    /// G-130-R3-03 (130-29): `/api/config` carries `synthetic` only when the
+    /// preview has entries, so a default preview's config body is unchanged;
+    /// with entries it is the list of `{label, spec}` in order.
+    #[test]
+    fn config_omits_synthetic_when_empty() {
+        let body = serde_json::to_value(config_response(&crate::server::PreviewConfig::default()))
+            .unwrap();
+        let obj = body.as_object().expect("a JSON object");
+        assert!(
+            obj.contains_key("widget_sandbox"),
+            "positive control: the body carries its usual keys: {body}"
+        );
+        assert!(!obj.contains_key("synthetic"), "no synthetic: {body}");
+
+        let entry = |label: &str, delivery: &str| crate::server::SyntheticEntry {
+            label: label.to_string(),
+            spec: json!({"source": {"uri": "ui://app/episode"}, "arguments": {}, "delivery": delivery}),
+        };
+        let replay = crate::server::PreviewConfig {
+            synthetic: vec![
+                entry("long title", "result"),
+                entry("malformed", "malformed"),
+            ],
+            ..Default::default()
+        };
+        let body = serde_json::to_value(config_response(&replay)).unwrap();
+        assert_eq!(
+            body["synthetic"],
+            json!([
+                {"label": "long title", "spec": {"source": {"uri": "ui://app/episode"}, "arguments": {}, "delivery": "result"}},
+                {"label": "malformed", "spec": {"source": {"uri": "ui://app/episode"}, "arguments": {}, "delivery": "malformed"}}
+            ]),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn config_reports_widget_sandbox() {
+        let sandboxed = crate::server::PreviewConfig::default();
+        let body = serde_json::to_value(config_response(&sandboxed)).unwrap();
+        assert_eq!(body["widget_sandbox"], json!(true));
+
+        let legacy = crate::server::PreviewConfig {
+            widget_sandbox: false,
+            ..Default::default()
+        };
+        let body = serde_json::to_value(config_response(&legacy)).unwrap();
+        assert_eq!(body["widget_sandbox"], json!(false));
+        assert_eq!(
+            body["mode"],
+            json!("standard"),
+            "positive control: the rest of the body is still there"
+        );
+    }
 
     #[test]
     fn enrich_chatgpt_meta_map_derives_from_nested_ui_resource_uri() {

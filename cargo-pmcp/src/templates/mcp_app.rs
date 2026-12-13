@@ -56,6 +56,11 @@ pub fn generate(project_dir: &Path, name: &str, embed_widgets: bool) -> Result<(
     fs::write(project_dir.join("README.md"), readme).context("Failed to write README.md")?;
     println!("  {} Generated README.md", "ok".green());
 
+    // AGENTS.md: points coding agents at the visual testing guide (D-18).
+    let agents_md = generate_agents_md(name);
+    fs::write(project_dir.join("AGENTS.md"), agents_md).context("Failed to write AGENTS.md")?;
+    println!("  {} Generated AGENTS.md", "ok".green());
+
     // REVISION 3 Codex MEDIUM (Plan 79-04): build.rs ONLY for --embed-widgets
     // scaffolds. Default WidgetDir scaffolds don't need it (run-time file
     // serving has no Cargo cache invalidation problem).
@@ -683,13 +688,16 @@ fn generate_hello_widget() -> String {
     </style>
 </head>
 <body>
-    <div class="card">
+    <!-- Test hooks: data-testid names the elements a visual test taps or reads,
+         and data-state on the result moves through idle, loading, done and error.
+         See AGENTS.md for how visual tests use them. -->
+    <div class="card" data-testid="hello-root">
         <h1>Say Hello</h1>
         <div class="input-group">
-            <input type="text" id="name-input" placeholder="Enter a name..." />
-            <button id="greet-btn">Say Hello</button>
+            <input type="text" id="name-input" data-testid="name-input" placeholder="Enter a name..." />
+            <button id="greet-btn" data-testid="greet-button">Say Hello</button>
         </div>
-        <div id="result" class="result"></div>
+        <div id="result" class="result" data-testid="result" role="status" data-state="idle"></div>
     </div>
 
     <script>
@@ -705,17 +713,28 @@ fn generate_hello_widget() -> String {
             resultDiv.className = 'result';
             resultDiv.textContent = 'Calling tool...';
             resultDiv.classList.add('visible');
+            resultDiv.dataset.state = 'loading';
 
             try {
                 // Call the "hello" tool via the MCP bridge.
                 // The bridge is auto-injected by the server -- no script tag needed.
                 const response = await window.mcpBridge.callTool('hello', { name });
-                resultDiv.textContent = response.greeting;
-                resultDiv.classList.add('visible');
-                resultDiv.classList.remove('error');
+                if (response && response.success === false) {
+                    // A tool result with isError resolves (it does not reject) to
+                    // { success: false, error } through the bridge.
+                    resultDiv.textContent = 'Error: ' + response.error;
+                    resultDiv.classList.add('visible', 'error');
+                    resultDiv.dataset.state = 'error';
+                } else {
+                    resultDiv.textContent = response.greeting;
+                    resultDiv.classList.add('visible');
+                    resultDiv.classList.remove('error');
+                    resultDiv.dataset.state = 'done';
+                }
             } catch (err) {
                 resultDiv.textContent = 'Error: ' + (err.message || err);
                 resultDiv.classList.add('visible', 'error');
+                resultDiv.dataset.state = 'error';
             } finally {
                 greetBtn.disabled = false;
             }
@@ -730,6 +749,55 @@ fn generate_hello_widget() -> String {
 </html>
 "#
     .to_string()
+}
+
+/// Generate `AGENTS.md`: a short file for coding agents that points at the
+/// visual testing guide and the book chapter (D-18). No agent-specific skill
+/// file is generated; this one file serves every agent.
+fn generate_agents_md(name: &str) -> String {
+    format!(
+        r#"# {name}: notes for coding agents
+
+This is an MCP Apps server built with [pmcp](https://crates.io/crates/pmcp). The
+`hello` tool draws the widget in `widgets/hello.html`, served as `ui://app/hello`.
+
+## Run it
+
+```bash
+cargo run                                              # the server, on http://localhost:3000
+cargo pmcp preview --url http://localhost:3000 --open  # the widget in a local host
+```
+
+## Visual tests
+
+A visual scenario drives the widget in a real Chrome inside the preview host,
+against the server you already started.
+
+- Scenarios live under `scenarios/`. Run them with
+  `cargo pmcp test run http://localhost:3000 --scenarios scenarios/`.
+- `cargo pmcp test generate --visual http://localhost:3000` writes a skeleton
+  with one `ui_open` step per widget tool and one selector per test hook.
+  Replace every FILL IN value before running it.
+- Exit code 0 means every step passed. 1 means the app is wrong: a step failed
+  or was blocked. 2 means the test is wrong: a selector error or a scenario that
+  does not parse.
+
+## Test hooks
+
+Give every element a test taps or reads a `data-testid`, and expose what a test
+must wait for as `data-state` (the hello widget's result moves through `idle`,
+`loading`, `done` and `error`). Put `role="status"` on status text. The hello
+widget's hooks are `hello-root`, `name-input`, `greet-button` and `result`.
+Each selector must match exactly one element: scope repeated hooks with
+`:nth-of-type(n)` or a parent.
+
+## Guides
+
+- How to turn a prose test into scenario steps, and every operation, status and
+  flag: https://github.com/paiml/rust-mcp-sdk/blob/main/src/server/mcp_apps/GUIDE.md#visual-testing
+- The book chapter: https://paiml.github.io/rust-mcp-sdk/book/ch12-5-01-visual-testing.html
+"#
+    )
 }
 
 /// Generate the project README with bridge API documentation.
@@ -764,6 +832,7 @@ The preview opens in your browser with the hello widget ready to use.
     hello.html       # Starter widget (add more .html files here)
   Cargo.toml
   README.md
+  AGENTS.md          # Notes for coding agents: running and visual testing
 ```
 
 **Widget auto-discovery:** Every `.html` file in `widgets/` is automatically
@@ -771,6 +840,14 @@ registered as an MCP resource. To add a new widget, drop an `.html` file in
 `widgets/` and refresh the browser -- no server restart required.
 
 **URI mapping:** `widgets/hello.html` becomes the resource `ui://app/hello`.
+
+## Testing the widget
+
+The hello widget carries test hooks: `data-testid` on its root, input, button
+and result, and a `data-state` on the result that moves through `idle`,
+`loading`, `done` and `error`. Visual scenarios use them to drive the widget in
+a real browser with `cargo pmcp test run`. [AGENTS.md](AGENTS.md) explains how
+to write and run those scenarios, and links the full guide.
 
 ## Bridge API
 
@@ -949,6 +1026,108 @@ mod tests {
         assert!(html.contains("stateless pattern"));
         // Should NOT contain a bridge script tag
         assert!(!html.contains(r#"src="widget-runtime"#));
+    }
+
+    #[test]
+    fn test_generate_hello_widget_has_test_hooks() {
+        let html = generate_hello_widget();
+        for id in ["hello-root", "name-input", "greet-button", "result"] {
+            assert!(
+                html.contains(&format!(r#"data-testid="{id}""#)),
+                "hello widget lacks the `{id}` hook"
+            );
+        }
+        let result_tag = html
+            .lines()
+            .find(|l| l.contains(r#"data-testid="result""#))
+            .expect("the result element");
+        assert!(result_tag.contains(r#"role="status""#), "{result_tag}");
+        assert!(result_tag.contains(r#"data-state="idle""#), "{result_tag}");
+        for state in ["loading", "done", "error"] {
+            assert!(
+                html.contains(&format!("dataset.state = '{state}'")),
+                "the script never sets data-state to {state}"
+            );
+        }
+        let loading = html.find("dataset.state = 'loading'").expect("loading");
+        let call = html
+            .find("window.mcpBridge.callTool(")
+            .expect("the tool call");
+        assert!(loading < call, "data-state must be loading before the call");
+    }
+
+    #[test]
+    fn test_generate_hello_widget_error_follows_compat_shape() {
+        let html = generate_hello_widget();
+        // The compat bridge resolves an isError result to { success: false, error }
+        // (packages/widget-runtime/src/compat.ts), so a rejection is not the only
+        // error path.
+        let check = html
+            .find("success === false")
+            .expect("the widget checks the compat shim's isError shape");
+        let done = html.find("dataset.state = 'done'").expect("done state");
+        let catch = html.find("} catch (err) {").expect("catch branch");
+        let finally = html.find("} finally {").expect("finally branch");
+        assert!(check < done && done < catch && catch < finally);
+        let is_error_branch = &html[check..done];
+        assert!(is_error_branch.contains("dataset.state = 'error'"));
+        assert!(is_error_branch.contains("response.error"));
+        assert!(html[catch..finally].contains("dataset.state = 'error'"));
+        assert_eq!(html.matches("dataset.state = 'done'").count(), 1);
+    }
+
+    /// Every path under `dir`, recursively.
+    fn all_paths(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.extend(all_paths(&path));
+            }
+            out.push(path);
+        }
+        out
+    }
+
+    #[test]
+    fn scaffold_points_at_visual_guide() {
+        let dir = tempfile::tempdir().unwrap();
+        let project_dir = dir.path().join("guide-app");
+        std::fs::create_dir_all(project_dir.join("src")).unwrap();
+        std::fs::create_dir_all(project_dir.join("widgets")).unwrap();
+
+        generate(&project_dir, "guide-app", false).unwrap();
+
+        let agents = std::fs::read_to_string(project_dir.join("AGENTS.md")).unwrap();
+        assert!(agents.contains(
+            "https://github.com/paiml/rust-mcp-sdk/blob/main/src/server/mcp_apps/GUIDE.md#visual-testing"
+        ));
+        assert!(agents
+            .contains("https://paiml.github.io/rust-mcp-sdk/book/ch12-5-01-visual-testing.html"));
+        assert!(agents.contains("cargo pmcp test run http://localhost:3000 --scenarios scenarios/"));
+        assert!(agents.contains("cargo pmcp test generate --visual"));
+        assert!(agents.contains("data-testid"));
+        assert!(
+            !agents.contains("{{"),
+            "format! escapes leaked into AGENTS.md"
+        );
+
+        let readme = std::fs::read_to_string(project_dir.join("README.md")).unwrap();
+        assert!(readme.contains("[AGENTS.md](AGENTS.md)"));
+        assert!(
+            readme.contains("AGENTS.md "),
+            "AGENTS.md is in the structure listing"
+        );
+
+        let claude: Vec<_> = all_paths(&project_dir)
+            .into_iter()
+            .filter(|p| p.components().any(|c| c.as_os_str() == ".claude"))
+            .collect();
+        assert!(claude.is_empty(), "the scaffold wrote {claude:?}");
+        // Positive control: the walk sees the files the scaffold wrote.
+        assert!(all_paths(&project_dir)
+            .iter()
+            .any(|p| p.ends_with("widgets/hello.html")));
     }
 
     #[test]

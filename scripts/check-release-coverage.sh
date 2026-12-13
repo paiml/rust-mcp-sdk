@@ -376,4 +376,108 @@ if [ "$core_line" -ge "$cm_line" ]; then
 fi
 : 'END PHASE-128 ORDER ASSERTION'
 
+: 'BEGIN PHASE-130 ORDER ASSERTION'
+# ^ A shell no-op sentinel, NOT a comment, for the same reason the D-10 and
+# PHASE-128 sentinels are: the no-allowlist check strips comments first, so a
+# commented sentinel would vanish before an excision could use it.
+#
+# A THIRD DELIBERATELY-NAMED CLUSTER, not a widening of the scan: the D-10
+# region's "do NOT fix these names into a scan" still stands. This region names
+# mcp-tester, its one in-repo dependency (pmcp), and the four crates that carry
+# a VERSIONED mcp-tester dev-dependency: pmcp-server-toolkit, pmcp-sql-server,
+# pmcp-openapi-server and pmcp-workbook-server.
+#
+# Why the order is load-bearing rather than cosmetic: a dev-dependency carrying
+# both `path` and `version` is RETAINED in the published manifest, so
+# `cargo publish` of each of those four must resolve mcp-tester on crates.io.
+# Until Phase 130 mcp-tester published AFTER all four, which was green only
+# while their pin named an already-published mcp-tester. Phase 130 bumped
+# mcp-tester to 0.9.0 and moved the four pins with it (a path dependency must
+# match the in-tree version), so the old order would fail the release job at
+# pmcp-server-toolkit after earlier crates had gone to crates.io irreversibly —
+# and every publish step tolerates only an "already exists" failure. The owner
+# chose to publish mcp-tester earlier (option-a) rather than strip the four
+# version keys (option-b).
+#
+# Position alone is not enough: crates.io indexes asynchronously, so a
+# `Wait for crates.io to index mcp-tester` step must sit between mcp-tester's
+# publish step and the first consumer's, and it must poll the sparse index
+# rather than sleep a fixed time.
+#
+# Every failure starts with an ID code, so the self-test's red-direction
+# fixtures can only pass for their own reason:
+#   PHASE-130-LOCATE  a step could not be found (the check did not run)
+#   PHASE-130-ORDER   a publish step is out of order
+#   PHASE-130-WAIT    the index wait is missing, misplaced, or does not poll
+# Reuses `step_line_re` and the `( |$)` boundary from the D-10 region (`pmcp`
+# and `pmcp-server` are prefixes of longer crate names in this workflow).
+p130_locate() {    # $1 = label, $2 = ERE; prints the ordinal or fails LOCATE
+  local found
+  found="$(step_line_re "$2")"
+  if [ -z "$found" ]; then
+    echo "::error::PHASE-130-LOCATE could not locate the '$1' step in $WORKFLOW —" >&2
+    echo "::error::the Phase-130 mcp-tester publish ORDER was NOT checked. A gate that cannot see must say so." >&2
+    return 1
+  fi
+  printf '%s' "$found"
+}
+p130_core="$(p130_locate 'cargo publish -p pmcp' 'cargo publish -p pmcp( |$)')" || exit 1
+p130_tester="$(p130_locate 'cargo publish -p mcp-tester' 'cargo publish -p mcp-tester( |$)')" || exit 1
+p130_first_consumer=""
+p130_first_consumer_name=""
+for consumer in pmcp-server-toolkit pmcp-sql-server pmcp-openapi-server pmcp-workbook-server; do
+  cl="$(p130_locate "cargo publish -p ${consumer}" "cargo publish -p ${consumer}( |\$)")" || exit 1
+  if [ -z "$p130_first_consumer" ] || [ "$cl" -lt "$p130_first_consumer" ]; then
+    p130_first_consumer="$cl"
+    p130_first_consumer_name="$consumer"
+  fi
+  # `-ge`, not `-gt`: an EQUAL reading means two patterns resolved to one line,
+  # a matcher fault, which must fail rather than pass.
+  if [ "$p130_tester" -ge "$cl" ]; then
+    echo "::error::PHASE-130-ORDER mcp-tester publishes AT OR AFTER ${consumer} in $WORKFLOW"
+    echo "::error::(comment-stripped ordinals: mcp-tester=${p130_tester}, ${consumer}=${cl})."
+    echo "::error::${consumer} carries a versioned mcp-tester dev-dependency, which Cargo keeps in"
+    echo "::error::the published manifest, so 'cargo publish -p ${consumer}' must resolve that"
+    echo "::error::mcp-tester version on crates.io. Publishing mcp-tester later fails the release"
+    echo "::error::job at ${consumer}, after earlier crates have already been published."
+    echo ""
+    echo "Fix by moving the 'Publish mcp-tester' step (and its index wait) ahead of"
+    echo "'Publish pmcp-server-toolkit' in $WORKFLOW."
+    exit 1
+  fi
+done
+if [ "$p130_core" -ge "$p130_tester" ]; then
+  echo "::error::PHASE-130-ORDER pmcp publishes AT OR AFTER mcp-tester in $WORKFLOW"
+  echo "::error::(comment-stripped ordinals: pmcp=${p130_core}, mcp-tester=${p130_tester})."
+  echo "::error::mcp-tester depends on pmcp, so its publish would resolve an older pmcp or fail."
+  echo ""
+  echo "Fix by keeping 'Publish mcp-tester' after 'Publish pmcp (core SDK)' in $WORKFLOW."
+  exit 1
+fi
+p130_wait="$(step_line_re 'name: Wait for crates.io to index mcp-tester( |$)')"
+if [ -z "$p130_wait" ] || [ "$p130_wait" -le "$p130_tester" ] \
+  || [ "$p130_wait" -ge "$p130_first_consumer" ]; then
+  echo "::error::PHASE-130-WAIT no 'Wait for crates.io to index mcp-tester' step between mcp-tester's"
+  echo "::error::publish step and ${p130_first_consumer_name}'s in $WORKFLOW (comment-stripped ordinals:"
+  echo "::error::mcp-tester=${p130_tester}, wait=${p130_wait:-absent}, ${p130_first_consumer_name}=${p130_first_consumer})."
+  echo "::error::crates.io indexes asynchronously, so the first consumer can resolve its mcp-tester"
+  echo "::error::dev-dependency before the new version is visible and fail the release job."
+  echo ""
+  echo "Fix by restoring the wait step right after 'Publish mcp-tester' in $WORKFLOW."
+  exit 1
+fi
+# The wait step's own body, up to the next step: it must poll the sparse index
+# for mcp-tester. A step with the right name that only sleeps is not a barrier.
+p130_wait_body="$(awk -v start="$p130_wait" \
+  'NR == start { inside = 1; print; next }
+   inside && /^[[:space:]]*- name:/ { exit }
+   inside { print }' <<<"$PUBLISH_LINES")"
+if ! grep -qF 'index.crates.io/mc/p-/mcp-tester' <<<"$p130_wait_body"; then
+  echo "::error::PHASE-130-WAIT the 'Wait for crates.io to index mcp-tester' step in $WORKFLOW does not"
+  echo "::error::poll the sparse index (https://index.crates.io/mc/p-/mcp-tester). A fixed sleep is not"
+  echo "::error::a registry-visibility barrier."
+  exit 1
+fi
+: 'END PHASE-130 ORDER ASSERTION'
+
 echo "release-coverage: all ${total} publishable workspace members have a publish step."

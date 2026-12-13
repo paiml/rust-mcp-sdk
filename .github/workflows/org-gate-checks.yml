@@ -70,7 +70,20 @@ jobs:
         # and need workbook-domain judgment to fix. Tracked separately; quarantined
         # here so the gate reflects the rest of the workspace honestly rather than
         # blocking on a known, unrelated pre-existing failure.
-        run: cargo test --workspace --exclude pmcp-workbook-server --lib --bins -- --test-threads=1
+        #
+        # Chrome (Phase 130): workspace feature unification compiles mcp-tester's
+        # `visual` feature in (cargo-pmcp depends on it with that feature), so its
+        # Chrome-driven lib tests run here, and under `CI` a Chrome that cannot
+        # launch FAILS them rather than skipping. The free-disk step's
+        # `large-packages: true` removes google-chrome, and the remaining
+        # /usr/bin/chromium aborts with "No usable sandbox!" (run 49134111799).
+        # The same CI-only probe `make visual-scenarios` uses turns Chrome's
+        # PROCESS sandbox off only when a sandboxed launch fails for that reason
+        # (T-130-31: the tests load loopback, repository-only content).
+        run: |
+          probe=$(scripts/chrome-sandbox-probe.sh)
+          if [ -n "$probe" ]; then export "$probe"; fi
+          cargo test --workspace --exclude pmcp-workbook-server --lib --bins -- --test-threads=1
 
   kani:
     name: kani

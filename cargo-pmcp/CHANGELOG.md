@@ -5,6 +5,186 @@ All notable changes to the `cargo-pmcp` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.0] - Unreleased
+
+Visual testing for MCP Apps: a scenario file can now open a real widget in
+mcp-preview, tap it in Chrome, and check what it shows and what it sent to the
+host. No model is involved. Requires `mcp-tester` 0.9.0 with its `visual`
+feature, and `mcp-preview` 0.4.0.
+
+### Added
+
+- **`--oauth-trust-declared-issuer` lets OAuth login work behind an OAuth
+  proxy.** The flag is on `cargo pmcp auth login` and on every command that
+  uses the shared auth flags (`preview`, `test`, `connect`, `pentest`,
+  `loadtest`, ...). It accepts a discovery document whose `issuer` differs
+  from the origin it was fetched from. That is the shape of an OAuth proxy,
+  such as pmcp.run in front of Amazon Cognito, that serves its endpoints on
+  the MCP server's own host but declares the upstream provider's issuer.
+  - It relaxes RFC 8414 section 3.3 for that origin only. The authorization,
+    token, registration and device endpoints must all still be on it, and the
+    declared issuer must be a valid issuer identifier. Otherwise the login is
+    refused. All other discovery checks stay strict.
+  - It is off by default and can only be set on the command line, never from
+    an environment variable. Every sibling OAuth flag also reads a variable,
+    but a variable set once in CI or a shell profile would silently weaken the
+    OAuth mix-up defence for every login in that environment. Tests check that
+    the flag has no environment binding.
+  - `auth login` prints an "Issuer check: relaxed" line when the flag is set.
+    The credentials are stored under the declared issuer, so cached-token use
+    and `auth refresh` need no flag.
+  - Requires the `pmcp` release that adds
+    `OAuthHelper::with_issuer_mismatch_policy`. This crate's `pmcp`
+    requirement must be raised to that release when both are published.
+- **`cargo pmcp test run` drives visual scenarios.** A scenario with a UI step
+  (`ui_open`, `ui_tap`, `ui_observe_*`, `ui_layout`, `model_turn`, `judge`)
+  runs through mcp-preview, booted in-process on `127.0.0.1:0`, and one Chrome
+  per run, with a fresh page per scenario. Other scenarios run as before.
+  - `--scenarios` accepts a file or a directory. A directory contributes its
+    `.yaml` and `.yml` files (so a stray `package.json` or saved report beside
+    them is ignored); a file named explicitly is always run, whatever its
+    extension.
+  - `--format json` prints exactly one scenario report on stdout (every other
+    line goes to stderr) and runs every file on the visual path. The
+    report's keys are documented in the MCP Apps guide (`Running it`) and are
+    stable: the report has `schema_version`, `run_id`, `run_dir`,
+    `scenarios`, `totals`, `exit_code` and `warnings`; each scenario has
+    `scenario_name` and `step_results`; each step has `step_name`,
+    `status`, `assertion_results`, `artifacts` and the rest. A test ties the
+    guide's list to the serializer, so a key cannot be renamed or added
+    without the guide (G-130-R4-05).
+  - `--headed` shows the browser window (headless by default).
+  - `--artifacts on-failure|always` controls the per-step evidence (screenshot,
+    DOM, bridge log) under `{target-dir}/pmcp-visual/{run-id}/`. The default
+    writes it only for failing steps. A `ui_layout` step's screenshot is
+    taken at the width the step checked (its own `viewport`), and a frame
+    wider than the preview's widget area is captured whole, through
+    mcp-tester 0.9.0 (G-130-R4-02).
+  - `--unsandboxed-widget` turns off the widget iframe sandbox, for legacy
+    widgets that read `window.parent`.
+  - `--chrome-no-sandbox` (or `PMCP_CHROME_NO_SANDBOX`) launches Chrome without
+    its process sandbox, for CI runners that cannot use it.
+  - Visual runs exit `0` when no step failed and at least one step executed
+    (real-host-only steps do not count against it), `1` when a step failed or
+    was blocked ("fix the app"), and `2` on a selector error, a parse error or
+    a runner setup failure ("fix the test"), or when nothing ran (no scenario
+    file, or no step executed on preview), because a run that tests nothing
+    must not pass.
+- **`cargo pmcp test generate --visual`** writes a visual scenario skeleton
+  from a running server: one `ui_open` per widget-linked tool, a `selectors`
+  block seeded from the widget's `data-testid` hooks, and `FILL IN` wherever
+  the answer cannot be inferred. It uses no model.
+- **`cargo pmcp preview --unsandboxed-widget`**, the same escape hatch as in
+  `test run`. It prints a warning that a widget passing unsandboxed can still
+  fail on a real host.
+- **`cargo pmcp app new`** emits a widget with `data-testid` test hooks and an
+  `AGENTS.md` that points at the MCP Apps guide's "Visual testing" section.
+- The **`visual_shortlist` example** (`cargo run -p cargo-pmcp --example
+  visual_shortlist`) runs the shortlist fixture's visual scenario in-process.
+  With `--serve` it stands the fixture up for `cargo pmcp test run`.
+- **`cargo pmcp test run --widgets-dir <dir>`** serves `ui://app/{name}`
+  widgets from `{dir}/{name}.html`, as `cargo pmcp preview --widgets-dir`
+  does.
+- **`cargo pmcp test run` without a server.** With no URL and no `--server`,
+  a run goes server-less when `--widgets-dir` is given or a scenario needs no
+  server (its UI steps open widgets with synthetic results; see mcp-tester
+  0.9.0's widget form of `ui_open`). The banner reads `Target: no MCP server
+  (server-less run)` and no MCP server is contacted. A scenario that would
+  need one is refused before it runs, with exit `2`: a step that calls a tool
+  (`scenario ... needs an MCP server: step ... is a ...; pass the server
+  URL`), or a `ui://` widget when `--widgets-dir` is absent. Without a
+  server-less scenario or `--widgets-dir`, a run with no URL fails as before
+  (`Either a URL or --server must be specified`, exit `1`).
+- **`cargo pmcp test run --strict`** turns `ui_layout` findings into failures:
+  the step fails, the steps after it are blocked, and the run exits `1`.
+  Without it each finding is printed as a warning and does not change the
+  exit. A run with no `ui_layout` step is unchanged. Failing layout steps get
+  their evidence through the existing `--artifacts` policy.
+- **`cargo pmcp preview --width <px>` and `--dir ltr|rtl`.** `--width` sets
+  the widget frame width in CSS pixels (100 to 4096; out of range is refused
+  by the argument parser), which the widget sees as its window width and as
+  `containerDimensions.width`. `--dir` sets the widget document's direction;
+  an RTL `--locale` (he, ar, fa, ur) implies `rtl` unless `--dir` is given.
+  The page's width presets (320, 390, 700) are provisional: real host widths
+  are unmeasured. With neither flag, the startup header and `/api/config` are
+  unchanged.
+- **`cargo pmcp preview --scenarios <file>...`** lists each server-less
+  `ui_open` step of the files (by step name) in the page's synthetic-result
+  selector; Deliver renders the chosen one the way `cargo pmcp test run`
+  does. Other steps are ignored. `--scenarios` takes several values, so put
+  the URL first (`cargo pmcp preview <url> --scenarios a.yaml`) or repeat the
+  flag. A file with no server-less `ui_open` step, a missing file, or a
+  `ui://` widget without `--widgets-dir` or a URL stops the preview before it
+  starts, naming the cause.
+- **The server URL of `cargo pmcp preview` is optional with `--widgets-dir`
+  or `--scenarios`.** The preview then starts with no MCP server: the header
+  reads `MCP Server: none (widgets and synthetic results only)`, no
+  authentication or OAuth discovery runs (auth flags print a warning that
+  they are ignored), and the page shows the disk widgets and synthetic
+  results. A bare `cargo pmcp preview` still fails with the same error and
+  exit `2`.
+- **Shipped fixtures** under `examples/fixtures/visual/`:
+  `episode-states.visual.yaml`, the Podcast Coach widget harness's eleven
+  states (long title, long show name, long matched list, markup in text, no
+  artwork, dead image URL, RTL title, empty, malformed, failed, loading) as
+  synthetic results against `widgets/episode.html`, which pass 22 of 22 steps
+  with no server; and the layout pair `layout-broken.visual.yaml` /
+  `layout-fixed.visual.yaml` (`widgets/card-broken.html`,
+  `widgets/card-fixed.html`). With `--strict` the broken card fails at 320 px
+  with an `interactive_visible` finding on its Save button (exit `1`) and the
+  fixed card passes (exit `0`).
+- The **`visual_layout` example** (`cargo run -p cargo-pmcp --example
+  visual_layout`) runs the layout pair in strict mode through the same runner
+  and prints each summary, its findings, `broken: exit 1` and `fixed: exit 0`.
+- `make visual-scenarios` (the CI `visual-scenarios` job) now runs four legs
+  and asserts each one's counts: the shortlist fixture with its server (11
+  passed, 4 real-host-only, exit `0`), the episode states with no server (22
+  passed, exit `0`), the fixed card with `--strict` (4 passed, exit `0`) and
+  the broken card with `--strict` (1 failed, 1 passed, 2 blocked, exit `1`,
+  with the `interactive_visible` finding on the Save button).
+
+### Changed
+
+- **`cargo pmcp preview` loads widgets sandboxed by default**, through
+  mcp-preview 0.4.0 (`sandbox="allow-scripts"`, as real hosts do). A widget
+  that reaches into `window.parent` now fails there; `--unsandboxed-widget`
+  restores the old behaviour.
+- **`cargo pmcp test upload` skips visual scenarios.** The pmcp.run runner has
+  no browser, so each visual file is listed as skipped with its reason, and
+  the command fails if nothing is left to upload.
+- **`cargo pmcp test run` exits `2` when it finds no scenario to run** (a
+  missing `--scenarios` path or an empty directory), on every route, with
+  and without `--format json`. Before, it printed "All tests passed!" and
+  exited `0`.
+- **An explicitly named `.json` scenario is now run.** Before, the legacy route
+  silently skipped it and reported success.
+- **A failing legacy step with `continue_on_failure` no longer makes a
+  `--format json` or mixed-directory run exit `1`.** The report counts it in
+  `totals.tolerated`, the pretty summary prints `N failing steps tolerated
+  (continue_on_failure)`, and the exit agrees with the scenario's `success`.
+- **Legacy scenarios report host-only steps, and a legacy run that ran
+  nothing exits `2`.** A step whose `hosts` list excludes `preview` is no
+  longer dropped without a word (through mcp-tester 0.9.0): a run with such a
+  step prints `N step(s) need a real host and were not run`, with or without
+  `--verbose`;
+  the per-step `REAL HOST ONLY` label and the `Real host only: N` summary line
+  stay verbose-only. A legacy run (scenarios without UI steps, without
+  `--format json`) in which no scenario ran a main step on preview prints
+  `Nothing ran on preview: every main step needs a real host` and exits `2`;
+  it never prints "All tests passed!". Before, such a run printed "All tests
+  passed!" and exited `0`. A scenario that ran no main step in a run where
+  others did is reported (`N scenario(s) ran no main step on preview`) and
+  does not change the exit, as on the report route.
+- **`cargo pmcp preview` refuses a non-web OAuth endpoint from discovery.** An
+  `authorization_endpoint` or `token_endpoint` taken from the MCP server's
+  OIDC discovery document is accepted only when it is an `http` or `https`
+  URL; anything else is refused with an error naming the field (`refusing
+  OAuth authorization_endpoint ... from OIDC discovery: only http and https
+  URLs are accepted`). The browser sign-in is then unavailable and the
+  CLI-acquired token is used. Before, a server answering discovery with a
+  `javascript:` endpoint could run script in the preview's sign-in popup.
+  Accepted endpoints are passed through unchanged.
+
 ## [0.30.0] - 2026-12-08
 
 Checks what a published ChatGPT plugin needs from each widget. Requires

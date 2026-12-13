@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!--
+  Fixture widget for episode-states.visual.yaml (Phase 130, G-130-R3-03): one
+  podcast episode card, ported from the Podcast Coach widget harness so its
+  layout states can be tested with no MCP server. It has no SDK of its own:
+  the preview's wrapper supplies the bridge, and the widget only listens for
+  the host's tool-input and tool-result notifications.
+
+  Stable hooks (GUIDE.md, "Test hooks"): data-testid on every part, data-state
+  on the root and the artwork slot, role="status" on the status line, and
+  data-rendered on the root once the final state (artwork included) is drawn.
+  Every node is built with createElement and filled with textContent, so text
+  that looks like markup stays text.
+-->
+<style>
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; }
+  .episode { display: grid; grid-template-columns: 64px 1fr; gap: 4px 12px; padding: 12px 14px; border: 1px solid #d0d7de; border-radius: 10px; }
+  .artwork { grid-row: span 3; width: 64px; height: 64px; border-radius: 8px; background: #eaeef2; overflow: hidden; }
+  .artwork img { width: 100%; height: 100%; object-fit: cover; }
+  .title { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+  .show { margin: 0; color: #57606a; font-size: 13px; overflow-wrap: anywhere; }
+  .matches { margin: 0; padding-inline-start: 18px; font-size: 13px; }
+  .status { grid-column: 1 / -1; margin: 4px 0 0; font-size: 13px; min-height: 1em; }
+  .episode[data-state="error"] .status, .episode[data-state="malformed"] .status { color: #cf222e; }
+</style>
+</head>
+<body>
+<main class="episode" data-testid="episode" data-state="loading" aria-label="Episode">
+  <div class="artwork" data-testid="artwork"></div>
+  <h2 class="title" data-testid="title" dir="auto"></h2>
+  <p class="show" data-testid="show" dir="auto"></p>
+  <ul class="matches" data-testid="matches"></ul>
+  <p class="status" data-testid="status" role="status">Loading…</p>
+</main>
+<script>
+  (() => {
+    'use strict';
+    const root = document.querySelector('[data-testid="episode"]');
+    const title = document.querySelector('[data-testid="title"]');
+    const show = document.querySelector('[data-testid="show"]');
+    const matches = document.querySelector('[data-testid="matches"]');
+    const artwork = document.querySelector('[data-testid="artwork"]');
+    const status = document.querySelector('[data-testid="status"]');
+    const UNREADABLE = 'This result could not be read.';
+
+    // The host sends each notification under its short and its long name;
+    // the same result is drawn once.
+    let lastResult = null;
+    // Bumped on every render, so an image event from an older render is ignored.
+    let generation = 0;
+
+    function isObject(value) {
+      return value !== null && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    function settle() {
+      root.setAttribute('data-rendered', '');
+    }
+
+    function clear() {
+      generation += 1;
+      root.removeAttribute('data-rendered');
+      title.textContent = '';
+      show.textContent = '';
+      matches.replaceChildren();
+      matches.removeAttribute('data-count');
+      artwork.replaceChildren();
+      artwork.removeAttribute('data-state');
+      status.textContent = '';
+    }
+
+    function finish(state, message) {
+      clear();
+      root.setAttribute('data-state', state);
+      status.textContent = message;
+      settle();
+    }
+
+    function firstText(content) {
+      if (!Array.isArray(content)) return null;
+      const block = content.find((c) => isObject(c) && c.type === 'text' && typeof c.text === 'string');
+      return block ? block.text : null;
+    }
+
+    function renderArtwork(url) {
+      if (typeof url !== 'string' || url === '') {
+        artwork.setAttribute('data-state', 'none');
+        settle();
+        return;
+      }
+      const mine = generation;
+      artwork.setAttribute('data-state', 'loading');
+      const img = document.createElement('img');
+      img.alt = '';
+      img.addEventListener('load', () => {
+        if (mine !== generation) return;
+        artwork.setAttribute('data-state', 'loaded');
+        settle();
+      });
+      img.addEventListener('error', () => {
+        if (mine !== generation) return;
+        img.remove();
+        artwork.setAttribute('data-state', 'fallback');
+        settle();
+      });
+      artwork.replaceChildren(img);
+      img.src = url;
+    }
+
+    function renderEpisode(episode) {
+      clear();
+      root.setAttribute('data-state', 'ok');
+      title.textContent = String(episode.title ?? '');
+      show.textContent = String(episode.show ?? '');
+      const list = Array.isArray(episode.matches) ? episode.matches : [];
+      matches.replaceChildren(...list.map((match) => {
+        const item = document.createElement('li');
+        item.setAttribute('data-testid', 'match');
+        item.textContent = String(match);
+        return item;
+      }));
+      matches.setAttribute('data-count', String(list.length));
+      renderArtwork(episode.artwork);
+    }
+
+    // The render rules, first match wins.
+    function onResult(params) {
+      if (!isObject(params)) {
+        finish('malformed', UNREADABLE);
+        return;
+      }
+      if (params.isError === true) {
+        finish('error', firstText(params.content) || 'The tool failed.');
+        return;
+      }
+      const sc = params.structuredContent;
+      if (!isObject(sc)) {
+        finish('malformed', UNREADABLE);
+        return;
+      }
+      if (sc.episode === null || sc.episode === undefined) {
+        finish('empty', 'No episode found.');
+        return;
+      }
+      renderEpisode(sc.episode);
+    }
+
+    window.addEventListener('message', (event) => {
+      if (event.source !== window.parent) return;
+      const msg = event.data;
+      if (!isObject(msg)) return;
+      if (msg.method === 'ui/notifications/tool-result' || msg.method === 'ui/toolResult') {
+        const key = JSON.stringify(msg.params ?? null);
+        if (key === lastResult) return;
+        lastResult = key;
+        onResult(msg.params);
+      } else if (msg.method === 'ui/notifications/tool-input' || msg.method === 'ui/toolInput') {
+        root.setAttribute('data-input', JSON.stringify(msg.params ?? null));
+      }
+    });
+  })();
+</script>
+</body>
+</html>

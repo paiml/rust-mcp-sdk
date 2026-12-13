@@ -3,7 +3,8 @@
 //! This module provides commands for testing MCP servers both locally and remotely:
 //! - `check`: Quick sanity check of MCP server connectivity and compliance
 //! - `run`: Run test scenarios against local or deployed servers
-//! - `generate`: Generate test scenarios from server capabilities
+//! - `generate`: Generate test scenarios from server capabilities (`--visual`:
+//!   a UI scenario skeleton for widget-linked tools)
 //! - `upload`: Upload scenarios to pmcp.run for scheduled testing
 //! - `download`: Download scenarios from pmcp.run
 //! - `list`: List scenarios on pmcp.run
@@ -16,6 +17,8 @@ mod generate;
 mod list;
 mod run;
 mod upload;
+mod visual_generate;
+pub mod visual_run;
 
 use anyhow::Result;
 use clap::{Subcommand, ValueEnum};
@@ -50,6 +53,24 @@ impl TestFormatValue {
         match self {
             Self::Pretty => "pretty",
             Self::Json => "json",
+        }
+    }
+}
+
+/// When `cargo pmcp test run` writes visual evidence (D-15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ArtifactsValue {
+    /// Only for steps that fail or hit a selector error (default)
+    OnFailure,
+    /// For every executed UI step
+    Always,
+}
+
+impl From<ArtifactsValue> for mcp_tester::visual_core::ArtifactPolicy {
+    fn from(value: ArtifactsValue) -> Self {
+        match value {
+            ArtifactsValue::OnFailure => Self::OnFailure,
+            ArtifactsValue::Always => Self::Always,
         }
     }
 }
@@ -215,6 +236,45 @@ pub enum TestCommand {
 
         #[command(flatten)]
         auth_flags: AuthFlags,
+
+        /// Output format. `json` prints ONE scenario report on stdout (every
+        /// other line goes to stderr) and runs every file on the visual path.
+        #[arg(long, value_enum, default_value = "pretty")]
+        format: TestFormatValue,
+
+        /// Show the browser window for visual scenarios (headless by default)
+        #[arg(long)]
+        headed: bool,
+
+        /// When visual evidence is written under
+        /// `{target-dir}/pmcp-visual/{run-id}/`: only for failing steps, or always
+        #[arg(long, value_enum, default_value = "on-failure")]
+        artifacts: ArtifactsValue,
+
+        /// Turn off the widget IFRAME sandbox (`sandbox="allow-scripts"`), for
+        /// legacy widgets that reach `window.parent`. Real hosts sandbox widgets.
+        #[arg(long)]
+        unsandboxed_widget: bool,
+
+        /// Launch Chrome with `--no-sandbox`, turning off Chrome's PROCESS
+        /// sandbox. A CI escape hatch for runners that cannot use it; never
+        /// needed on a workstation.
+        #[arg(long, env = "PMCP_CHROME_NO_SANDBOX")]
+        chrome_no_sandbox: bool,
+
+        /// Serve `ui://app/{name}` widgets from `{dir}/{name}.html` (as
+        /// `cargo pmcp preview --widgets-dir`). With no server URL, scenarios
+        /// that need no server run against these files alone; a scenario
+        /// that needs a server is then refused (exit 2).
+        #[arg(long)]
+        widgets_dir: Option<PathBuf>,
+
+        /// Strict mode (promote warnings to failures): `ui_layout` findings
+        /// fail their step, block the steps after it and exit 1. Without it
+        /// each finding is a run warning. A run with no `ui_layout` step is
+        /// unchanged.
+        #[arg(long)]
+        strict: bool,
     },
 
     /// Generate test scenarios from server capabilities
@@ -250,6 +310,10 @@ pub enum TestCommand {
         /// Include prompt operations
         #[arg(long, default_value = "true")]
         with_prompts: bool,
+
+        /// Generate a visual (UI) scenario skeleton for widget-linked tools
+        #[arg(long)]
+        visual: bool,
 
         #[command(flatten)]
         auth_flags: AuthFlags,
@@ -383,10 +447,43 @@ impl TestCommand {
                 scenarios,
                 transport,
                 auth_flags,
+                format,
+                headed,
+                artifacts,
+                unsandboxed_widget,
+                chrome_no_sandbox,
+                widgets_dir,
+                strict,
             } => run::execute(
                 server_flags,
                 port,
                 scenarios,
+                transport,
+                &auth_flags,
+                run::RunOutput {
+                    json: format == TestFormatValue::Json,
+                    headed,
+                    artifacts: artifacts.into(),
+                    widget_sandbox: !unsandboxed_widget,
+                    chrome_no_sandbox,
+                    widgets_dir,
+                    strict,
+                },
+                global_flags,
+            ),
+
+            TestCommand::Generate {
+                server_flags,
+                port,
+                output,
+                transport,
+                visual: true,
+                auth_flags,
+                ..
+            } => visual_generate::execute(
+                server_flags,
+                port,
+                output,
                 transport,
                 &auth_flags,
                 global_flags,
@@ -400,6 +497,7 @@ impl TestCommand {
                 all_tools,
                 with_resources,
                 with_prompts,
+                visual: false,
                 auth_flags,
             } => generate::execute(
                 server_flags,

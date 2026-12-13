@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!--
+  Fixture widget for host-environment tests (Phase 130, G-130-R3-01 and
+  G-130-R3-02): it reports what the host gave it, as data attributes on one
+  element, so a scenario or a Chrome test can read the environment the widget
+  actually sees.
+
+    data-width   window.innerWidth (the frame width the host allowed)
+    data-dir     the document element's dir attribute ('' when absent)
+    data-lang    the document element's lang ('' when absent)
+    data-theme   window.mcpBridge.theme ('' when absent)
+    data-locale  window.mcpBridge.locale ('' when absent)
+    data-rendered  set once window.mcpBridge.theme is known
+
+  It has no SDK of its own: the preview's wrapper supplies window.mcpBridge.
+  It ignores tool results. It re-reads on load, on resize and every 50 ms, and
+  writes an attribute only when its value changes. Text-only DOM.
+-->
+<title>Environment probe</title>
+</head>
+<body>
+<main data-testid="probe">Environment probe</main>
+<script>
+  (function () {
+    const root = document.querySelector('[data-testid="probe"]');
+    function put(name, value) {
+      if (root.getAttribute(name) !== value) root.setAttribute(name, value);
+    }
+    function bridgeValue(key) {
+      const bridge = window.mcpBridge;
+      const value = bridge ? bridge[key] : undefined;
+      return typeof value === 'string' ? value : '';
+    }
+    function render() {
+      put('data-width', String(window.innerWidth));
+      put('data-dir', document.documentElement.getAttribute('dir') || '');
+      put('data-lang', document.documentElement.lang || '');
+      const theme = bridgeValue('theme');
+      put('data-theme', theme);
+      put('data-locale', bridgeValue('locale'));
+      if (theme !== '' && !root.hasAttribute('data-rendered')) {
+        root.setAttribute('data-rendered', '');
+      }
+    }
+    window.addEventListener('load', render);
+    window.addEventListener('resize', render);
+    setInterval(render, 50);
+    render();
+  })();
+</script>
+</body>
+</html>

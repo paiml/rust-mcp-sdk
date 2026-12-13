@@ -538,6 +538,11 @@ path = "examples/c07_oidc_discovery.rs"
 required-features = ["http-client"]
 
 [[example]]
+name = "c12_oauth_issuer_mismatch_policy"
+path = "examples/c12_oauth_issuer_mismatch_policy.rs"
+required-features = ["http-client"]
+
+[[example]]
 name = "c08_oauth_dcr"
 path = "examples/c08_oauth_dcr.rs"
 required-features = ["oauth"]

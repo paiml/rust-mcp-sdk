@@ -132,6 +132,26 @@ pub struct ServerTester {
 }
 
 impl ServerTester {
+    /// A tester that never contacts a server: a JSON-RPC tester for the
+    /// unroutable `http://127.0.0.1:9/mcp`, uninitialized. [`ServerTester::new`]
+    /// performs no I/O, so building one is free; a server-less visual run
+    /// (G-130-R3-03) hands it to the executor, whose admission refuses every
+    /// step that would reach it.
+    // Why the allow: the mcp-tester binary compiles this module as a separate
+    // crate and never runs a server-less scenario; the callers are the
+    // cargo-pmcp runner and the library's tests.
+    #[allow(dead_code)]
+    pub fn offline() -> Result<Self> {
+        Self::new(
+            "http://127.0.0.1:9/mcp",
+            Duration::from_secs(30),
+            false,
+            None,
+            Some("jsonrpc"),
+            None,
+        )
+    }
+
     pub fn new(
         url: &str,
         timeout: Duration,

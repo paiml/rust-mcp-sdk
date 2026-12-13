@@ -31,6 +31,7 @@
 - [Chapter 11: Middleware & Composition](ch11-middleware.md)
 - [Chapter 12: Progress Tracking & Cancellation](ch12-progress-cancel.md)
 - [Chapter 12.5: MCP Apps Extension — Interactive UIs](ch12-5-mcp-apps.md)
+  - [Visual Testing for MCP Apps](ch12-5-01-visual-testing.md)
 - [Chapter 12.7: MCP Tasks — Long-Running Operations](ch12-7-tasks.md)
   - [Task-Augmented Tool Results (SEP-1686)](task-augmented-results.md)
 - [Chapter 12.8: Skills — Agent Workflow Instructions](ch12-8-skills.md)

@@ -85,7 +85,7 @@ async fn main() -> Result<()> {
 
     // Render each UI to HTML
     println!("📝 Rendering UIs to HTML files...");
-    for (tool_name, _ui_info) in tool_uis {
+    for tool_name in tool_uis.keys() {
         let filename = format!("{}_ui.html", tool_name.replace("_", "-"));
         let output_path = std::env::current_dir()?.join(&filename);
 

@@ -1,0 +1,62 @@
+# The G-130-R3-04 layout acceptance fixture, fixed variant (Phase 130, plan 130-28).
+# One card widget, widgets/card-fixed.html, given a 50-character title by a
+# synthetic result (no MCP server), then checked by two ui_layout steps: at
+# the scenario's 320 px and at 700 px. layout-broken.visual.yaml and
+# layout-fixed.visual.yaml are identical except the widget URI and the name.
+#
+# Run it with no server, in strict mode:
+#   cargo pmcp test run --widgets-dir examples/fixtures/visual/widgets \
+#     --scenarios examples/fixtures/visual/layout-fixed.visual.yaml --strict
+# Expected with --strict: 4 passed, 4 executed, exit 0; both layout steps
+# report count 0.
+#
+# Every threshold is stated here (no hidden defaults): tap targets of at
+# least 24 px, the title at most two lines.
+name: Card layout (fixed)
+description: A card with a long title and a Save button, at 320 px and at 700 px.
+timeout: 30
+viewport: { width: 320 }
+
+# Only data-testid hooks (D-19).
+selectors:
+  root: '[data-testid="root"][data-rendered]'
+  card: '[data-testid="card"]'
+  title: '[data-testid="title"]'
+  save: '[data-testid="save"]'
+
+steps:
+  - name: open the card
+    intent: Show the card with a 50-character title.
+    operation:
+      type: ui_open
+      widget: ui://app/card-fixed
+      result:
+        structuredContent:
+          title: "Episode 42: Async Rust runtimes compared in depth!"
+      ready: root
+  - name: layout at 320
+    intent: At 320 px the Save button is inside the card, tappable and named, and the title keeps to two lines.
+    operation:
+      type: ui_layout
+      checks:
+        - { check: root_overflow }
+        - { check: interactive_visible }
+        - { check: tap_targets, min_tap_px: 24 }
+        - { check: clamp, target: title, max_lines: 2 }
+        - { check: accessible_names }
+  - name: layout at 700
+    intent: At 700 px the same checks hold.
+    operation:
+      type: ui_layout
+      viewport: { width: 700 }
+      checks:
+        - { check: root_overflow }
+        - { check: interactive_visible }
+        - { check: tap_targets, min_tap_px: 24 }
+        - { check: clamp, target: title, max_lines: 2 }
+        - { check: accessible_names }
+  - name: Save is there
+    intent: The Save button carries its label.
+    operation: { type: ui_observe_text, target: save }
+    assertions:
+      - { type: contains, path: text, value: Save }

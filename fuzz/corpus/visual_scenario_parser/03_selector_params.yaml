@@ -1,0 +1,36 @@
+name: selector parameters and dotted interpolation
+variables:
+  episode: { id: ep-7, tags: [a, b] }
+selectors:
+  cell: '[data-row="{row}"][data-col="{col}"] > .v-{row}-{col}'
+  card: '[data-testid="card"]:nth-of-type({n})'
+  odd: '{{n}} {n{n}} {}'
+  unresolved: '{-} {_x}'
+setup:
+  - name: Open
+    operation: { type: ui_open, tool: grid, arguments: { id: "${episode.id}", n: "${n}" }, ready: card }
+steps:
+  - name: "Ünïcödé / ../ step name that is longer than sixty bytes, with .. and slashes"
+    intent: Read cell ${episode.tags.1} then ${missing.x} and ${first_title.text}
+    operation: { type: ui_observe_text, target: cell, with: { row: 2, col: "b" } }
+    store_result: cell_text
+    assertions:
+      - { type: equals, path: "messages.0.params.content.0.text", value: "${first_title.text}" }
+      - { type: contains, path: "nested.a.b[2].c", value: "${second_card.value}" }
+      - { type: exists, path: "a[" }
+      - { type: not_exists, path: "states[18446744073709551616]" }
+      - { type: array_length, path: states, greater_than: 1 }
+      - { type: numeric, path: count, between: { min: 0, max: 2 } }
+  - name: attr
+    operation: { type: ui_observe_attr, target: card, with: { n: 3 }, attr: data-state }
+  - name: model
+    operation:
+      type: model_turn
+      say: save ${episode.id}
+      preview_script:
+        - { tool: save_episode, arguments: { id: "${episode.id}", list: ["${n}", 2] } }
+cleanup:
+  - name: bridge
+    operation: { type: ui_observe_bridge, method: tools/call }
+    assertions:
+      - { type: equals, path: count, value: 1 }

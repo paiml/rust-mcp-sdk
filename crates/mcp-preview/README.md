@@ -77,11 +77,18 @@ cargo pmcp preview --url http://localhost:3000 --mode chatgpt --open
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--url <URL>` | URL of the target MCP server | `http://localhost:3000` |
+| `--url <URL>` | URL of the target MCP server. `cargo pmcp preview` takes it as a positional argument, and it is optional when `--widgets-dir` or `--scenarios` is given: the preview then starts with no MCP server, says so, and refuses every server call with `no MCP server configured` | `http://localhost:3000` |
 | `--mode <MODE>` | Preview mode: `standard` or `chatgpt` | `standard` |
 | `--open` | Open browser automatically on start | off |
 | `--widgets-dir <PATH>` | Directory containing widget `.html` files for file-based authoring (hot-reload) | none |
 | `--port <PORT>` | Port for the preview server | `8765` |
+| `--width <PX>` | Widget frame width in CSS pixels, 100 to 4096 (`PreviewConfig.frame_width`). The widget sees it as `window.innerWidth` and as `containerDimensions.width` in its host context. The page's width selector offers 320, 390 and 700 px presets; these are provisional, because the widths claude.ai and ChatGPT really give a widget are unmeasured | fill the preview area |
+| `--dir ltr\|rtl` | Text direction of the widget document, set as its `dir` attribute (`PreviewConfig.dir`). An RTL `--locale` (he, ar, fa, ur) implies `rtl` unless `--dir` is given. The page has a live LTR/RTL toggle | from the locale |
+| `--scenarios <FILE>...` | Visual scenario files whose server-less `ui_open` steps (synthetic results) the page lists in its **Synthetic result** selector; **Deliver** renders the chosen one as `cargo pmcp test run` does (`PreviewConfig.synthetic`). It takes several files, so put the URL first or repeat `--scenarios` | none |
+
+`--width`, `--dir` and `--scenarios` are `cargo pmcp preview` flags; a program
+that embeds the preview sets the `PreviewConfig` fields named above. With none
+of them, `/api/config` and the page behave as before.
 
 ## DevTools Tabs
 

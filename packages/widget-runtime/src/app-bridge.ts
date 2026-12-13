@@ -10,6 +10,39 @@ import { PostMessageTransport } from './transport';
 import type { CallToolResult, HostContext, AppBridgeOptions } from './types';
 
 // =============================================================================
+// Link policy
+// =============================================================================
+
+/**
+ * The normalized href of a widget-supplied link, or null when the host must
+ * not open it.
+ *
+ * Real hosts open only web links, and `ui/openLink` is the one host method a
+ * sandboxed widget can use to act with host privileges, so only a string that
+ * parses as an absolute `http:` or `https:` URL is accepted. `javascript:`,
+ * `data:`, `file:`, `blob:`, relative and unparsable URLs, and non-strings,
+ * give null; a parse failure is null, never a throw.
+ *
+ * @param url - The URL the widget asked the host to open
+ * @returns The normalized href to open, or null to refuse
+ */
+export function externalLinkHref(url: unknown): string | null {
+  if (typeof url !== 'string') {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  return parsed.href;
+}
+
+// =============================================================================
 // AppBridge Class
 // =============================================================================
 
@@ -44,12 +77,16 @@ export class AppBridge {
   private _transport: PostMessageTransport | null = null;
   private _hostContext: HostContext;
   private _initialized = false;
+  private _onModelContext: ((params: Record<string, unknown>) => void) | undefined;
+  private _onSend: AppBridgeOptions['onSend'];
 
   constructor(options: AppBridgeOptions) {
     this._iframe = options.iframe;
     this._toolCallHandler = options.toolCallHandler;
     this._origin = options.origin ?? window.location.origin;
     this._hostContext = options.hostContext ?? {};
+    this._onModelContext = options.onModelContext;
+    this._onSend = options.onSend;
   }
 
   /**
@@ -72,6 +109,7 @@ export class AppBridge {
     this._transport = new PostMessageTransport({
       targetWindow: contentWindow,
       targetOrigin: this._origin,
+      onSend: this._onSend,
     });
 
     // Handle incoming requests from the widget
@@ -162,6 +200,17 @@ export class AppBridge {
   // Private
   // ===========================================================================
 
+  private _notifyModelContext(params: Record<string, unknown>): void {
+    if (!this._onModelContext) {
+      return;
+    }
+    try {
+      this._onModelContext(params);
+    } catch (err) {
+      console.error('[AppBridge] onModelContext hook threw:', err);
+    }
+  }
+
   private async _handleRequest(method: string, params?: Record<string, unknown>): Promise<unknown> {
     switch (method) {
       case 'ui/initialize':
@@ -198,13 +247,17 @@ export class AppBridge {
 
       case 'ui/update-model-context':
         console.log('[AppBridge] Widget updated model context:', params);
+        this._notifyModelContext(params ?? {});
         return {};
 
       case 'ui/openLink': {
-        const url = params?.url as string | undefined;
-        if (url) {
-          window.open(url, '_blank', 'noopener,noreferrer');
+        // The one host method a sandboxed widget can use to act with host
+        // privileges: only web links are opened (D-11, WR-01).
+        const href = externalLinkHref(params?.url);
+        if (href === null) {
+          throw new Error('ui/openLink refused: only http and https URLs are opened');
         }
+        window.open(href, '_blank', 'noopener,noreferrer');
         return {};
       }
 

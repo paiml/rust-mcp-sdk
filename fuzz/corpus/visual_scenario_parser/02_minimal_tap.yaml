@@ -1,0 +1,11 @@
+name: minimal tap
+selectors:
+  root: '[data-testid="root"]'
+  button: '[data-testid="greet-button"]'
+steps:
+  - name: open the widget
+    operation: { type: ui_open, tool: hello, arguments: { name: "${s}" }, ready: root }
+  - name: tap the button
+    operation: { type: ui_tap, target: button }
+    assertions:
+      - { type: exists, path: "items[0].id" }
