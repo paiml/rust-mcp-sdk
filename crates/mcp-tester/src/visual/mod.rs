@@ -477,7 +477,9 @@ impl ChromeUiDriver {
         let (page, ctx) = self.widget().await?;
         let scope = serde_json::to_string(&scope_css)?;
         let spec_json = serde_json::to_string(spec)?;
-        let observed = eval_in(&page, ctx, &format!("({LAYOUT_JS})({scope}, {spec_json})")).await?;
+        // The script's declarations live inside this arrow, so none is global.
+        let js = format!("(() => {{\n{LAYOUT_JS}\nreturn pmcpLayout({scope}, {spec_json});\n}})()");
+        let observed = eval_in(&page, ctx, &js).await?;
         if observed.is_null() {
             let css = scope_css.unwrap_or(":root");
             return Err(SelectorError::new("", css, SelectorErrorKind::NotFound).into());

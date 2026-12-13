@@ -660,7 +660,8 @@ async fn chrome_driver_layout_leaves_widget_unchanged() {
         return;
     };
     let snapshot = "[document.documentElement.outerHTML, window.scrollX, window.scrollY, \
-                    document.activeElement ? document.activeElement.tagName : null]";
+                    document.activeElement ? document.activeElement.tagName : null, \
+                    typeof window.pmcpLayout, typeof window.rootOverflow]";
     let before = d.widget_eval(snapshot).await.expect("snapshot before");
     assert_eq!(
         before[1], 37,
@@ -670,6 +671,7 @@ async fn chrome_driver_layout_leaves_widget_unchanged() {
         before[2], 120,
         "positive control: the widget scrolled: {before}"
     );
+    assert_eq!(before[4], "undefined", "{before}");
     let observed = layout_of(
         &mut d,
         vec![
