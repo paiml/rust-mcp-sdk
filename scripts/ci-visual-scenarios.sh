@@ -23,8 +23,10 @@
 # The reports must show:
 #   W6-W8:         executed > 0, pass == 11, real_host_only == 4,
 #                  exit_code == 0, and the process exited 0;
-#   states:        pass == 22, executed == 22, exit_code == 0, process exit 0;
-#   layout_fixed:  pass == 4, executed == 4, exit_code == 0, process exit 0;
+#   states:        pass == 22, fail == 0, blocked == 0, executed == 22,
+#                  exit_code == 0, process exit 0;
+#   layout_fixed:  pass == 4, fail == 0, blocked == 0, executed == 4,
+#                  exit_code == 0, process exit 0;
 #   layout_broken: fail == 1, pass == 1, blocked == 2, executed == 2,
 #                  exit_code == 1, process exit EXACTLY 1 (2 would be a setup
 #                  or selector error, not the layout failure), and the failed
@@ -71,12 +73,15 @@ EXPECT_LAYOUT_BROKEN_FAIL=1
 EXPECT_LAYOUT_BROKEN_PASS=1
 EXPECT_LAYOUT_BROKEN_BLOCKED=2
 FIXTURES="$ROOT/cargo-pmcp/examples/fixtures/visual"
+# The server-less legs, in run order; each writes $OUT_DIR/ci-{leg}.json.
+LEGS="states layout_fixed layout_broken"
 
 command -v jq >/dev/null 2>&1 || { echo "FAIL: jq is required to assert the report" >&2; exit 1; }
 [ -s "$SCENARIO" ] || { echo "FAIL: scenario file missing or empty: $SCENARIO" >&2; exit 1; }
 
 mkdir -p "$OUT_DIR"
-rm -f "$REPORT" "$EXIT_FILE" "$OUT_DIR"/ci-states.json "$OUT_DIR"/ci-layout_fixed.json "$OUT_DIR"/ci-layout_broken.json
+rm -f "$REPORT" "$EXIT_FILE"
+for leg in $LEGS; do rm -f "$OUT_DIR/ci-$leg.json"; done
 
 echo "ci-visual-scenarios: building cargo-pmcp and the visual_shortlist example"
 "$CARGO" build --manifest-path "$ROOT/Cargo.toml" -p cargo-pmcp --bin cargo-pmcp --example visual_shortlist
@@ -189,22 +194,26 @@ leg_assert() {
     jq -e "$2" "$LEG_REPORT" >/dev/null 2>&1 || fail "$1: $3"
 }
 
+# leg_totals NAME PASS FAIL BLOCKED: the last leg's totals are exactly PASS
+# passed, FAIL failed and BLOCKED blocked, with executed == PASS + FAIL, in one
+# jq call; a mismatch names the totals the report has.
+leg_totals() {
+    local name="$1" pass="$2" failed="$3" blocked="$4" executed=$(($2 + $3)) got
+    jq -e --argjson p "$pass" --argjson f "$failed" --argjson b "$blocked" --argjson e "$executed" \
+        '.totals | .pass == $p and .fail == $f and .blocked == $b and .executed == $e' \
+        "$LEG_REPORT" >/dev/null 2>&1 && return 0
+    got="$(jq -c '.totals | {pass, fail, blocked, executed}' "$LEG_REPORT" 2>/dev/null || echo '?')"
+    fail "$name: totals are $got, expected pass $pass, fail $failed, blocked $blocked, executed $executed"
+}
+
 serverless_leg states episode-states.visual.yaml 0
-leg_assert states ".totals.pass == $EXPECT_STATES_PASS" "totals.pass is not $EXPECT_STATES_PASS"
-leg_assert states ".totals.executed == $EXPECT_STATES_PASS" "totals.executed is not $EXPECT_STATES_PASS"
-leg_assert states '.totals.fail == 0' "totals.fail is not 0"
+leg_totals states "$EXPECT_STATES_PASS" 0 0
 
 serverless_leg layout_fixed layout-fixed.visual.yaml 0 --strict
-leg_assert layout_fixed ".totals.pass == $EXPECT_LAYOUT_FIXED_PASS" "totals.pass is not $EXPECT_LAYOUT_FIXED_PASS"
-leg_assert layout_fixed ".totals.executed == $EXPECT_LAYOUT_FIXED_PASS" "totals.executed is not $EXPECT_LAYOUT_FIXED_PASS"
-leg_assert layout_fixed '.totals.fail == 0' "totals.fail is not 0"
+leg_totals layout_fixed "$EXPECT_LAYOUT_FIXED_PASS" 0 0
 
 serverless_leg layout_broken layout-broken.visual.yaml 1 --strict
-leg_assert layout_broken ".totals.fail == $EXPECT_LAYOUT_BROKEN_FAIL" "totals.fail is not $EXPECT_LAYOUT_BROKEN_FAIL"
-leg_assert layout_broken ".totals.pass == $EXPECT_LAYOUT_BROKEN_PASS" "totals.pass is not $EXPECT_LAYOUT_BROKEN_PASS"
-leg_assert layout_broken ".totals.blocked == $EXPECT_LAYOUT_BROKEN_BLOCKED" "totals.blocked is not $EXPECT_LAYOUT_BROKEN_BLOCKED"
-leg_assert layout_broken ".totals.executed == $((EXPECT_LAYOUT_BROKEN_FAIL + EXPECT_LAYOUT_BROKEN_PASS))" \
-    "totals.executed is not $((EXPECT_LAYOUT_BROKEN_FAIL + EXPECT_LAYOUT_BROKEN_PASS))"
+leg_totals layout_broken "$EXPECT_LAYOUT_BROKEN_PASS" "$EXPECT_LAYOUT_BROKEN_FAIL" "$EXPECT_LAYOUT_BROKEN_BLOCKED"
 # The negative leg must fail for the right reason: the failed step's findings
 # name the clipped Save button (interactive_visible), not anything else.
 leg_assert layout_broken \
@@ -212,7 +221,7 @@ leg_assert layout_broken \
     "no failed step has an interactive_visible finding naming the save button"
 
 if [ "$failures" -ne 0 ]; then
-    for leg in states layout_fixed layout_broken; do
+    for leg in $LEGS; do
         echo "---- report ($OUT_DIR/ci-$leg.json) ----"
         cat "$OUT_DIR/ci-$leg.json" || true
     done
@@ -222,7 +231,7 @@ if [ "$failures" -ne 0 ]; then
     exit 1
 fi
 
-for leg in states layout_fixed layout_broken; do
+for leg in $LEGS; do
     echo "ci-visual-scenarios: $leg OK $(jq -c '.totals' "$OUT_DIR/ci-$leg.json")"
 done
 echo "ci-visual-scenarios: OK (4 legs)"
