@@ -623,9 +623,25 @@ cargo pmcp test run http://localhost:3000 --scenarios scenarios/shortlist.visual
   saved report, are ignored). A file runs on the visual path when its name ends `.visual.yaml` or
   `.visual.yml`, or when any of its steps is a UI operation.
 - `--format json` prints one report on stdout (every other line goes to stderr).
-  The report has `schema_version`, `run_id`, `run_dir`, `scenarios` (each with
-  `step_results`, whose `status`, `intent`, `hosts`, `response`,
-  `assertion_results` and `artifacts` are per step), `totals` and `exit_code`.
+  Its keys, level by level:
+  - the report: `schema_version`, `run_id`, `run_dir`, `scenarios`, `totals`,
+    `exit_code` and `warnings` (run-level warnings, such as layout findings
+    without `--strict`);
+  - each scenario: `scenario_name`, `success`, `duration`, `steps_completed`,
+    `steps_total`, `step_results` and `error`;
+  - each step: `step_name`, `success`, `duration`, `response`,
+    `assertion_results`, `error`, `status`, `intent`, `hosts` and `artifacts`.
+    `status` and `intent` are omitted when absent, `hosts` and `artifacts` when
+    empty;
+  - each assertion: `assertion`, `passed`, `actual_value`, `expected_value` and
+    `message`;
+  - `totals`: `pass`, `fail`, `selector_error`, `blocked`, `real_host_only`,
+    `tolerated` and `executed`.
+
+  A `duration` is `{secs, nanos}`. The text summary and these docs say "step"
+  for what the JSON names `step_name`. The keys are stable: they are not
+  renamed, and `visual_report_keys_match_guide` fails if this list and the
+  serialized report drift apart.
 - `--headed` shows the browser window. Runs are headless by default.
 - `--artifacts on-failure` (the default) writes evidence only for steps that
   fail or hit a selector error; `--artifacts always` writes it for every UI step.

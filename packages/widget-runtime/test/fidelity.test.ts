@@ -446,3 +446,32 @@ describe('App.connect handshake', () => {
     }
   });
 });
+
+// =============================================================================
+// Malformed tool results (G-130-R4-03, 130-34)
+// =============================================================================
+
+describe('App tool-result delivery', () => {
+  it('App passes a non-object structuredContent to ontoolresult unchanged (no validation)', async () => {
+    // Pins the preview's current behaviour: the bundled App does not validate
+    // tool-result params. An ext-apps 1.7.5 App rejects this shape in its zod
+    // schema and reports it through onerror instead (130-34-repro.txt).
+    const { widget, parent } = installWidgetWithParent(answerInitialize);
+    const app = new App({ name: 'malformed', version: '1.0.0' });
+    const received: unknown[] = [];
+    app.ontoolresult = (params) => {
+      received.push(params);
+    };
+    await app.connect();
+    await flush();
+
+    const params = { structuredContent: 'oops' };
+    deliver(widget, { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params }, parent);
+    await flush();
+
+    expect(received).toHaveLength(1);
+    expect(received[0]).toEqual({ structuredContent: 'oops' });
+    expect(typeof (received[0] as { structuredContent: unknown }).structuredContent).toBe('string');
+    app.destroy();
+  });
+});
