@@ -94,7 +94,11 @@ const HS_LABELS: [&str; 5] = [
 /// previous document posted while it was being torn down is logged under the
 /// new epoch (seen in the 130-32 gate: the old App's initialized at seq 5,
 /// after the teardown at 4 and before the new stamp at 6), and the host's
-/// gate ignores it the same way. The steps are the widget's first
+/// gate ignores it the same way. Since G-130-R5-02 (130-38) every load gets a
+/// fresh frame, so no previous document can post under the new epoch; the
+/// scoping stays as defence in depth, and
+/// [`assert_epoch_starts_with_document_start`] shows nothing precedes the
+/// stamp. The steps are the widget's first
 /// `ui/initialize` request, the host's first response to it, the widget's
 /// first `ui/notifications/initialized` that carries no document-epoch stamp
 /// (the App's own), and the host's first tool-input and tool-result.
@@ -179,6 +183,37 @@ async fn assert_handshake_order(driver: &mut ChromeUiDriver, case: &str) {
     );
 }
 
+/// Fail unless the CURRENT epoch's first incoming bridge-log entry is the
+/// document's own `preview/document-start`, stamped with that epoch
+/// (G-130-R5-02, 130-38). With a fresh frame per load nothing of the previous
+/// document can be logged ahead of the stamp, so [`handshake_order`]'s
+/// scoping from the stamp onward is no longer load-bearing. The failure lists
+/// the epoch's first five incoming entries.
+async fn assert_epoch_starts_with_document_start(driver: &ChromeUiDriver, case: &str) {
+    let head = driver
+        .host_eval(
+            "(() => { const a = window.previewRuntime.automation; const ep = a.epoch(); \
+             const stamp = (e) => { const m = e.raw && e.raw.params && e.raw.params._meta; \
+               return m && m['pmcp-preview/document-epoch'] !== undefined \
+                 ? m['pmcp-preview/document-epoch'] : null; }; \
+             return { epoch: ep, first: a.since(0).entries \
+               .filter((e) => e.epoch === ep && e.incoming).slice(0, 5) \
+               .map((e) => ({ seq: e.seq, method: e.method, stamp: stamp(e) })) }; })()",
+        )
+        .await
+        .expect("read the epoch's first incoming entries");
+    let epoch = head["epoch"].as_u64();
+    let first = &head["first"][0];
+    assert!(
+        epoch.is_some_and(|ep| ep > 0)
+            && first["method"] == json!("preview/document-start")
+            && first["stamp"].as_u64() == epoch,
+        "{case}: epoch {epoch:?} must start with its own preview/document-start; first five \
+         incoming entries: {}",
+        head["first"]
+    );
+}
+
 /// A server-less preview (a dead MCP URL) serving `widget` as `ui://app/hs`
 /// from a temporary `widgets_dir`, and a Chrome driver with the host page
 /// open. The directory lives as long as the returned guard.
@@ -215,6 +250,7 @@ async fn hs_synthetic_case(widget: &str, case: &str) {
         .await
         .expect("render the handshake probe");
     assert_handshake_order(&mut driver, case).await;
+    assert_epoch_starts_with_document_start(&driver, case).await;
     close_checked(driver).await;
 }
 
@@ -261,11 +297,13 @@ async fn hs_server_backed_case(widget: &str, case: &str) {
         .await
         .expect("open the probe through show_shortlist");
     assert_handshake_order(&mut driver, &format!("{case} (tool form)")).await;
+    assert_epoch_starts_with_document_start(&driver, &format!("{case} (tool form)")).await;
 
     let before = host_epoch(&driver).await.as_u64().unwrap_or(0);
     host_run_tool(&driver, "show_shortlist", "{}").await;
     wait_hs_ready_after(&mut driver, before).await;
     assert_handshake_order(&mut driver, &format!("{case} (by hand)")).await;
+    assert_epoch_starts_with_document_start(&driver, &format!("{case} (by hand)")).await;
     close_checked(driver).await;
 }
 
@@ -339,6 +377,7 @@ async fn handshake_timeout_still_delivers_and_logs() {
         matches!((start, result), (Some(s), Some(r)) if r > s),
         "the tool result must follow the document's preview/document-start: {seqs}"
     );
+    assert_epoch_starts_with_document_start(&driver, "no App, deadline delivery").await;
     // handshake tripwire not applicable: this test causes the timeout
     driver.close().await.expect("close Chrome");
 }
@@ -465,6 +504,7 @@ async fn fixture_widgets_complete_the_handshake() {
             .unwrap_or_else(|e| panic!("render {stem}: {e:#}"));
         let evidence = current_document_evidence(&driver).await;
         assert_fixture_handshake(stem, &evidence, elapsed.as_u64().unwrap_or(u64::MAX));
+        assert_epoch_starts_with_document_start(&driver, stem).await;
     }
     close_checked(driver).await;
 

@@ -224,6 +224,41 @@ fn assets_load_widget_sets_sandbox() {
     );
 }
 
+/// G-130-R5-02 (130-38): every widget load replaces the frame ELEMENT, so a
+/// previous document's window can never pass `fromWidget`'s source check.
+/// loadWidget builds a fresh frame, swaps it in, binds the AppBridge to it and
+/// only then sets srcdoc; createWidgetFrame keeps the id and the sandbox rule.
+#[test]
+fn assets_load_widget_replaces_frame() {
+    assert_is_host_page();
+    let load = host_slice("loadWidget(html) {", "\n      }\n");
+    assert!(
+        load.contains("this.createWidgetFrame()"),
+        "loadWidget does not build a fresh frame with createWidgetFrame"
+    );
+    let at = |needle: &str| {
+        load.find(needle)
+            .unwrap_or_else(|| panic!("loadWidget has no `{needle}`"))
+    };
+    let (swap, bridge, srcdoc) = (at(".replaceWith("), at("new AppBridge("), at(".srcdoc ="));
+    assert!(
+        swap < bridge && bridge < srcdoc,
+        "loadWidget must replace the frame ({swap}), then bind the AppBridge ({bridge}), \
+         then set srcdoc ({srcdoc})"
+    );
+    let create = host_slice("createWidgetFrame() {", "\n      }\n");
+    for needle in [
+        "'widget-frame'",
+        "'allow-scripts'",
+        "widget_sandbox === false",
+    ] {
+        assert!(
+            create.contains(needle),
+            "createWidgetFrame lacks `{needle}`"
+        );
+    }
+}
+
 #[test]
 fn assets_bridge_entries_carry_seq_t_epoch() {
     assert_is_host_page();
