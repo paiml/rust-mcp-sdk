@@ -795,28 +795,21 @@ impl TestScenario {
         self.first_ui_step()
             .map(|(op_type, step)| no_browser_driver_refusal(op_type, Some(step)))
     }
+}
 
-    /// True when running this scenario on preview needs an MCP server: some
-    /// setup, main or cleanup step that runs on preview (its `hosts` is empty
-    /// or names `preview`, and it is not a `judge`) calls one, per
-    /// [`Operation::needs_server`]. A scenario of widget-form `ui_open`s and
-    /// widget operations needs none (G-130-R3-03).
-    // Why the allow: the mcp-tester binary compiles this module as a separate
-    // crate and never runs a server-less scenario; the library entry point is
-    // the cargo-pmcp runner (130-24) and preview replay (130-29). Scoped to
-    // this item, as `main.rs` does for whole library-only modules.
-    #[allow(dead_code)]
-    pub fn needs_server(&self) -> bool {
-        self.server_step().is_some()
-    }
-
-    /// The first step that makes [`TestScenario::needs_server`] true,
-    /// scanning setup, then steps, then cleanup: `(step name, operation type)`.
-    // Why the allow: the mcp-tester binary compiles this module as a separate
-    // crate and never runs a server-less scenario; the library entry point is
-    // the cargo-pmcp runner (130-24) and preview replay (130-29). Scoped to
-    // this item, as `main.rs` does for whole library-only modules.
-    #[allow(dead_code)]
+// Why the allow: the mcp-tester binary compiles this module as a separate
+// crate (`main.rs` mounts it by path) and never runs a server-less scenario,
+// resolves widget files or lists synthetic opens. The library callers are the
+// cargo-pmcp runner (130-24) and `cargo pmcp preview --scenarios` (130-29).
+// Scoped to this impl block, as `main.rs` does for whole library-only modules.
+#[allow(dead_code)]
+impl TestScenario {
+    /// The first step that needs an MCP server when this scenario runs on
+    /// preview, scanning setup, then steps, then cleanup: `(step name,
+    /// operation type)`. Such a step runs on preview (its `hosts` is empty or
+    /// names `preview`, and it is not a `judge`) and calls a server, per
+    /// [`Operation::needs_server`]. `None` for a scenario of widget-form
+    /// `ui_open`s and widget operations, which needs no server (G-130-R3-03).
     pub fn server_step(&self) -> Option<(&str, &'static str)> {
         self.sections()
             .into_iter()
@@ -827,16 +820,43 @@ impl TestScenario {
             .map(|step| (step.name.as_str(), step.operation.type_name()))
     }
 
+    /// Every URI widget (it contains `://`, so [`is_widget_path`] is false) of a widget-form
+    /// `ui_open` that runs on preview, in setup, steps, then cleanup order.
+    /// Such a widget is read through `--widgets-dir` or the MCP server, so a
+    /// run with neither refuses the scenario ([`TestScenario::uri_widget_refusal`]).
+    /// A widget still holding a `${var}` is yielded too: `test run` skips it
+    /// (its value is known only at run time), `preview` (which substitutes
+    /// nothing) does not.
+    pub fn uri_widgets(&self) -> impl Iterator<Item = &str> {
+        self.sections()
+            .into_iter()
+            .flat_map(|(_, steps)| steps.iter())
+            .filter(|step| step_runs_on_preview(&step.hosts, &step.operation))
+            .filter_map(|step| match &step.operation {
+                Operation::UiOpen {
+                    widget: Some(widget),
+                    ..
+                } if widget.contains("://") => Some(widget.as_str()),
+                _ => None,
+            })
+    }
+
+    /// The refusal of this scenario, loaded from `file`, when it renders the
+    /// URI widget `uri` and there is neither `--widgets-dir` nor a server URL.
+    pub fn uri_widget_refusal(&self, file: &Path, uri: &str) -> String {
+        format!(
+            "scenario `{}` ({}) renders `{uri}`, which needs --widgets-dir or a server URL",
+            self.name,
+            file.display()
+        )
+    }
+
     /// Resolve every path-form widget ([`is_widget_path`]) of every section
     /// against `base_dir`, the directory of the scenario file
     /// (G-130-R3-03): a relative path becomes `base_dir.join(path)`, an
     /// absolute path stays, and a URI or a widget holding a `${var}` is left
     /// alone. Every path-form widget must then name an existing file; the
     /// first that does not is the error, naming the resolved path and step.
-    // Why the allow: the mcp-tester binary compiles this module as a separate
-    // crate and never resolves widget files; the caller is the cargo-pmcp
-    // runner's discovery (130-24). Scoped to this item, like `needs_server`.
-    #[allow(dead_code)]
     pub fn resolve_widget_paths(&mut self, base_dir: &Path) -> std::result::Result<(), String> {
         for step in self
             .setup
@@ -878,10 +898,6 @@ impl TestScenario {
     /// Call [`TestScenario::resolve_widget_paths`] first so a path-form widget
     /// names its file; the first open that cannot be built is the error,
     /// naming its step.
-    // Why the allow: the mcp-tester binary compiles this module as a separate
-    // crate and never lists synthetic opens; the caller is `cargo pmcp
-    // preview --scenarios` (130-29). Scoped to this item, like `needs_server`.
-    #[allow(dead_code)]
     pub fn synthetic_opens(&self) -> std::result::Result<Vec<(String, SyntheticOpen)>, String> {
         let mut opens = Vec::new();
         for step in self.sections().into_iter().flat_map(|(_, steps)| steps) {
@@ -965,10 +981,6 @@ fn widget_source(widget: &str) -> std::result::Result<WidgetSource, String> {
     Ok(WidgetSource::Uri(widget.to_string()))
 }
 
-/// The form rules of a `ui_open` step (G-130-R3-03): exactly one of `tool`
-/// and `widget`; the delivery fields only in the widget form, and there
-/// exactly one of `result`, `malformed_result` or `loading: true`; `widget`
-/// a URI whose `ui://app/` name is a plain stem ([`check_widget_uri`]).
 /// A frame size must be `MIN_FRAME_PX..=MAX_FRAME_PX`.
 fn check_frame_px(field: &str, px: u32) -> Result<()> {
     if !(MIN_FRAME_PX..=MAX_FRAME_PX).contains(&px) {
@@ -977,6 +989,10 @@ fn check_frame_px(field: &str, px: u32) -> Result<()> {
     Ok(())
 }
 
+/// The form rules of a `ui_open` step (G-130-R3-03): exactly one of `tool`
+/// and `widget`; the delivery fields only in the widget form, and there
+/// exactly one of `result`, `malformed_result` or `loading: true`; `widget`
+/// a URI whose `ui://app/` name is a plain stem ([`check_widget_uri`]).
 fn validate_ui_open(section: &str, step: &TestStep) -> Result<()> {
     let Operation::UiOpen {
         tool,
@@ -1004,12 +1020,8 @@ fn validate_ui_open(section: &str, step: &TestStep) -> Result<()> {
             None => Ok(()),
         },
         (None, Some(widget)) => {
-            if deliveries.iter().filter(|(_, given)| *given).count() != 1 {
-                anyhow::bail!(
-                    "{section} step '{name}': the widget form of `ui_open` takes exactly one of \
-                     result, malformed_result or loading"
-                );
-            }
+            synthetic_delivery(result.as_ref(), malformed_result.as_ref(), *loading)
+                .map_err(|reason| anyhow::anyhow!("{section} step '{name}': {reason}"))?;
             // A `${var}` is checked after substitution, by the executor.
             if widget.contains("${") || is_widget_path(widget) {
                 return Ok(());
@@ -1527,7 +1539,6 @@ steps:
 "#;
         let scenario: TestScenario = serde_yaml::from_str(widget_only).unwrap();
         scenario.validate().expect("valid");
-        assert!(!scenario.needs_server(), "{:?}", scenario.server_step());
         assert_eq!(scenario.server_step(), None);
 
         for (op, kind) in [
@@ -1545,13 +1556,47 @@ steps:
                 "{widget_only}  - name: needs it\n    hosts: [preview]\n    operation: {op}\n"
             );
             let scenario: TestScenario = serde_yaml::from_str(&yaml).unwrap();
-            assert!(scenario.needs_server(), "{op}");
             assert_eq!(scenario.server_step(), Some(("needs it", kind)), "{op}");
         }
-        assert!(w6_w8().needs_server());
         assert_eq!(
             w6_w8().server_step(),
             Some(("Show the shortlist", "ui_open"))
+        );
+    }
+
+    /// `uri_widgets` yields each preview-run widget-form URI widget in
+    /// setup, steps, cleanup order, `${var}` ones included; path widgets,
+    /// tool-form opens and steps whose `hosts` exclude preview are skipped.
+    /// `uri_widget_refusal` names the scenario, the file and the widget.
+    #[test]
+    fn visual_uri_widgets_order_and_refusal() {
+        let yaml = r#"
+name: uris
+selectors:
+  list: '[data-testid="list"]'
+setup:
+  - name: path
+    operation: { type: ui_open, widget: card.html, loading: true, ready: list }
+steps:
+  - name: var
+    operation: { type: ui_open, widget: 'ui://other/${w}', loading: true, ready: list }
+  - name: elsewhere
+    hosts: [chatgpt]
+    operation: { type: ui_open, widget: 'ui://app/skip', loading: true, ready: list }
+  - name: tool
+    operation: { type: ui_open, tool: show, ready: list }
+cleanup:
+  - name: plain
+    operation: { type: ui_open, widget: 'ui://app/cards', loading: true, ready: list }
+"#;
+        let scenario: TestScenario = serde_yaml::from_str(yaml).unwrap();
+        scenario.validate().expect("valid");
+        let uris: Vec<&str> = scenario.uri_widgets().collect();
+        assert_eq!(uris, ["ui://other/${w}", "ui://app/cards"]);
+        assert_eq!(
+            scenario.uri_widget_refusal(Path::new("s.yaml"), "ui://app/cards"),
+            "scenario `uris` (s.yaml) renders `ui://app/cards`, which needs --widgets-dir or \
+             a server URL"
         );
     }
 

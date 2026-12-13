@@ -54,9 +54,9 @@ use self::frame::{
 /// `oldValue` chain.
 const RECORDER_JS: &str = include_str!("recorder.js");
 
-/// The read-only layout checks of a `ui_layout` step (G-130-R3-04): one
-/// function expression `(scopeCss, spec) => observation`, evaluated in the
-/// live widget document.
+/// The read-only layout checks of a `ui_layout` step (G-130-R3-04): function
+/// declarations with one entry point, `pmcpLayout(scopeCss, spec)`, evaluated
+/// in the live widget document inside an arrow function, so none is global.
 const LAYOUT_JS: &str = include_str!("layout.js");
 
 /// How long `open` and `host_call` wait for the host and the widget.
@@ -166,6 +166,21 @@ const NO_RENDER_SYNTHETIC: &str = "preview host has no automation.renderSyntheti
 /// The refusal when the host page never exposes `automation.setEnvironment`.
 const NO_SET_ENVIRONMENT: &str = "preview host has no automation.setEnvironment; host \
      environments need mcp-preview 0.4.0 or later";
+
+/// Wait up to `timeout` for the host page to expose the function
+/// `automation.{name}`; `refusal` is the error when it never does.
+async fn require_automation(
+    page: &Page,
+    name: &str,
+    timeout: Duration,
+    refusal: &'static str,
+) -> anyhow::Result<()> {
+    let has = format!("typeof window.previewRuntime?.automation?.{name} === 'function'");
+    if wait_host(page, &has, timeout).await.is_none() {
+        bail!(refusal);
+    }
+    Ok(())
+}
 
 impl ChromeUiDriver {
     /// Launch Chrome for `opts`.
@@ -305,10 +320,7 @@ impl ChromeUiDriver {
     /// awaiting the render. Completion is read from `hostCallsDone()`,
     /// exactly as for a tool run.
     async fn start_synthetic(&self, page: &Page, spec: &Value) -> anyhow::Result<()> {
-        let has = "typeof window.previewRuntime?.automation?.renderSynthetic === 'function'";
-        if wait_host(page, has, self.timeout).await.is_none() {
-            bail!(NO_RENDER_SYNTHETIC);
-        }
+        require_automation(page, "renderSynthetic", self.timeout, NO_RENDER_SYNTHETIC).await?;
         let spec = serde_json::to_string(spec)?;
         eval_host(
             page,
@@ -442,10 +454,7 @@ impl ChromeUiDriver {
     /// is settled like any other bridge traffic (D-04).
     async fn set_environment_inner(&mut self, env: &HostEnvironment) -> anyhow::Result<()> {
         let page = self.page()?;
-        let has = "typeof window.previewRuntime?.automation?.setEnvironment === 'function'";
-        if wait_host(&page, has, self.timeout).await.is_none() {
-            bail!(NO_SET_ENVIRONMENT);
-        }
+        require_automation(&page, "setEnvironment", self.timeout, NO_SET_ENVIRONMENT).await?;
         let before = if self.has_frame_inner().await? {
             Some(mark(&page).await?)
         } else {
@@ -1020,15 +1029,7 @@ document.getElementById('execute-btn').addEventListener('click', () => {{
     /// Run `root_overflow_scenario` through `execute_reported` with the
     /// Chrome driver over a never-contacted server; the layout step's result.
     async fn run_layout_step(d: &mut ChromeUiDriver, strict: bool) -> crate::scenario::StepResult {
-        let mut tester = crate::tester::ServerTester::new(
-            "http://127.0.0.1:9/mcp",
-            Duration::from_secs(1),
-            false,
-            None,
-            Some("jsonrpc"),
-            None,
-        )
-        .expect("offline tester");
+        let mut tester = crate::tester::ServerTester::offline().expect("offline tester");
         let mut executor = crate::scenario_executor::ScenarioExecutor::new(&mut tester, false)
             .with_ui_driver(d)
             .with_strict(strict);

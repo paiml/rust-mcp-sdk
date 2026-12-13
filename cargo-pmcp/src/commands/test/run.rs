@@ -54,11 +54,11 @@ struct Target {
 /// the scenarios discovered. With neither, the run is server-less when
 /// `--widgets-dir` is given or some discovered scenario parsed and needs no
 /// server ([`DiscoveredScenario::serverless`], from
-/// [`TestScenario::needs_server`], even when a widget file it names turns
+/// [`TestScenario::server_step`], even when a widget file it names turns
 /// out to be missing); otherwise `resolve_url` returns
 /// the same error, with the same exit code, as before server-less runs.
 ///
-/// [`TestScenario::needs_server`]: mcp_tester::TestScenario::needs_server
+/// [`TestScenario::server_step`]: mcp_tester::TestScenario::server_step
 fn resolve_target(
     server_flags: ServerFlags,
     port: u16,

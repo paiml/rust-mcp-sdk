@@ -84,7 +84,7 @@ pub struct DiscoveredScenario {
     /// `.visual.yaml` / `.visual.yml` (even when it does not parse)
     pub visual: bool,
     /// True when the scenario parsed, validated and needs no MCP server
-    /// ([`TestScenario::needs_server`]), even when a widget file it names is
+    /// (no [`TestScenario::server_step`]), even when a widget file it names is
     /// missing: what lets `test run` without a URL take the server-less
     /// route (G-130-R3-03)
     pub serverless: bool,
@@ -143,7 +143,7 @@ fn discover_file(path: PathBuf) -> DiscoveredScenario {
                 .validate()
                 .map(|()| scenario)
                 .map_err(|e| format!("{e:#}"));
-            let serverless = validated.as_ref().is_ok_and(|s| !s.needs_server());
+            let serverless = validated.as_ref().is_ok_and(|s| s.server_step().is_none());
             let base_dir = path.parent().unwrap_or_else(|| Path::new(""));
             let parsed = validated.and_then(|mut scenario| {
                 scenario.resolve_widget_paths(base_dir).map(|()| scenario)
@@ -426,7 +426,10 @@ impl<'o> Run<'o> {
         needs_ui: bool,
     ) -> Result<(), SetupFailed> {
         let connected = if self.opts.url.is_empty() {
-            serverless_tester()
+            // Never contacted (G-130-R3-03, T-130-103): admission
+            // ([`Run::serverless_refusal`]) refuses every scenario with a
+            // step that would reach it.
+            ServerTester::offline()
         } else {
             connect(&self.opts.url, self.opts.transport.as_deref()).await
         };
@@ -530,21 +533,6 @@ async fn connect(url: &str, transport: Option<&str>) -> Result<ServerTester> {
         .or(init.details)
         .unwrap_or_else(|| format!("{:?}", init.status));
     anyhow::bail!("initialize against {url} did not pass: {reason}")
-}
-
-/// The tester of a server-less run (G-130-R3-03, T-130-103). It is never
-/// contacted: it is not initialized, and admission
-/// ([`Run::serverless_refusal`]) refuses every scenario with a step that
-/// would reach it. [`ServerTester::new`] performs no I/O.
-fn serverless_tester() -> Result<ServerTester> {
-    ServerTester::new(
-        "http://127.0.0.1:9/mcp",
-        SERVER_TIMEOUT,
-        false,
-        None,
-        Some("jsonrpc"),
-        None,
-    )
 }
 
 /// The first URI widget of a widget-form `ui_open` that runs on preview, in

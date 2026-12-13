@@ -14,7 +14,8 @@ use crate::tester::ServerTester;
 use crate::visual_core::{
     bridge_observation, classify_match_count, disposition, evidence_dir, halts_after,
     resolve_selector, should_capture, step_runs_on_preview, ArtifactPolicy, Disposition,
-    HostEnvironment, LayoutSpec, SelectorError, SelectorErrorKind, StepStatus, UiDriver,
+    HostEnvironment, LayoutSpec, SelectorError, SelectorErrorKind, StepStatus, SyntheticOpen,
+    UiDriver,
 };
 use std::path::{Path, PathBuf};
 
@@ -1301,35 +1302,13 @@ async fn layout_spec(
             resolved.push(serde_json::to_value(check)?);
             continue;
         };
-        let css = match locate_some(driver, selectors, target, with_).await? {
+        let css = match locate_by(driver, selectors, target, with_, Matches::AtLeastOne).await? {
             Ok(css) => css,
             Err(e) => return Ok(Err(e)),
         };
         resolved.push(json!({ "check": "clamp", "css": css, "max_lines": max_lines }));
     }
     Ok(Ok(LayoutSpec { checks: resolved }))
-}
-
-/// Resolve `name` and require at least one match (a `clamp` target)
-async fn locate_some(
-    driver: &mut dyn UiDriver,
-    selectors: &BTreeMap<String, String>,
-    name: &str,
-    with_: &BTreeMap<String, Value>,
-) -> Result<std::result::Result<String, SelectorError>> {
-    let css = match resolve_selector(selectors, name, with_) {
-        Ok(css) => css,
-        Err(e) => return Ok(Err(e)),
-    };
-    match driver.count(&css).await {
-        Ok(0) => Ok(Err(SelectorError::new(
-            name,
-            &css,
-            SelectorErrorKind::NotFound,
-        ))),
-        Ok(_) => Ok(Ok(css)),
-        Err(e) => as_selector_error(e, name).map(Err),
-    }
 }
 
 /// A [`SelectorError`] carried by a driver error, named after the step's
@@ -1350,12 +1329,22 @@ fn driver_error(err: anyhow::Error, name: &str) -> Result<UiOutcome> {
     as_selector_error(err, name).map(UiOutcome::Selector)
 }
 
-/// Resolve `name`, count its matches and apply the exactly-one rule
-async fn locate(
+/// How many elements a located selector must match
+#[derive(Debug, Clone, Copy)]
+enum Matches {
+    /// Exactly one ([`classify_match_count`]): a target a step acts on
+    ExactlyOne,
+    /// At least one: a `clamp` target, whose every match is measured
+    AtLeastOne,
+}
+
+/// Resolve `name`, count its matches and apply `rule`
+async fn locate_by(
     driver: &mut dyn UiDriver,
     selectors: &BTreeMap<String, String>,
     name: &str,
     with_: &BTreeMap<String, Value>,
+    rule: Matches,
 ) -> Result<std::result::Result<String, SelectorError>> {
     let css = match resolve_selector(selectors, name, with_) {
         Ok(css) => css,
@@ -1365,7 +1354,24 @@ async fn locate(
         Ok(n) => n,
         Err(e) => return as_selector_error(e, name).map(Err),
     };
-    Ok(classify_match_count(name, &css, count).map(|()| css))
+    let checked = match (rule, count) {
+        (Matches::ExactlyOne, _) => classify_match_count(name, &css, count),
+        (Matches::AtLeastOne, 0) => {
+            Err(SelectorError::new(name, &css, SelectorErrorKind::NotFound))
+        },
+        (Matches::AtLeastOne, _) => Ok(()),
+    };
+    Ok(checked.map(|()| css))
+}
+
+/// Resolve `name`, count its matches and apply the exactly-one rule
+async fn locate(
+    driver: &mut dyn UiDriver,
+    selectors: &BTreeMap<String, String>,
+    name: &str,
+    with_: &BTreeMap<String, Value>,
+) -> Result<std::result::Result<String, SelectorError>> {
+    locate_by(driver, selectors, name, with_, Matches::ExactlyOne).await
 }
 
 /// The `ui_open` parts substituted through their JSON form; parts that no
@@ -1384,47 +1390,53 @@ async fn ui_open_any(
     selectors: &BTreeMap<String, String>,
     op: &Operation,
 ) -> Result<UiOutcome> {
+    if let (
+        Some(open),
+        Operation::UiOpen {
+            widget: Some(widget),
+            ready,
+            ..
+        },
+    ) = (synthetic_open(op), op)
+    {
+        let spec = open.map_err(|reason| anyhow::anyhow!(reason))?;
+        return ui_open_synthetic(driver, selectors, &spec, widget, ready).await;
+    }
+    // Validation leaves the tool form here; a hand-built op with neither
+    // `tool` nor `widget` is refused with the validation message.
     let Operation::UiOpen {
-        tool,
-        widget,
+        tool: Some(tool),
         arguments,
         ready,
         ..
     } = op
     else {
-        anyhow::bail!("`{}` is not a ui_open", op.type_name());
+        anyhow::bail!("`ui_open` takes exactly one of `tool` and `widget`");
     };
-    match (widget, tool) {
-        (Some(widget), _) => ui_open_synthetic(driver, selectors, op, widget, ready).await,
-        (None, Some(tool)) => ui_open(driver, selectors, tool, arguments, ready).await,
-        (None, None) => anyhow::bail!("`ui_open` takes exactly one of `tool` and `widget`"),
-    }
+    ui_open(driver, selectors, tool, arguments, ready).await
 }
 
-/// Render `widget` with a synthetic result and no tool call (G-130-R3-03);
-/// the observation is `{widget, rendered, delivered}`. The open is built by
-/// [`synthetic_open`], the one conversion `cargo pmcp preview --scenarios`
-/// also uses (130-29): a path-form widget
-/// ([`crate::scenario::is_widget_path`]) is rendered
-/// from the file's HTML; otherwise the widget URI rule is checked again
-/// here, after variable substitution (T-130-100).
+/// Render `widget` as `spec` with a synthetic result and no tool call
+/// (G-130-R3-03); the observation is `{widget, rendered, delivered}`. `spec`
+/// is built by [`synthetic_open`], the one conversion `cargo pmcp preview
+/// --scenarios` also uses (130-29): a path-form widget
+/// ([`crate::scenario::is_widget_path`]) is rendered from the file's HTML;
+/// otherwise the widget URI rule is checked again, after variable
+/// substitution (T-130-100).
 async fn ui_open_synthetic(
     driver: &mut dyn UiDriver,
     selectors: &BTreeMap<String, String>,
-    op: &Operation,
+    spec: &SyntheticOpen,
     widget: &str,
     ready: &str,
 ) -> Result<UiOutcome> {
-    let spec = synthetic_open(op)
-        .ok_or_else(|| anyhow::anyhow!("`ui_open` has no widget"))?
-        .map_err(|reason| anyhow::anyhow!(reason))?;
     let css = match resolve_selector(selectors, ready, &BTreeMap::new()) {
         Ok(css) => css,
         Err(e) => return Ok(UiOutcome::Selector(e)),
     };
     let delivered = spec.delivery.name();
     // As for `open`, the driver checks `ready` in the NEW widget document
-    match driver.open_synthetic(&spec, &css).await {
+    match driver.open_synthetic(spec, &css).await {
         Ok(()) => Ok(UiOutcome::Observed(
             json!({ "widget": widget, "rendered": true, "delivered": delivered }),
         )),
@@ -1598,17 +1610,9 @@ mod tests {
         serde_yaml::from_str(W6_W8).expect("spike 021 W6-W8 must parse")
     }
 
-    /// A tester that never connects: `ServerTester::new` performs no I/O
+    /// A tester that never connects ([`ServerTester::offline`])
     fn offline_tester() -> ServerTester {
-        ServerTester::new(
-            "http://127.0.0.1:9/mcp",
-            Duration::from_secs(1),
-            false,
-            None,
-            Some("jsonrpc"),
-            None,
-        )
-        .expect("offline tester")
+        ServerTester::offline().expect("offline tester")
     }
 
     #[test]
