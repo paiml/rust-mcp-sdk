@@ -2321,15 +2321,23 @@ const HS_LABELS: [&str; 5] = [
 ];
 
 /// The (label, seq) of each handshake step present in the CURRENT widget
-/// document's host bridge log, in [`HS_LABELS`] order: the widget's first
+/// document's host bridge log, in [`HS_LABELS`] order. Only entries from the
+/// document's own `preview/document-start` stamp onward count: a message the
+/// previous document posted while it was being torn down is logged under the
+/// new epoch (seen in the 130-32 gate: the old App's initialized at seq 5,
+/// after the teardown at 4 and before the new stamp at 6), and the host's
+/// gate ignores it the same way. The steps are the widget's first
 /// `ui/initialize` request, the host's first response to it, the widget's
 /// first `ui/notifications/initialized` that carries no document-epoch stamp
 /// (the App's own), and the host's first tool-input and tool-result.
 async fn handshake_order(driver: &ChromeUiDriver) -> Vec<(String, u64)> {
     let js = "(() => { const a = window.previewRuntime.automation; const ep = a.epoch(); \
-        const es = a.since(0).entries.filter((e) => e.epoch === ep); \
+        const all = a.since(0).entries; \
         const stamped = (e) => !!(e.raw && e.raw.params && e.raw.params._meta \
           && e.raw.params._meta['pmcp-preview/document-epoch'] !== undefined); \
+        const start = all.find((e) => e.incoming && e.method === 'preview/document-start' \
+          && stamped(e) && e.raw.params._meta['pmcp-preview/document-epoch'] === ep); \
+        const es = start ? all.filter((e) => e.epoch === ep && e.seq >= start.seq) : []; \
         const first = (p) => { const e = es.find(p); return e ? e.seq : null; }; \
         const marks = [ \
           ['initialize', first((e) => e.incoming && e.kind === 'request' && e.method === 'ui/initialize')], \
@@ -2603,7 +2611,9 @@ async fn handshake_timeout_still_delivers_and_logs() {
 
 /// The current widget document's handshake evidence: the host events log
 /// types, and the seq, time, direction and method of each bridge entry of the
-/// current epoch, with whether it carries the document-epoch stamp.
+/// current epoch from the document's own `preview/document-start` onward (a
+/// late message of the previous document is not this document's; see
+/// [`handshake_order`]), with whether it carries the document-epoch stamp.
 async fn current_document_evidence(driver: &ChromeUiDriver) -> Value {
     driver
         .host_eval(
@@ -2611,7 +2621,10 @@ async fn current_document_evidence(driver: &ChromeUiDriver) -> Value {
              const stamped = (e) => !!(e.raw && e.raw.params && e.raw.params._meta \
                && e.raw.params._meta['pmcp-preview/document-epoch'] !== undefined); \
              return { events: Array.from(document.querySelectorAll('#events-log .event-type'), (e) => e.textContent), \
-                      entries: a.since(0).entries.filter((e) => e.epoch === ep) \
+                      entries: (() => { const all = a.since(0).entries; \
+                        const start = all.find((e) => e.incoming && e.method === 'preview/document-start' \
+                          && stamped(e) && e.raw.params._meta['pmcp-preview/document-epoch'] === ep); \
+                        return start ? all.filter((e) => e.epoch === ep && e.seq >= start.seq) : []; })() \
                         .map((e) => ({ seq: e.seq, t: e.t, incoming: e.incoming, method: e.method, stamped: stamped(e) })) }; })()",
         )
         .await
