@@ -1770,4 +1770,18 @@ async fn visual_run_layout_evidence_at_step_viewport() {
         open, at_320,
         "the unsized frame is a different width: BASE_PNG_OPEN={open} BASE_PNG_320={at_320}"
     );
+
+    // layout-fixed: the scenario frame is 320 px and `layout at 700` is wider
+    // than the preview's visible widget area at the default window; its
+    // screenshot is still the whole 700 px frame.
+    let Some((run, report, _target)) = run_layout("layout-fixed", &["--artifacts", "always"]).await
+    else {
+        return;
+    };
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    let fixed_320 = step_png_width(&report, LAYOUT_320);
+    let fixed_700 = step_png_width(&report, LAYOUT_700);
+    println!("FIXED_PNG_320={fixed_320} FIXED_PNG_700={fixed_700}");
+    assert_eq!(fixed_320, 320 * k, "layout-fixed `{LAYOUT_320}`");
+    assert_eq!(fixed_700, 700 * k, "layout-fixed `{LAYOUT_700}`");
 }

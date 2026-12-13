@@ -30,6 +30,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail};
+use chromiumoxide::cdp::browser_protocol::emulation::{
+    ClearDeviceMetricsOverrideParams, SetDeviceMetricsOverrideParams,
+};
 use chromiumoxide::cdp::browser_protocol::page::{CaptureScreenshotFormat, Viewport};
 use chromiumoxide::cdp::js_protocol::runtime::ExecutionContextId;
 use chromiumoxide::page::ScreenshotParams;
@@ -642,7 +645,100 @@ async fn restore_after_failed_call(page: &Page, start_epoch: u64) {
 
 /// A PNG of the widget frame, clipped to its rect; a full-page PNG when the
 /// clip is not possible, with the reason as a note for bridge.json.
+///
+/// A frame larger than the part of the host page that shows it (a step
+/// viewport wider than the preview's widget area, G-130-R4-02) is captured
+/// whole, through [`with_viewport_override`]. Otherwise the capture is
+/// exactly [`clipped_screenshot`].
 async fn screenshot_widget(page: &Page) -> (anyhow::Result<Vec<u8>>, Option<String>) {
+    match frame_overflow(page).await {
+        Some(overflow) => with_viewport_override(page, &overflow).await,
+        None => clipped_screenshot(page).await,
+    }
+}
+
+/// How far a px-sized `#widget-frame` extends past the part of the host
+/// page that shows it, and the page's own viewport size.
+#[derive(serde::Deserialize)]
+struct FrameOverflow {
+    /// CSS px of frame width the visible area cuts off (0 for an unsized axis)
+    extra_w: u32,
+    /// CSS px of frame height the visible area cuts off (0 for an unsized axis)
+    extra_h: u32,
+    /// The host page's `innerWidth`
+    inner_w: u32,
+    /// The host page's `innerHeight`
+    inner_h: u32,
+}
+
+/// The visible box of the frame is its rect intersected with the window and
+/// with the padding boxes of the ancestors that clip it (`#widget-container`,
+/// `.preview-container`, `.preview-area`). Only an axis the environment sized
+/// in px counts: an unsized axis follows its container and must not grow, or
+/// the widget would be resized.
+const FRAME_OVERFLOW_JS: &str = "(() => { const f = document.getElementById('widget-frame');  if (!f) return null; const r = f.getBoundingClientRect();  if (!(r.width > 0 && r.height > 0)) return null;  let left = 0, top = 0, right = window.innerWidth, bottom = window.innerHeight;  for (const sel of ['#widget-container', '.preview-container', '.preview-area']) {    const el = document.querySelector(sel); if (!el) continue; const b = el.getBoundingClientRect();    const l = b.left + el.clientLeft, t = b.top + el.clientTop;    left = Math.max(left, l); top = Math.max(top, t);    right = Math.min(right, l + el.clientWidth); bottom = Math.min(bottom, t + el.clientHeight); }  const vw = Math.max(0, Math.min(r.right, right) - Math.max(r.left, left));  const vh = Math.max(0, Math.min(r.bottom, bottom) - Math.max(r.top, top));  const px = (v) => /px$/.test(v);  return { extra_w: px(f.style.width) ? Math.ceil(Math.max(0, r.width - vw)) : 0,           extra_h: px(f.style.height) ? Math.ceil(Math.max(0, r.height - vh)) : 0,           inner_w: Math.ceil(window.innerWidth), inner_h: Math.ceil(window.innerHeight) }; })()";
+
+/// Pin each axis of `#widget-frame` that the environment left unsized to the
+/// px size it has now, so the frame keeps its size while the host page is
+/// grown: an unsized axis follows its container, which can change when the
+/// page is wider (host controls above it wrap onto fewer lines). The previous
+/// inline sizes are kept for [`FRAME_UNPIN_JS`].
+const FRAME_PIN_JS: &str = "(() => { const f = document.getElementById('widget-frame');  if (!f) return false; const r = f.getBoundingClientRect();  window.__pmcpFramePin = { width: f.style.width, height: f.style.height };  if (!/px$/.test(f.style.width)) f.style.width = r.width + 'px';  if (!/px$/.test(f.style.height)) f.style.height = r.height + 'px'; return true; })()";
+
+/// Put back the inline sizes [`FRAME_PIN_JS`] replaced.
+const FRAME_UNPIN_JS: &str = "(() => { const f = document.getElementById('widget-frame');  const p = window.__pmcpFramePin; delete window.__pmcpFramePin;  if (!f || !p) return false; f.style.width = p.width; f.style.height = p.height; return true; })()";
+
+/// The frame's overflow past its visible area, or `None` when it has none
+/// (or cannot be measured, which keeps the plain clipped capture).
+async fn frame_overflow(page: &Page) -> Option<FrameOverflow> {
+    let value = eval_host(page, FRAME_OVERFLOW_JS).await.ok()?;
+    let overflow: FrameOverflow = serde_json::from_value(value).ok()?;
+    (overflow.extra_w > 0 || overflow.extra_h > 0).then_some(overflow)
+}
+
+/// Capture the frame whole while the host page's viewport is grown by the
+/// frame's overflow (a temporary CDP device-metrics override, at the
+/// device's own scale). The frame keeps its px size on both axes (the
+/// unsized one is pinned for the capture), so the widget sees no resize and
+/// is sent no message. The override is cleared and the pin removed on every
+/// path, after a failed screenshot too; a failure in any of these is a note
+/// for bridge.json, never an error.
+async fn with_viewport_override(
+    page: &Page,
+    overflow: &FrameOverflow,
+) -> (anyhow::Result<Vec<u8>>, Option<String>) {
+    let grow = SetDeviceMetricsOverrideParams::new(
+        i64::from(overflow.inner_w.saturating_add(overflow.extra_w)),
+        i64::from(overflow.inner_h.saturating_add(overflow.extra_h)),
+        0.0,
+        false,
+    );
+    let pinned = eval_host(page, FRAME_PIN_JS)
+        .await
+        .err()
+        .map(|e| format!("the frame's size could not be pinned for the capture ({e:#})"));
+    let grown = page.execute(grow).await.err().map(|e| {
+        format!("the host page could not be grown to show the whole frame ({e}); the screenshot may be cut")
+    });
+    let (png, note) = clipped_screenshot(page).await;
+    let cleared = page
+        .execute(ClearDeviceMetricsOverrideParams::default())
+        .await
+        .err()
+        .map(|e| format!("the host page's size override could not be cleared ({e})"));
+    let unpinned = eval_host(page, FRAME_UNPIN_JS)
+        .await
+        .err()
+        .map(|e| format!("the frame's size pin could not be removed ({e:#})"));
+    let notes: Vec<String> = [pinned, grown, note, cleared, unpinned]
+        .into_iter()
+        .flatten()
+        .collect();
+    (png, (!notes.is_empty()).then(|| notes.join("; ")))
+}
+
+/// [`screenshot_widget`]'s plain capture: the frame's rect as it is shown.
+async fn clipped_screenshot(page: &Page) -> (anyhow::Result<Vec<u8>>, Option<String>) {
     let rect = eval_host(
         page,
         "(() => { const f = document.getElementById('widget-frame'); if (!f) return null; \

@@ -2740,3 +2740,205 @@ async fn fixture_widgets_complete_the_handshake() {
     );
     close_checked(driver).await;
 }
+
+// ---------------------------------------------------------------------------
+// 130-32 (G-130-R4-02): a frame wider than the preview's visible widget area
+// is captured whole, and taking the screenshot never resizes the widget.
+// ---------------------------------------------------------------------------
+
+/// A widget that is one solid colour, `rgb(0, 200, 0)`, edge to edge. It keeps
+/// its `innerWidth` in `data-width` and counts window `resize` events in
+/// `data-resizes`.
+const WIDE_WIDGET: &str = r#"<!doctype html><html><head><style>
+html, body { margin: 0; height: 100%; background: rgb(0, 200, 0); }
+main { height: 100%; }
+</style></head><body>
+<main data-testid="wide"></main>
+<script>
+  const root = document.querySelector('[data-testid="wide"]');
+  let resizes = 0;
+  function note() {
+    root.setAttribute('data-width', String(window.innerWidth));
+    root.setAttribute('data-resizes', String(resizes));
+  }
+  window.addEventListener('resize', () => { resizes += 1; note(); });
+  note();
+  root.setAttribute('data-rendered', '');
+</script></body></html>"#;
+
+const WIDE_ROOT: &str = r#"[data-testid="wide"]"#;
+const WIDE_READY: &str = r#"[data-testid="wide"][data-rendered]"#;
+const WIDE_GREEN: [u8; 3] = [0, 200, 0];
+
+/// The width and height of a PNG, from its IHDR, after checking its
+/// signature.
+fn png_size(png: &[u8]) -> (u32, u32) {
+    assert!(
+        png.len() >= 24 && png[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+        "not a PNG"
+    );
+    (
+        u32::from_be_bytes([png[16], png[17], png[18], png[19]]),
+        u32::from_be_bytes([png[20], png[21], png[22], png[23]]),
+    )
+}
+
+/// The `[r, g, b]` of the pixel at (`x`, `y`) of `png`, decoded by the host
+/// page: the bytes become a blob, an image bitmap is drawn on a canvas and
+/// one pixel is read back. The result is also left in `window.__pmcpPx`.
+async fn png_pixel(driver: &ChromeUiDriver, png: &[u8], x: u32, y: u32) -> [u8; 3] {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(png);
+    let px = driver
+        .host_eval(&format!(
+            "(async () => {{ const bin = atob({b64}); const bytes = new Uint8Array(bin.length); \
+             for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); \
+             const img = await createImageBitmap(new Blob([bytes], {{ type: 'image/png' }})); \
+             const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; \
+             const g = c.getContext('2d'); g.drawImage(img, 0, 0); \
+             const d = g.getImageData({x}, {y}, 1, 1).data; \
+             window.__pmcpPx = [d[0], d[1], d[2]]; return window.__pmcpPx; }})()",
+            b64 = json!(b64)
+        ))
+        .await
+        .expect("decode the PNG in the host page");
+    let channels: Vec<u8> = px
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(channels.len(), 3, "a pixel is three channels: {px}");
+    [channels[0], channels[1], channels[2]]
+}
+
+/// A server-less preview (a dead MCP URL) serving [`WIDE_WIDGET`] as
+/// `ui://app/wide`, opened synthetically. The directory lives as long as the
+/// returned guard.
+async fn wide_preview() -> Option<(tempfile::TempDir, ChromeUiDriver)> {
+    let dir = tempfile::tempdir().expect("temp widgets dir");
+    std::fs::write(dir.path().join("wide.html"), WIDE_WIDGET).expect("write the widget");
+    let (_url, mut driver) = boot_preview_with(PreviewConfig {
+        mcp_url: "http://127.0.0.1:9/mcp".into(),
+        port: 0,
+        widgets_dir: Some(dir.path().to_path_buf()),
+        widget_sandbox: true,
+        ..PreviewConfig::default()
+    })
+    .await?;
+    driver
+        .open_synthetic(
+            &synthetic(
+                "ui://app/wide",
+                json!({}),
+                SyntheticDelivery::Result(json!({"structuredContent": {}})),
+            ),
+            WIDE_READY,
+        )
+        .await
+        .expect("open the wide widget");
+    Some((dir, driver))
+}
+
+/// The widget's `attr` once it equals `want` (or the last value read).
+async fn wait_wide(driver: &mut ChromeUiDriver, attr: &str, want: &str) -> Value {
+    let deadline = Instant::now() + POLL_TIMEOUT;
+    loop {
+        let value = driver
+            .attr(WIDE_ROOT, attr)
+            .await
+            .expect("read a widget attribute");
+        if value == json!(want) || Instant::now() >= deadline {
+            return value;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Capture one step's evidence of the wide widget at `width` and check its
+/// screenshot is the whole frame, with no resize reaching the widget and the
+/// host page back at its size.
+async fn check_wide_capture(driver: &mut ChromeUiDriver, width: u32) {
+    driver
+        .set_environment(&width_env(width))
+        .await
+        .expect("set the frame width");
+    let w = width.to_string();
+    assert_eq!(wait_wide(driver, "data-width", &w).await, json!(w));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let resizes = driver
+        .attr(WIDE_ROOT, "data-resizes")
+        .await
+        .expect("resizes");
+    let host_width = driver
+        .host_eval("window.innerWidth")
+        .await
+        .expect("innerWidth");
+
+    let dir = tempfile::tempdir().expect("evidence dir");
+    driver
+        .capture_evidence(dir.path(), None, 0)
+        .await
+        .expect("capture evidence");
+    let png = std::fs::read(dir.path().join("widget.png")).expect("widget.png");
+    let (png_w, png_h) = png_size(&png);
+    let k = png_w / width;
+    assert!(
+        k >= 1 && png_w == width * k,
+        "{width} px frame: PNG is {png_w} px wide"
+    );
+    let mid = png_h / 2;
+    let right = png_pixel(driver, &png, png_w - 2, mid).await;
+    let centre = png_pixel(driver, &png, png_w / 2, mid).await;
+    println!(
+        "WIDE_{width}_RIGHT_EDGE={},{},{}",
+        right[0], right[1], right[2]
+    );
+    assert_eq!(centre, WIDE_GREEN, "{width} px: the centre is the widget");
+    assert_eq!(
+        right, WIDE_GREEN,
+        "{width} px: the right edge of the PNG is the widget's own pixels, not the host page"
+    );
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        driver
+            .attr(WIDE_ROOT, "data-resizes")
+            .await
+            .expect("resizes"),
+        resizes,
+        "{width} px: the widget saw no resize during the capture"
+    );
+    assert_eq!(
+        driver.attr(WIDE_ROOT, "data-width").await.expect("width"),
+        json!(w),
+        "{width} px: the frame keeps its width"
+    );
+    assert_eq!(
+        driver
+            .host_eval("window.innerWidth")
+            .await
+            .expect("innerWidth"),
+        host_width,
+        "{width} px: the host page is back at its size"
+    );
+}
+
+/// G-130-R4-02 (130-32): a step's screenshot is the whole frame at the
+/// width it was checked: at 320 px (inside the preview's visible widget
+/// area) and at 700 px (wider than it at the default window), the PNG is
+/// width × k wide and its right edge and centre are the widget's colour.
+/// Taking it sends the widget no resize and leaves the host page as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn evidence_screenshot_shows_whole_wide_frame() {
+    let Some((_dir, mut driver)) = wide_preview().await else {
+        return;
+    };
+    for width in [320, 700] {
+        check_wide_capture(&mut driver, width).await;
+    }
+    close_checked(driver).await;
+}
