@@ -1816,16 +1816,25 @@ test-playwright-ui:
 # guard, or a skip banner on its own line has no effect on the next line.
 # ---------------------------------------------------------------------------
 
-# D-10: the fixture's visual scenario, end to end, in real Chrome. The CI job
+# D-10: the visual scenarios, end to end, in real Chrome. The CI job
 # `visual-scenarios` runs exactly this target, so the check exists once and
 # behaves the same locally and in CI.
 #
 # The zero-step rule: a run that executed nothing exits 0 and looks green, so
-# scripts/ci-visual-scenarios.sh asserts exact counts from the JSON report
-# (executed > 0, pass == 11, real_host_only == 4, exit_code == 0) AND a process
-# exit of 0. It records the process exit in target/pmcp-visual/ci-exit.txt as
-# RUN_EXIT=N before asserting, so a negative control can prove it failed with
-# the selector-error code 2 rather than for an unrelated reason.
+# scripts/ci-visual-scenarios.sh asserts exact counts from each JSON report and
+# each process exit, over four legs:
+#   W6-W8 (fixture server):     executed > 0, pass == 11, real_host_only == 4,
+#                               exit_code == 0, process exit 0;
+#   states (server-less):       pass == 22, executed == 22, exit 0 (G-130-R3-03);
+#   layout_fixed (--strict):    pass == 4, executed == 4, exit 0 (G-130-R3-04);
+#   layout_broken (--strict):   fail == 1, pass == 1, blocked == 2, exit EXACTLY
+#                               1, with an interactive_visible finding naming the
+#                               Save button (a negative leg, G-130-R3-04).
+# It records each process exit in target/pmcp-visual/ci-exit.txt before
+# asserting: RUN_EXIT=N (W6-W8) first, then STATES_EXIT, LAYOUT_FIXED_EXIT and
+# LAYOUT_BROKEN_EXIT, so a negative control can prove a run failed with the
+# selector-error code 2 rather than for an unrelated reason.
+# PMCP_VISUAL_SCENARIO replaces only the W6-W8 leg's scenario.
 #
 # scripts/chrome-sandbox-probe.sh prints PMCP_CHROME_NO_SANDBOX=1 only under CI
 # and only when a sandboxed Chrome launch fails with a sandbox error; outside CI
