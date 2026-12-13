@@ -1092,3 +1092,22 @@ fn assets_synthetic_panel_and_serverless_start() {
         "initSession branches to the server-less start before fetching anything: {session}"
     );
 }
+
+/// G-130-R5-07 (130-39): a present but falsy `structuredContent` (`0`,
+/// `false`, `""`) reaches a ChatGPT-mode widget unchanged. Both delivery
+/// paths (the host-run result in handleToolResponse and the synthetic one)
+/// keep it with `??`; no `|| null` coercion is left.
+#[test]
+fn assets_chatgpt_tool_output_keeps_falsy() {
+    assert_is_host_page();
+    let kept = host_count("structuredContent ?? null");
+    assert!(
+        kept >= 2,
+        "both delivery paths must pass structuredContent with `?? null`, found {kept}"
+    );
+    assert_eq!(
+        host_count("structuredContent || null"),
+        0,
+        "a falsy structuredContent is still coerced to null with `|| null`"
+    );
+}

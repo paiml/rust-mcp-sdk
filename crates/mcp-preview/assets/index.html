@@ -3395,7 +3395,7 @@
           await this.deliverToolResult({
             uri: widgetUri,
             toolInput: this.toolInput || {},
-            toolOutput: result.structuredContent || null,
+            toolOutput: result.structuredContent ?? null,
             responseMeta,
             resultParams: this.toolResultParams(result, responseMeta),
             label: this.selectedTool.name,
