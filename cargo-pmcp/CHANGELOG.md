@@ -37,9 +37,9 @@ feature, and `mcp-preview` 0.4.0.
     `OAuthHelper::with_issuer_mismatch_policy`. This crate's `pmcp`
     requirement must be raised to that release when both are published.
 - **`cargo pmcp test run` drives visual scenarios.** A scenario with a UI step
-  (`ui_open`, `ui_tap`, `ui_observe_*`, `model_turn`, `judge`) runs through
-  mcp-preview, booted in-process on `127.0.0.1:0`, and one Chrome per run, with
-  a fresh page per scenario. Other scenarios run as before.
+  (`ui_open`, `ui_tap`, `ui_observe_*`, `ui_layout`, `model_turn`, `judge`)
+  runs through mcp-preview, booted in-process on `127.0.0.1:0`, and one Chrome
+  per run, with a fresh page per scenario. Other scenarios run as before.
   - `--scenarios` accepts a file or a directory. A directory contributes its
     `.yaml` and `.yml` files (so a stray `package.json` or saved report beside
     them is ignored); a file named explicitly is always run, whatever its
@@ -72,6 +72,66 @@ feature, and `mcp-preview` 0.4.0.
 - The **`visual_shortlist` example** (`cargo run -p cargo-pmcp --example
   visual_shortlist`) runs the shortlist fixture's visual scenario in-process.
   With `--serve` it stands the fixture up for `cargo pmcp test run`.
+- **`cargo pmcp test run --widgets-dir <dir>`** serves `ui://app/{name}`
+  widgets from `{dir}/{name}.html`, as `cargo pmcp preview --widgets-dir`
+  does.
+- **`cargo pmcp test run` without a server.** With no URL and no `--server`,
+  a run goes server-less when `--widgets-dir` is given or a scenario needs no
+  server (its UI steps open widgets with synthetic results; see mcp-tester
+  0.9.0's widget form of `ui_open`). The banner reads `Target: no MCP server
+  (server-less run)` and no MCP server is contacted. A scenario that would
+  need one is refused before it runs, with exit `2`: a step that calls a tool
+  (`scenario ... needs an MCP server: step ... is a ...; pass the server
+  URL`), or a `ui://` widget when `--widgets-dir` is absent. Without a
+  server-less scenario or `--widgets-dir`, a run with no URL fails as before
+  (`Either a URL or --server must be specified`, exit `1`).
+- **`cargo pmcp test run --strict`** turns `ui_layout` findings into failures:
+  the step fails, the steps after it are blocked, and the run exits `1`.
+  Without it each finding is printed as a warning and does not change the
+  exit. A run with no `ui_layout` step is unchanged. Failing layout steps get
+  their evidence through the existing `--artifacts` policy.
+- **`cargo pmcp preview --width <px>` and `--dir ltr|rtl`.** `--width` sets
+  the widget frame width in CSS pixels (100 to 4096; out of range is refused
+  by the argument parser), which the widget sees as its window width and as
+  `containerDimensions.width`. `--dir` sets the widget document's direction;
+  an RTL `--locale` (he, ar, fa, ur) implies `rtl` unless `--dir` is given.
+  The page's width presets (320, 390, 700) are provisional: real host widths
+  are unmeasured. With neither flag, the startup header and `/api/config` are
+  unchanged.
+- **`cargo pmcp preview --scenarios <file>...`** lists each server-less
+  `ui_open` step of the files (by step name) in the page's synthetic-result
+  selector; Deliver renders the chosen one the way `cargo pmcp test run`
+  does. Other steps are ignored. `--scenarios` takes several values, so put
+  the URL first (`cargo pmcp preview <url> --scenarios a.yaml`) or repeat the
+  flag. A file with no server-less `ui_open` step, a missing file, or a
+  `ui://` widget without `--widgets-dir` or a URL stops the preview before it
+  starts, naming the cause.
+- **The server URL of `cargo pmcp preview` is optional with `--widgets-dir`
+  or `--scenarios`.** The preview then starts with no MCP server: the header
+  reads `MCP Server: none (widgets and synthetic results only)`, no
+  authentication or OAuth discovery runs (auth flags print a warning that
+  they are ignored), and the page shows the disk widgets and synthetic
+  results. A bare `cargo pmcp preview` still fails with the same error and
+  exit `2`.
+- **Shipped fixtures** under `examples/fixtures/visual/`:
+  `episode-states.visual.yaml`, the Podcast Coach widget harness's eleven
+  states (long title, long show name, long matched list, markup in text, no
+  artwork, dead image URL, RTL title, empty, malformed, failed, loading) as
+  synthetic results against `widgets/episode.html`, which pass 22 of 22 steps
+  with no server; and the layout pair `layout-broken.visual.yaml` /
+  `layout-fixed.visual.yaml` (`widgets/card-broken.html`,
+  `widgets/card-fixed.html`). With `--strict` the broken card fails at 320 px
+  with an `interactive_visible` finding on its Save button (exit `1`) and the
+  fixed card passes (exit `0`).
+- The **`visual_layout` example** (`cargo run -p cargo-pmcp --example
+  visual_layout`) runs the layout pair in strict mode through the same runner
+  and prints each summary, its findings, `broken: exit 1` and `fixed: exit 0`.
+- `make visual-scenarios` (the CI `visual-scenarios` job) now runs four legs
+  and asserts each one's counts: the shortlist fixture with its server (11
+  passed, 4 real-host-only, exit `0`), the episode states with no server (22
+  passed, exit `0`), the fixed card with `--strict` (4 passed, exit `0`) and
+  the broken card with `--strict` (1 failed, 1 passed, 2 blocked, exit `1`,
+  with the `interactive_visible` finding on the Save button).
 
 ### Changed
 

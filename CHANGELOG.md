@@ -62,21 +62,40 @@ crates (see each crate's own changelog):
   only an http(s) authorization endpoint. The bridge log is readable
   through a frozen `previewRuntime.automation` API, a Model Context tab shows the widget's
   latest context, and `isError` results reach the widget.
-- `mcp-tester` 0.9.0 (breaking): eight UI operations in the scenario format,
-  the `visual` feature with a Chrome DevTools Protocol driver,
-  `execute_reported` and a per-step report with typed statuses. Scenarios
-  without UI steps keep their 0.8.x semantics; the default binary refuses a
-  visual scenario before step 1.
+- `mcp-tester` 0.9.0 (breaking): nine UI operations (including `ui_layout`)
+  in the scenario format, the `visual` feature with a Chrome DevTools Protocol
+  driver, `execute_reported` and a per-step report with typed statuses.
+  Scenarios without UI steps keep their 0.8.x semantics; the default binary
+  refuses a visual scenario before step 1.
 - `cargo-pmcp` 0.31.0: `cargo pmcp test run` runs visual scenarios end to end
-  (`--format json`, `--headed`, `--artifacts`, exit codes 0/1/2, with 2 when
-  nothing ran, on both the visual and the legacy route),
+  (`--format json`, `--headed`, `--artifacts`, `--widgets-dir`, `--strict`,
+  exit codes 0/1/2, with 2 when nothing ran, on both the visual and the
+  legacy route), `cargo pmcp preview` gains `--width`, `--dir` and
+  `--scenarios`, with the URL optional,
   `cargo pmcp test generate --visual` writes a scenario skeleton, `app new`
   emits test hooks and an `AGENTS.md`, and `test upload` skips visual
   scenarios.
+- Synthetic results without a server: a `ui_open` can name a widget (a
+  `ui://` URI or an `.html` file) and hand it a result, a malformed result or
+  a loading state with no tool call, and `cargo pmcp test run --widgets-dir`
+  runs such scenarios with no MCP server at all.
+- Host environments: a scenario can set `viewport`, `theme` and `dir`, and
+  `cargo pmcp preview` takes `--width` and `--dir` with live controls in the
+  page. The 320, 390 and 700 px presets are provisional; the widths real hosts
+  give a widget are unmeasured.
+- Layout testing: the `ui_layout` step checks root overflow, clipped or
+  off-frame controls, tap-target size, line clamps and accessible names
+  (an approximation), with thresholds stated per step; `cargo pmcp test run
+  --strict` turns its findings into failures.
+- Preview replay: `cargo pmcp preview --widgets-dir ... --scenarios ...`
+  starts with no server, lists a scenario's synthetic results and delivers
+  the chosen one the way a test run does.
 - `pmcp-server` 0.2.6: moves its `mcp-tester` requirement to 0.9.0. No
   behaviour change.
-- A required CI job, `visual-scenarios`, runs the shortlist fixture's visual
-  scenario in real Chrome on every PR.
+- A required CI job, `visual-scenarios`, runs four legs in real Chrome on
+  every PR: the shortlist fixture's visual scenario with its server, the
+  Podcast Coach episode states with no server, and the fixed and broken
+  layout cards under `--strict` (the broken one must fail).
 
 ### Changed — release order
 

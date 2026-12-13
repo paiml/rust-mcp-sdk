@@ -19,9 +19,10 @@ back, start the preview with `cargo pmcp preview --unsandboxed-widget` (or set
   reaches the host by `postMessage` only. A widget that read or called into its
   parent window directly worked in 0.3.x and fails now, as it does in a real
   host.
-- **`PreviewConfig` gained the public field `widget_sandbox`** (default `true`).
-  Code that builds `PreviewConfig` with a struct literal must add the field, or
-  use `..PreviewConfig::default()`.
+- **`PreviewConfig` gained the public fields `widget_sandbox`** (default
+  `true`), **`frame_width`, `dir` and `synthetic`** (defaults `None`, `None`
+  and empty). Code that builds `PreviewConfig` with a struct literal must add
+  the fields, or use `..PreviewConfig::default()`.
 - **CORS is limited to `/assets` and `/wasm`.** The preview no longer sends
   permissive CORS headers on its other routes.
 - **The host page, `/api/*`, `/api/auth/*`, `/api/mcp` and `/ws` answer only
@@ -75,6 +76,52 @@ back, start the preview with `cargo pmcp preview --unsandboxed-widget` (or set
   and `onModelContext` hooks.
 - A tool result's `isError` is forwarded to the widget, so it can tell a failed
   tool call from a successful one.
+- **Synthetic tool results.** `automation.renderSynthetic(spec)` renders a
+  widget (a `ui://` resource or inline HTML) and hands it a tool result, a
+  malformed result (sent verbatim) or a loading state (the tool input is
+  delivered and the result withheld), without calling any tool. It goes through
+  `deliverToolResult`, the same function that delivers a real tool result the
+  host ran, so the widget receives the same `ui/notifications/tool-input` and
+  `ui/notifications/tool-result` messages. It needs no MCP server.
+- **Host environment.** `automation.setEnvironment(env)` and
+  `automation.environment()` set and read the frame width and height (CSS
+  pixels, 100 to 4096, or `null` to fill the container), the theme and the
+  text direction. A change applies to the open widget live, without reloading
+  it. The page sizes the frame element, as a host constrains its iframe, so
+  the widget's `window.innerWidth` is the width. The host context reports
+  the size as `containerDimensions` only when a size is set; with none set,
+  the host context is unchanged.
+- **Text direction.** The widget document's `<html>` element carries
+  `dir="ltr"` or `dir="rtl"`, set when the document is built and changed live
+  through the `preview/set-dir` message. A locale whose language is written
+  right to left (he, ar, fa, ur) implies `rtl` unless a direction is set; with
+  the default locale and no direction the document has no `dir` attribute.
+  The locale picker gains four right-to-left options (`he-IL`, `ar-SA`,
+  `fa-IR`, `ur-PK`). The direction is not added to the host context, because
+  neither the MCP Apps host context nor ChatGPT's `window.openai` defines a
+  direction key.
+- `PreviewConfig.frame_width` and `PreviewConfig.dir` (with the new
+  `TextDirection` enum), reported in the `/api/config` body only when set, and
+  `PreviewConfig.synthetic` (a list of the new `SyntheticEntry`, each a
+  `label` and the host `spec` to render), reported as `synthetic` only when it
+  is not empty. With none of them set, `/api/config` is unchanged.
+- **Page controls**: a width selector next to the locale picker (full width,
+  320, 390 and 700 px, or a custom value) and an LTR/RTL toggle, both of which
+  change the open widget live. The 320, 390 and 700 presets are provisional:
+  the widths claude.ai and ChatGPT really give a widget are unmeasured, so a
+  widget that fits at 390 here is not proven to fit on a host. A 700 px frame
+  is wider than the default preview area (about 582 px in a 1280x900 window),
+  and that area then scrolls. The light/dark theme toggle is unchanged.
+- **Synthetic-result panel.** When `PreviewConfig.synthetic` is not empty,
+  the page lists the entries by label (rendered as text, never as markup) and
+  its Deliver button renders the chosen one through
+  `automation.renderSynthetic`, the path a `cargo pmcp test run` uses.
+- **Server-less start.** With an empty `mcp_url` the preview starts with no
+  MCP server: the proxy refuses every server call, including the `/api/mcp`
+  bridge, with `no MCP server configured` before any request is built, so no
+  network request is made. The page says "No MCP server" instead of showing
+  a connection error, lists the widgets from `widgets_dir`, and the startup
+  banner reads `MCP Server: none (no MCP server)`.
 
 ### Fixed
 
@@ -105,3 +152,11 @@ back, start the preview with `cargo pmcp preview --unsandboxed-widget` (or set
   `ui/notifications/tool-result` when the server flagged the result, as the
   widget-initiated path already did. The key is omitted when the result is not
   an error.
+- A tool result the host runs could be delivered into the widget document that
+  was being replaced. The frame's window object survives a `srcdoc`
+  navigation, so the previous document's queued `ui/notifications/initialized`
+  released the host's wait for the new one. The host now registers its ready
+  listener after the new document is set, and the widget wrapper stamps
+  `ui/notifications/initialized` with its document's epoch
+  (`_meta["pmcp-preview/document-epoch"]`); only the stamp of the document
+  just loaded releases the wait. The 3 s fallback is unchanged.

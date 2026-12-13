@@ -8,8 +8,8 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 ## [0.9.0] - Unreleased
 
 Scenario files can now drive a real MCP App widget. A scenario that contains a
-UI step (`ui_open`, `ui_tap`, `ui_observe_*`, `model_turn` or `judge`) is a
-**visual** scenario and runs against mcp-preview in Chrome; every other scenario
+UI step (`ui_open`, `ui_tap`, `ui_observe_*`, `ui_layout`, `model_turn` or
+`judge`) is a **visual** scenario and runs against mcp-preview in Chrome; every other scenario
 is a **legacy** scenario and runs as it did in 0.8.x.
 
 **Legacy scenarios are frozen.** A scenario with no UI step in its setup, steps
@@ -30,14 +30,21 @@ step, because `hosts` is new in 0.9.0; see **Changed (breaking)**.
 
 ### Changed (breaking)
 
-- `Operation` is `#[non_exhaustive]` and has eight new variants: `UiOpen`,
+- `Operation` is `#[non_exhaustive]` and has nine new variants: `UiOpen`,
   `UiTap`, `UiObserveStates`, `UiObserveAttr`, `UiObserveText`,
-  `UiObserveBridge`, `ModelTurn` and `Judge` (YAML `type: ui_open`, `ui_tap`,
-  `ui_observe_states`, `ui_observe_attr`, `ui_observe_text`,
-  `ui_observe_bridge`, `model_turn`, `judge`). A `match` on `Operation` needs a
-  wildcard arm.
+  `UiObserveBridge`, `UiLayout`, `ModelTurn` and `Judge` (YAML
+  `type: ui_open`, `ui_tap`, `ui_observe_states`, `ui_observe_attr`,
+  `ui_observe_text`, `ui_observe_bridge`, `ui_layout`, `model_turn`,
+  `judge`). A `match` on `Operation` needs a wildcard arm.
+- `Operation::UiOpen` has two forms. Its `tool` is now `Option<String>`, and
+  it gained `widget`, `result`, `malformed_result` and `loading` for the
+  widget form (see **Added**). Code that builds `UiOpen` with a struct literal,
+  or matches it binding `tool` as a `String`, must change. A tool-form
+  `ui_open` still serializes as exactly `type`, `tool`, `arguments` and
+  `ready`.
 - `TestStep` gained `intent` and `hosts`; the UI operations carry a `with` map
-  of per-step arguments. `TestScenario` gained `selectors` (named selectors).
+  of per-step arguments. `TestScenario` gained `selectors` (named selectors)
+  and `viewport`, `theme` and `dir` (the host environment, see **Added**).
   Code that builds these with struct literals must add the fields.
 - `StepResult` gained `status`, `intent`, `hosts` and `artifacts`, which breaks
   struct literals.
@@ -125,6 +132,79 @@ step, because `hosts` is new in 0.9.0; see **Changed (breaking)**.
     longer discards the DOM, bridge-log and state files; every part that could
     be captured is written, and the failures are recorded in `bridge.json`'s
     `note`.
+
+- **Synthetic tool results (the widget form of `ui_open`).** A `ui_open` that
+  names a `widget` instead of a `tool` renders that widget and delivers a
+  result without calling any tool, so a widget's states can be tested with no
+  MCP server:
+  - `widget` is a `ui://` URI, or a path to an `.html` file (no `://`, ending
+    in `.html` or `.htm`), resolved against the scenario file's directory.
+    A `ui://app/` name must be a plain stem (`[A-Za-z0-9._-]+`, not starting
+    with `.`); the rule is checked again after `${var}` substitution.
+  - It takes exactly one of `result` (a `SyntheticResult` with
+    `structuredContent`, `content`, `_meta` and `isError`; an unknown key is
+    a parse error), `malformed_result` (any JSON but `null`, delivered
+    verbatim) or `loading: true` (the tool input is delivered, the result is
+    withheld). `arguments` is the tool input the widget receives.
+  - `is_widget_path`, `synthetic_open` (one widget-form step as a
+    `SyntheticOpen`, used by both the executor and `cargo pmcp preview`),
+    `TestScenario::synthetic_opens`, `TestScenario::resolve_widget_paths`,
+    and `Operation::needs_server`, `TestScenario::needs_server` and
+    `TestScenario::server_step`, which tell whether a scenario can run with no
+    MCP server and which step needs one.
+  - In `visual_core`: `SyntheticOpen` (with `host_spec()`, the spec
+    mcp-preview's `automation.renderSynthetic` takes), `WidgetSource` and
+    `SyntheticDelivery`.
+- **Host environment.** A scenario may set `viewport: { width, height? }`
+  (CSS pixels, `MIN_FRAME_PX` to `MAX_FRAME_PX`, 100 to 4096), `theme`
+  (`light` or `dark`) and `dir` (`ltr` or `rtl`), with the new `Viewport`,
+  `Theme` and `TextDirection` types and `TestScenario::environment()`. The
+  fields are rejected on a scenario without UI steps. `execute_reported`
+  applies them once, after the host page opens and before the first step; if
+  the host cannot apply them the scenario is refused. In Chrome the widget
+  frame is that width (`window.innerWidth`), the host context reports
+  `containerDimensions`, and the widget document carries `dir`. A scenario
+  that sets none of them runs as before. `visual_core::HostEnvironment` is
+  what a driver applies.
+- **The `ui_layout` step** (`Operation::UiLayout`): read-only layout checks
+  inside the live widget frame, over the element its `target` selector name
+  resolves to (with `with` filling placeholders) or over the whole document.
+  A per-step `viewport` sizes the frame for that step only. Each check is a
+  `LayoutCheck`, and every threshold is stated by the step; no check has a
+  default:
+  - `root_overflow`: the scope is wider than its box (`scrollWidth >
+    clientWidth`); the elements that cross its edge outside any scroller are
+    listed.
+  - `interactive_visible`: an interactive element is cut off by an ancestor
+    whose overflow is `hidden` or `clip`, or lies left or right of the frame
+    outside a horizontal scroller. A part counts once at least 1 CSS pixel is
+    cut off.
+  - `tap_targets` with `min_tap_px` (1 to 200, `MIN_TAP_PX_RANGE`): an
+    interactive element whose smaller side is below it.
+  - `clamp` with `target` and `max_lines` (1 to 100, `MAX_LINES_RANGE`): an
+    element of the target taller than that many lines.
+  - `accessible_names`: an interactive element with no accessible name. This
+    is an approximation of the accessible-name computation (`aria-labelledby`,
+    `aria-label`, labels, input values, text, an image's `alt`, `title`,
+    `placeholder`), not the full algorithm.
+
+  The observation is `{width, height, count, findings, truncated}`, each
+  finding `{check, element, detail, measured, limit}`; at most 50 findings
+  are returned and their strings are cleaned of control and bidi characters
+  and capped at 120 characters. Findings are run warnings and never fail a
+  step, unless the run is strict.
+- `ScenarioExecutor::with_strict`: a `ui_layout` step with findings fails with
+  the assertion `layout findings (--strict)` (`STRICT_LAYOUT_ASSERTION`), and
+  the cascade blocks the steps after it. Strict mode changes nothing else.
+- `UiDriver::open_synthetic`, `UiDriver::set_environment` and
+  `UiDriver::layout`, each with a default body that refuses
+  (`NO_SYNTHETIC_RESULTS`, `NO_HOST_ENVIRONMENT`, `NO_LAYOUT_CHECKS`), so an
+  existing driver keeps compiling and fails only the step that needs the new
+  call. `visual_core::LayoutSpec` carries the resolved checks.
+  `ChromeUiDriver` implements all three (a host page without
+  `automation.renderSynthetic` or `automation.setEnvironment` is refused as
+  needing mcp-preview 0.4.0 or later) and gains `widget_eval`, a read-only
+  evaluation in the widget document.
 
 ### Fixed
 
