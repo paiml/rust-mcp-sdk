@@ -1785,3 +1785,140 @@ async fn visual_run_layout_evidence_at_step_viewport() {
     assert_eq!(fixed_320, 320 * k, "layout-fixed `{LAYOUT_320}`");
     assert_eq!(fixed_700, 700 * k, "layout-fixed `{LAYOUT_700}`");
 }
+
+// ---------------------------------------------------------------------------
+// 130-33 (G-130-R4-04): one widget given one tool result yields the same
+// `ui_layout` findings whether its HTML came through the MCP server (the
+// preview's proxy) or from `--widgets-dir`, and whether its result came from a
+// tool call or a synthetic `result`.
+// ---------------------------------------------------------------------------
+
+/// The layout checks of both consistency steps. `min_tap_px: 200` is the
+/// positive control: every button of the shortlist is below it, so each step
+/// has at least one finding to compare.
+const CONSISTENCY_CHECKS: &str = "[{ check: root_overflow }, { check: interactive_visible }, { check: tap_targets, min_tap_px: 200 }, { check: accessible_names }]";
+
+/// The two consistency layout steps, in order.
+const CONSISTENCY_STEPS: [&str; 2] = ["layout default", "layout at 320"];
+
+/// The consistency scenario with `open` as its setup `ui_open` operation
+/// (block-mapping lines at six spaces of indent).
+fn consistency_yaml(open: &str) -> String {
+    format!(
+        "name: Layout consistency\nselectors:\n  shortlist: '[data-testid=\"shortlist\"][data-rendered]'\nsetup:\n  - name: open\n    operation:\n      type: ui_open\n{open}      ready: shortlist\nsteps:\n  - name: layout default\n    operation: {{ type: ui_layout, checks: {CONSISTENCY_CHECKS} }}\n  - name: layout at 320\n    operation: {{ type: ui_layout, viewport: {{ width: 320 }}, checks: {CONSISTENCY_CHECKS} }}\n"
+    )
+}
+
+/// The params of the last outgoing `ui/notifications/tool-result` in the
+/// `bridge.json` of the first scenario's step `name`.
+fn last_tool_result_params(report: &Value, name: &str) -> Value {
+    let run_dir = PathBuf::from(report["run_dir"].as_str().expect("run_dir"));
+    let step = step_named(report, name);
+    let bridge = artifacts_of(step)
+        .into_iter()
+        .find(|a| a.ends_with("bridge.json"))
+        .unwrap_or_else(|| panic!("no bridge.json for `{name}`: {step:#}"));
+    let text = std::fs::read_to_string(run_dir.join(&bridge)).expect("read bridge.json");
+    let log: Value = serde_json::from_str(&text).expect("bridge.json is JSON");
+    log["entries"]
+        .as_array()
+        .expect("bridge entries")
+        .iter()
+        .rev()
+        .find(|e| e["incoming"] == false && e["method"] == "ui/notifications/tool-result")
+        .map(|e| e["raw"]["params"].clone())
+        .unwrap_or_else(|| panic!("no outgoing tool-result in {bridge}"))
+}
+
+/// The `(findings, count, width)` of each consistency step of a report.
+fn layout_responses(report: &Value) -> Vec<(Value, Value, Value)> {
+    CONSISTENCY_STEPS
+        .iter()
+        .map(|name| {
+            let response = &step_named(report, name)["response"];
+            (
+                response["findings"].clone(),
+                response["count"].clone(),
+                response["width"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// G-130-R4-04: the shortlist widget, server-backed (its HTML read through
+/// the preview's proxy, its result from a real `show_shortlist` call) and
+/// server-less (the same HTML from `--widgets-dir`, which also injects the
+/// bridge script tag, and the server's own result as a synthetic `result`),
+/// yields byte-identical layout findings, counts and widths at the default
+/// frame and at 320 px.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_layout_findings_match_server_and_serverless() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let server_file = write_file(
+        dir.path(),
+        "server.visual.yaml",
+        &consistency_yaml("      tool: show_shortlist\n      arguments: {}\n"),
+    );
+    let server = run_cli(
+        run_args(
+            &fixture,
+            &server_file,
+            &["--format", "json", "--artifacts", "always"],
+        ),
+        dir.path(),
+    )
+    .await;
+    if skipped_without_chrome(&server) {
+        return;
+    }
+    assert_eq!(server.code, 0, "server-backed: {}", describe(&server));
+    let server_report = single_report(&server);
+    assert_eq!(fixture.state.calls_to("show_shortlist").len(), 1);
+    let result = last_tool_result_params(&server_report, "open");
+    let result_json = serde_json::to_string(&result).expect("serialize result");
+
+    let widgets = tempfile::tempdir().expect("temp widgets dir");
+    write_file(
+        widgets.path(),
+        "shortlist.html",
+        fixture_server::WIDGET_HTML,
+    );
+    let serverless_file = write_file(
+        dir.path(),
+        "serverless.visual.yaml",
+        &consistency_yaml(&format!(
+            "      widget: ui://app/shortlist\n      result: {result_json}\n"
+        )),
+    );
+    let serverless = run_cli(
+        serverless_args(
+            Some(widgets.path()),
+            &serverless_file,
+            &["--format", "json"],
+        ),
+        dir.path(),
+    )
+    .await;
+    assert_eq!(serverless.code, 0, "server-less: {}", describe(&serverless));
+    let serverless_report = single_report(&serverless);
+    assert_eq!(fixture.state.calls_to("show_shortlist").len(), 1);
+
+    let on_server = layout_responses(&server_report);
+    let without_server = layout_responses(&serverless_report);
+    for (i, name) in CONSISTENCY_STEPS.iter().enumerate() {
+        let (findings, count, width) = &on_server[i];
+        println!("SERVER `{name}`: count={count} width={width} findings={findings}");
+        let (s_findings, s_count, s_width) = &without_server[i];
+        println!("SERVERLESS `{name}`: count={s_count} width={s_width} findings={s_findings}");
+        assert!(
+            count.as_u64().unwrap_or(0) >= 1,
+            "positive control: `{name}` has no finding on the server path"
+        );
+        assert_eq!(findings, s_findings, "`{name}` findings differ");
+        assert_eq!(count, s_count, "`{name}` counts differ");
+        assert_eq!(width, s_width, "`{name}` widths differ");
+    }
+}
