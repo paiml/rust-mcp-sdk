@@ -1183,3 +1183,95 @@ fn assets_load_widget_flushes_teardown_before_swap() {
         );
     }
 }
+
+/// G-130-R5-08 (130-39): full screen has a way out. The exit control sits in
+/// `#widget-container`'s markup (in the flow above the frame, hidden unless
+/// full screen); the select, the control and host Escape all go through the
+/// one `setDisplayMode`, which tells the widget what the select always did;
+/// the widget's unhandled Escape is forwarded by the plumbing script every
+/// widget document gets (after the stamp, before the import map, never in
+/// `bridgeScript` or `openaiStub`), and the host acts on it only from the
+/// current frame and only in full screen.
+#[test]
+fn assets_fullscreen_has_exit_paths() {
+    assert_is_host_page();
+    let container = host_slice(r#"id="widget-container">"#, r#"id="widget-placeholder""#);
+    for needle in [r#"id="fullscreen-bar""#, r#"id="fullscreen-exit""#] {
+        assert!(
+            container.contains(needle),
+            "#widget-container's markup lacks `{needle}` ahead of the frame"
+        );
+    }
+    let bar_rule = host_slice("\n    .fullscreen-bar {", "}");
+    assert!(
+        bar_rule.contains("display: none"),
+        "the exit bar must take no space outside full screen: {bar_rule}"
+    );
+    let setter = host_slice("setDisplayMode(mode) {", "\n      }\n");
+    for needle in [
+        "this.updateDisplayMode()",
+        "this.emitGlobalsUpdate()",
+        "this.logEvent('displayModeChange'",
+        "getElementById('display-mode').value = mode",
+    ] {
+        assert!(setter.contains(needle), "setDisplayMode lacks `{needle}`");
+    }
+    let controls = host_slice("setupEnvironmentControls() {", "\n      }\n");
+    for needle in [
+        "this.setDisplayMode(e.target.value)",
+        "getElementById('fullscreen-exit').addEventListener('click'",
+        "document.addEventListener('keydown'",
+        "this.setDisplayMode('inline')",
+    ] {
+        assert!(
+            controls.contains(needle),
+            "setupEnvironmentControls lacks `{needle}`"
+        );
+    }
+    let messages = host_slice("setupWidgetMessages() {", "\n      }\n");
+    let branch = messages
+        .split_once("'preview/escape-key'")
+        .map(|(_, after)| after)
+        .unwrap_or_else(|| panic!("setupWidgetMessages does not handle preview/escape-key"));
+    assert!(
+        messages.contains("if (!fromWidget(event)) return;")
+            && branch.contains("this.displayMode === 'fullscreen'")
+            && branch.contains("this.setDisplayMode('inline')"),
+        "preview/escape-key must come from the current frame and act only in full screen:\n\
+         {messages}"
+    );
+    let template = host_slice("return `<!DOCTYPE html>", "</html>`;");
+    let pos = |needle: &str| {
+        template
+            .find(needle)
+            .unwrap_or_else(|| panic!("the returned document has no `{needle}`"))
+    };
+    let (stamp, forward, import_map) = (
+        pos("preview/document-start"),
+        pos("preview/escape-key"),
+        pos("${importMap}"),
+    );
+    assert!(
+        stamp < forward && forward < import_map,
+        "the Escape forwarder must sit after the stamp ({stamp}) and before the import map \
+         ({import_map}), found at {forward}"
+    );
+    assert!(
+        template[stamp..import_map].contains("defaultPrevented"),
+        "the forwarder must leave an Escape the widget handled alone"
+    );
+    for (name, start, end) in [
+        ("bridgeScript", "const bridgeScript = ", "${sc}`;"),
+        ("openaiStub", "const openaiStub = ", "${sc}` : '';"),
+    ] {
+        let slice = host_slice(start, end);
+        assert!(
+            slice.contains("<script"),
+            "positive control: the {name} slice holds no script"
+        );
+        assert!(
+            !slice.contains("preview/escape-key"),
+            "{name} must not carry the Escape forwarder: it is not in every widget document"
+        );
+    }
+}
