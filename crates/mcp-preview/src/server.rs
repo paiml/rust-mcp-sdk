@@ -156,6 +156,21 @@ pub struct PreviewConfig {
     pub synthetic: Vec<SyntheticEntry>,
 }
 
+impl PreviewConfig {
+    /// True when an MCP server is configured. An empty `mcp_url` means none:
+    /// a server-less preview (G-130-R3-03), whose proxy refuses every server
+    /// call without a network request.
+    pub fn has_server(&self) -> bool {
+        !self.mcp_url.is_empty()
+    }
+
+    /// The MCP server URL, or `None` for a server-less preview
+    /// ([`PreviewConfig::has_server`]).
+    pub fn server_url(&self) -> Option<&str> {
+        self.has_server().then_some(self.mcp_url.as_str())
+    }
+}
+
 impl Default for PreviewConfig {
     fn default() -> Self {
         Self {
@@ -223,7 +238,7 @@ impl PreviewServer {
 
 /// Build the shared state: the MCP proxy and the WASM builder.
 fn build_state(config: &PreviewConfig) -> Arc<AppState> {
-    let proxy = McpProxy::new_with_auth(&config.mcp_url, config.auth_header.clone());
+    let proxy = McpProxy::new_with_auth(config.server_url(), config.auth_header.clone());
 
     // Locate the workspace root to find the WASM client source
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -368,7 +383,7 @@ fn print_banner(config: &PreviewConfig) {
     );
     println!(
         "\x1b[1;36m║\x1b[0m  MCP Server: \x1b[1;32m{:<30}\x1b[0m   \x1b[1;36m║\x1b[0m",
-        banner_server(&config.mcp_url)
+        banner_server(config.server_url())
     );
     if let Some(ref widgets_dir) = config.widgets_dir {
         println!(
@@ -402,14 +417,13 @@ fn print_banner(config: &PreviewConfig) {
 }
 
 /// The banner's MCP Server value: the URL (truncated to the 30-column cell),
-/// or `none (no MCP server)` for a server-less preview (an empty URL,
+/// or `none (no MCP server)` for a server-less preview (no URL,
 /// G-130-R3-03), so the banner never shows a blank server.
-fn banner_server(mcp_url: &str) -> String {
-    if mcp_url.is_empty() {
-        "none (no MCP server)".to_string()
-    } else {
-        truncate_url(mcp_url, 30)
-    }
+fn banner_server(mcp_url: Option<&str>) -> String {
+    mcp_url.map_or_else(
+        || "none (no MCP server)".to_string(),
+        |url| truncate_url(url, 30),
+    )
 }
 
 fn truncate_url(url: &str, max_len: usize) -> String {
@@ -455,16 +469,29 @@ mod tests {
     /// instead of a blank cell; a URL is shown as before.
     #[test]
     fn banner_server_names_serverless_preview() {
-        assert_eq!(banner_server(""), "none (no MCP server)");
+        assert_eq!(banner_server(None), "none (no MCP server)");
         assert_eq!(
-            banner_server("http://localhost:3000"),
+            banner_server(Some("http://localhost:3000")),
             "http://localhost:3000",
             "positive control: a URL is shown unchanged"
         );
         assert_eq!(
-            banner_server(&"x".repeat(40)),
+            banner_server(Some(&"x".repeat(40))),
             format!("{}...", "x".repeat(27))
         );
+    }
+
+    #[test]
+    fn preview_config_has_server_only_with_a_url() {
+        let none = PreviewConfig {
+            mcp_url: String::new(),
+            ..PreviewConfig::default()
+        };
+        assert!(!none.has_server());
+        assert_eq!(none.server_url(), None);
+        let some = PreviewConfig::default();
+        assert!(some.has_server(), "positive control: the default has a URL");
+        assert_eq!(some.server_url(), Some("http://localhost:3000"));
     }
 
     #[test]

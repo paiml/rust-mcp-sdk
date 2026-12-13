@@ -287,7 +287,8 @@ impl std::fmt::Display for McpRequestError {
 impl std::error::Error for McpRequestError {}
 
 pub struct McpProxy {
-    base_url: String,
+    /// The MCP server URL; `None` when no server is configured (G-130-R3-03)
+    base_url: Option<String>,
     client: reqwest::Client,
     request_id: AtomicU64,
     session: RwLock<Option<SessionInfo>>,
@@ -299,16 +300,21 @@ impl McpProxy {
     // Public API for consumers that don't need auth
     #[allow(dead_code)]
     pub fn new(base_url: &str) -> Self {
-        Self::new_with_auth(base_url, None)
+        Self::new_with_auth(Some(base_url), None)
     }
 
     /// Create a new MCP proxy with an optional `Authorization` header value.
     ///
-    /// When `auth_header` is `Some`, it is attached to every outbound request
-    /// (initialize, JSON-RPC calls, notifications, raw forwards).
-    pub fn new_with_auth(base_url: &str, auth_header: Option<String>) -> Self {
+    /// `base_url` is `None` when no MCP server is configured; an empty URL
+    /// counts as none. When `auth_header` is `Some`, it is attached to every
+    /// outbound request (initialize, JSON-RPC calls, notifications, raw
+    /// forwards).
+    pub fn new_with_auth(base_url: Option<&str>, auth_header: Option<String>) -> Self {
         Self {
-            base_url: base_url.trim_end_matches('/').to_string(),
+            base_url: base_url
+                .map(|url| url.trim_end_matches('/'))
+                .filter(|url| !url.is_empty())
+                .map(str::to_string),
             client: reqwest::Client::new(),
             request_id: AtomicU64::new(1),
             session: RwLock::new(None),
@@ -331,20 +337,6 @@ impl McpProxy {
         self.auth_header.read().is_some()
     }
 
-    /// Refuse every server call when no MCP server is configured (an empty
-    /// base URL: `cargo pmcp preview --widgets-dir` or `--scenarios` without
-    /// a URL, G-130-R3-03, T-130-112). Checked before any request is built,
-    /// so a server-less preview makes no network request at all, rather than
-    /// posting to a relative or default URL.
-    fn configured(&self) -> Result<(), McpRequestError> {
-        if self.base_url.is_empty() {
-            return Err(McpRequestError::Other(anyhow::anyhow!(
-                "no MCP server configured"
-            )));
-        }
-        Ok(())
-    }
-
     /// Get the next request ID
     fn next_id(&self) -> u64 {
         self.request_id.fetch_add(1, Ordering::Relaxed)
@@ -353,16 +345,28 @@ impl McpProxy {
     /// Build a base POST request with standard MCP headers.
     ///
     /// When an auth header is configured, it is attached automatically.
-    fn mcp_post(&self) -> reqwest::RequestBuilder {
+    ///
+    /// The one chokepoint every server call goes through: with no MCP server
+    /// configured (`cargo pmcp preview --widgets-dir` or `--scenarios`
+    /// without a URL, G-130-R3-03, T-130-112) it refuses with `no MCP server
+    /// configured` before any request is built, so a server-less preview
+    /// makes no network request at all, rather than posting to a relative or
+    /// default URL.
+    fn mcp_post(&self) -> Result<reqwest::RequestBuilder, McpRequestError> {
+        let Some(base_url) = self.base_url.as_deref() else {
+            return Err(McpRequestError::Other(anyhow::anyhow!(
+                "no MCP server configured"
+            )));
+        };
         let mut builder = self
             .client
-            .post(&self.base_url)
+            .post(base_url)
             .header("Accept", "application/json, text/event-stream")
             .header("Content-Type", "application/json");
         if let Some(ref auth) = *self.auth_header.read() {
             builder = builder.header("Authorization", auth.clone());
         }
-        builder
+        Ok(builder)
     }
 
     /// Attach the stored session ID header to a request builder, if available.
@@ -384,8 +388,6 @@ impl McpProxy {
     /// Fast path: read lock checks if session exists.
     /// Slow path: write lock re-checks, then performs initialize handshake.
     async fn ensure_initialized(&self) -> Result<()> {
-        self.configured()?;
-
         // Fast path: session already initialized
         {
             let guard = self.session.read().await;
@@ -420,7 +422,7 @@ impl McpProxy {
             id: self.next_id(),
         };
 
-        let response = check_response(self.mcp_post().json(&request_body).send().await?).await?;
+        let response = check_response(self.mcp_post()?.json(&request_body).send().await?).await?;
 
         let session_id = extract_header(response.headers(), MCP_SESSION_ID);
 
@@ -460,7 +462,6 @@ impl McpProxy {
         method: &str,
         params: Option<Value>,
     ) -> Result<Value, McpRequestError> {
-        self.configured()?;
         let request = JsonRpcRequest {
             jsonrpc: "2.0",
             method: method.to_string(),
@@ -468,7 +469,9 @@ impl McpProxy {
             id: self.next_id(),
         };
 
-        let req_builder = self.attach_session_id(self.mcp_post().json(&request)).await;
+        let req_builder = self
+            .attach_session_id(self.mcp_post()?.json(&request))
+            .await;
         let response = req_builder
             .send()
             .await
@@ -493,14 +496,13 @@ impl McpProxy {
     ///
     /// Notifications do not expect a response from the server.
     async fn send_notification(&self, method: &str) -> Result<()> {
-        self.configured()?;
         let notification = JsonRpcNotification {
             jsonrpc: "2.0",
             method: method.to_string(),
         };
 
         let req_builder = self
-            .attach_session_id(self.mcp_post().json(&notification))
+            .attach_session_id(self.mcp_post()?.json(&notification))
             .await;
         let _ = req_builder.send().await;
         Ok(())
@@ -635,8 +637,7 @@ impl McpProxy {
         session_id: Option<&str>,
         protocol_version: Option<&str>,
     ) -> Result<RawForwardResult, McpRequestError> {
-        self.configured()?;
-        let mut req_builder = self.mcp_post().body(body);
+        let mut req_builder = self.mcp_post()?.body(body);
 
         // Forward MCP session headers from the WASM client
         if let Some(sid) = session_id {

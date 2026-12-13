@@ -2478,14 +2478,7 @@
             }
           }
 
-          this.renderResourcePicker();
-
-          // Auto-load first resource widget
-          if (this.uiResources.length > 0) {
-            await this.loadResourceWidget(this.uiResources[0].uri);
-          } else {
-            this.showWidgetPlaceholder('No UI resources found. Your MCP server needs to expose HTML resources via resources/list.');
-          }
+          await this.showResources('No UI resources found. Your MCP server needs to expose HTML resources via resources/list.');
 
           this.setStatus(true, `Connected (${this.tools.length} tools, ${this.uiResources.length} resources)`);
 
@@ -2496,6 +2489,18 @@
           this.showWidgetError('Failed to connect to MCP server. Check that the server is running.');
           document.getElementById('tool-list').innerHTML =
             `<div class="empty-state">Failed to connect to MCP server</div>`;
+        }
+      }
+
+      // Show this.uiResources: fill the resource picker, then auto-load the
+      // first widget, or show `emptyMessage` when there is none. Shared by
+      // both session starts.
+      async showResources(emptyMessage) {
+        this.renderResourcePicker();
+        if (this.uiResources.length > 0) {
+          await this.loadResourceWidget(this.uiResources[0].uri);
+        } else {
+          this.showWidgetPlaceholder(emptyMessage);
         }
       }
 
@@ -2513,12 +2518,7 @@
         try {
           const resourcesData = await (await this.apiFetch('/api/resources')).json();
           this.uiResources = Array.isArray(resourcesData.resources) ? resourcesData.resources : [];
-          this.renderResourcePicker();
-          if (this.uiResources.length > 0) {
-            await this.loadResourceWidget(this.uiResources[0].uri);
-          } else {
-            this.showWidgetPlaceholder('No widgets in --widgets-dir: deliver a synthetic result to render one.');
-          }
+          await this.showResources('No widgets in --widgets-dir: deliver a synthetic result to render one.');
           this.setStatus(true, note);
         } catch (e) {
           this.setStatus(false, 'Preview server unreachable');
@@ -3524,16 +3524,17 @@
             this.logEvent('error', { message: 'renderSynthetic: invalid spec' });
             return;
           }
-          const result = delivery === 'result' && spec.result && typeof spec.result === 'object' ? spec.result : {};
+          const isResult = delivery === 'result';
+          const result = isResult && spec.result && typeof spec.result === 'object' ? spec.result : {};
           const responseMeta = result._meta || {};
           let resultParams = null;
-          if (delivery === 'result') resultParams = this.toolResultParams(result, responseMeta);
+          if (isResult) resultParams = this.toolResultParams(result, responseMeta);
           if (delivery === 'malformed') resultParams = spec.raw;
           await this.deliverToolResult({
             uri,
             html,
             toolInput: spec.arguments || {},
-            toolOutput: delivery === 'result' ? (result.structuredContent ?? null) : null,
+            toolOutput: isResult ? (result.structuredContent ?? null) : null,
             responseMeta,
             resultParams,
             label: 'synthetic result',
