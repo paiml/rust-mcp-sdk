@@ -26,11 +26,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use mcp_preview::{PreviewConfig, PreviewServer};
 use mcp_tester::report::TestStatus;
-use mcp_tester::scenario::{Operation, ScenarioResult, StepResult};
+use mcp_tester::scenario::{ScenarioResult, StepResult};
 use mcp_tester::visual::{ChromeOptions, ChromeUiDriver};
 use mcp_tester::visual_core::{
-    non_testid_selectors, status_of, step_runs_on_preview, ArtifactPolicy, RunTotals,
-    ScenarioRunReport, StepStatus,
+    non_testid_selectors, status_of, ArtifactPolicy, RunTotals, ScenarioRunReport, StepStatus,
 };
 use mcp_tester::{ScenarioExecutor, ServerTester, TestScenario};
 use tokio::task::JoinHandle;
@@ -41,10 +40,10 @@ const SERVER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Everything one visual run needs.
 #[derive(Debug, Clone)]
 pub struct VisualRunOptions {
-    /// URL of the MCP server under test (already running, D-08). Empty means
-    /// a server-less run (G-130-R3-03): only scenarios that need no server
-    /// are admitted, and no MCP client is ever initialized.
-    pub url: String,
+    /// URL of the MCP server under test (already running, D-08). `None`
+    /// means a server-less run (G-130-R3-03): only scenarios that need no
+    /// server are admitted, and no MCP client is ever initialized.
+    pub url: Option<String>,
     /// Scenario files or directories, in run order
     pub scenarios: Vec<PathBuf>,
     /// Transport override for the tester (`http`, `jsonrpc`, `stdio`)
@@ -64,7 +63,7 @@ pub struct VisualRunOptions {
     /// Per-step progress
     pub verbose: bool,
     /// Serve `ui://app/{name}` widgets from `{dir}/{name}.html`, as
-    /// `cargo pmcp preview --widgets-dir` does; with an empty `url` this is
+    /// `cargo pmcp preview --widgets-dir` does; with no `url` this is
     /// the only source of `ui://` widgets
     pub widgets_dir: Option<PathBuf>,
     /// `--strict` (G-130-R3-04): a `ui_layout` step with findings fails, the
@@ -131,26 +130,52 @@ pub fn discover_scenarios(path: &Path) -> Result<Vec<DiscoveredScenario>> {
         .collect())
 }
 
-/// Parse and validate one file, then resolve its path-form widgets against
-/// the file's directory (G-130-R3-03): a missing widget file makes the
-/// scenario unusable, like a parse error.
+/// Why a parsed scenario file cannot be used ([`prepare_scenario`]).
+#[derive(Debug)]
+pub enum Unusable {
+    /// It does not validate
+    Invalid(anyhow::Error),
+    /// A path-form widget it names is missing: the resolver's message
+    Widget(String),
+}
+
+impl std::fmt::Display for Unusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(e) => write!(f, "{e:#}"),
+            Self::Widget(e) => f.write_str(e),
+        }
+    }
+}
+
+/// Validate `scenario`, parsed from `path` ([`TestScenario::from_file`]),
+/// then resolve its path-form widgets against the file's directory
+/// (G-130-R3-03). The one preparation `test run` and `cargo pmcp preview
+/// --scenarios` share, so both load a file identically; each words the
+/// failure its own way.
+pub fn prepare_scenario(scenario: TestScenario, path: &Path) -> Result<TestScenario, Unusable> {
+    scenario.validate().map_err(Unusable::Invalid)?;
+    let mut scenario = scenario;
+    let base_dir = path.parent().unwrap_or_else(|| Path::new(""));
+    scenario
+        .resolve_widget_paths(base_dir)
+        .map_err(Unusable::Widget)?;
+    Ok(scenario)
+}
+
+/// Parse, validate and prepare one file ([`prepare_scenario`]): a missing
+/// widget file makes the scenario unusable, like a parse error.
 fn discover_file(path: PathBuf) -> DiscoveredScenario {
     let by_name = has_visual_name(&path);
     match TestScenario::from_file(&path) {
         Ok(scenario) => {
             let visual = by_name || scenario.requires_ui();
-            let validated = scenario
-                .validate()
-                .map(|()| scenario)
-                .map_err(|e| format!("{e:#}"));
-            let serverless = validated.as_ref().is_ok_and(|s| s.server_step().is_none());
-            let base_dir = path.parent().unwrap_or_else(|| Path::new(""));
-            let parsed = validated.and_then(|mut scenario| {
-                scenario.resolve_widget_paths(base_dir).map(|()| scenario)
-            });
+            let needs_server = scenario.server_step().is_some();
+            let parsed = prepare_scenario(scenario, &path);
+            let serverless = !needs_server && !matches!(parsed, Err(Unusable::Invalid(_)));
             DiscoveredScenario {
                 path,
-                parsed,
+                parsed: parsed.map_err(|e| e.to_string()),
                 visual,
                 serverless,
             }
@@ -383,12 +408,12 @@ impl<'o> Run<'o> {
         runnable
     }
 
-    /// Why a server-less run (empty `url`) cannot run `scenario`, or `None`
+    /// Why a server-less run (no `url`) cannot run `scenario`, or `None`
     /// when it can or the run has a server (G-130-R3-03, T-130-101): a step
     /// that runs on preview needs an MCP server, or a URI widget has neither
     /// `--widgets-dir` nor a server to come from.
     fn serverless_refusal(&self, scenario: &TestScenario, file: &Path) -> Option<String> {
-        if !self.opts.url.is_empty() {
+        if self.opts.url.is_some() {
             return None;
         }
         let name = &scenario.name;
@@ -402,13 +427,12 @@ impl<'o> Run<'o> {
         if self.opts.widgets_dir.is_some() {
             return None;
         }
-        uri_widget(scenario).map(|uri| {
-            format!(
-                "scenario `{name}` ({}) renders `{uri}`, which needs --widgets-dir or a \
-                 server URL",
-                file.display()
-            )
-        })
+        // A URI widget still holding a `${var}` is not refused: its value
+        // is known only at run time.
+        scenario
+            .uri_widgets()
+            .find(|uri| !uri.contains("${"))
+            .map(|uri| scenario.uri_widget_refusal(file, uri))
     }
 
     fn setup_failed(&mut self, component: &str, error: &anyhow::Error) -> SetupFailed {
@@ -425,13 +449,12 @@ impl<'o> Run<'o> {
         scenario: TestScenario,
         needs_ui: bool,
     ) -> Result<(), SetupFailed> {
-        let connected = if self.opts.url.is_empty() {
+        let connected = match self.opts.url.as_deref() {
+            Some(url) => connect(url, self.opts.transport.as_deref()).await,
             // Never contacted (G-130-R3-03, T-130-103): admission
-            // ([`Run::serverless_refusal`]) refuses every scenario with a
-            // step that would reach it.
-            ServerTester::offline()
-        } else {
-            connect(&self.opts.url, self.opts.transport.as_deref()).await
+            // (`Run::serverless_refusal`) refuses every scenario with a step
+            // that would reach it.
+            None => ServerTester::offline(),
         };
         let mut tester = match connected {
             Ok(tester) => tester,
@@ -535,27 +558,11 @@ async fn connect(url: &str, transport: Option<&str>) -> Result<ServerTester> {
     anyhow::bail!("initialize against {url} did not pass: {reason}")
 }
 
-/// The first URI widget of a widget-form `ui_open` that runs on preview, in
-/// setup, steps, then cleanup. A widget still holding a `${var}` is skipped:
-/// its value is known only at run time.
-fn uri_widget(scenario: &TestScenario) -> Option<&str> {
-    [&scenario.setup, &scenario.steps, &scenario.cleanup]
-        .into_iter()
-        .flatten()
-        .filter(|step| step_runs_on_preview(&step.hosts, &step.operation))
-        .find_map(|step| match &step.operation {
-            Operation::UiOpen {
-                widget: Some(widget),
-                ..
-            } if widget.contains("://") && !widget.contains("${") => Some(widget.as_str()),
-            _ => None,
-        })
-}
-
 /// Bind the preview host quietly on `127.0.0.1:0` and serve it on a task.
 async fn bind_preview(opts: &VisualRunOptions) -> Result<(SocketAddr, JoinHandle<()>)> {
     let config = PreviewConfig {
-        mcp_url: opts.url.clone(),
+        // `PreviewConfig::mcp_url` is empty for no server.
+        mcp_url: opts.url.clone().unwrap_or_default(),
         port: 0,
         widget_sandbox: opts.widget_sandbox,
         widgets_dir: opts.widgets_dir.clone(),

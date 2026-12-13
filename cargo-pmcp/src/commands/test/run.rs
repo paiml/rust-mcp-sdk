@@ -33,19 +33,17 @@ pub struct RunOutput {
     pub strict: bool,
 }
 
-/// What `test run` targets: the server URL (empty for a server-less run),
+/// What `test run` targets: the server URL (`None` for a server-less run),
 /// the named server, and the scenarios discovered once.
 struct Target {
-    /// The MCP server URL; empty in a server-less run (G-130-R3-03)
-    url: String,
+    /// The MCP server URL; `None` in a server-less run (G-130-R3-03)
+    url: Option<String>,
     /// `--server`, when given
     server: Option<String>,
     /// The `--scenarios` path, or its default
     scenarios_dir: PathBuf,
     /// Every scenario file found there, parsed once
     discovered: Vec<DiscoveredScenario>,
-    /// True when no server is targeted and the run is server-less
-    serverless: bool,
 }
 
 /// Resolve what the run targets (G-130-R3-03).
@@ -79,11 +77,10 @@ fn resolve_target(
     });
     let discovered = discover_existing(&scenarios_dir)?;
     Ok(Target {
-        url,
+        url: Some(url),
         server,
         scenarios_dir,
         discovered,
-        serverless: false,
     })
 }
 
@@ -106,11 +103,10 @@ fn serverless_target(
         return Ok(None);
     }
     Ok(Some(Target {
-        url: String::new(),
+        url: None,
         server: None,
         scenarios_dir,
         discovered,
-        serverless: true,
     }))
 }
 
@@ -145,11 +141,10 @@ pub fn execute(
 
     let detailed = global_flags.verbose;
     let Target {
-        url: target_url,
+        url,
         server,
         scenarios_dir,
         discovered,
-        serverless,
     } = resolve_target(server_flags, port, scenarios, output.widgets_dir.as_deref())?;
 
     // One discovery-and-parse pass, before any output: it decides the route.
@@ -160,23 +155,28 @@ pub fn execute(
     if discovered.is_empty() && !output.json {
         return Err(nothing_discovered(&scenarios_dir, global_flags));
     }
-    if serverless || output.json || discovered.iter().any(|d| d.visual) {
-        let opts = VisualRunOptions {
-            url: target_url,
-            scenarios: vec![scenarios_dir],
-            transport,
-            json: output.json,
-            headed: output.headed,
-            artifacts: output.artifacts,
-            widget_sandbox: output.widget_sandbox,
-            chrome_no_sandbox: output.chrome_no_sandbox,
-            target_dir: resolve_target_dir(),
-            verbose: detailed,
-            widgets_dir: output.widgets_dir,
-            strict: output.strict,
-        };
-        return run_visual_route(&opts, discovered, global_flags);
-    }
+    let target_url = match url {
+        Some(url) if !output.json && !discovered.iter().any(|d| d.visual) => url,
+        url => {
+            // An empty URL (`test run ""`) reaches the runner as no server,
+            // as it always did.
+            let opts = VisualRunOptions {
+                url: url.filter(|u| !u.is_empty()),
+                scenarios: vec![scenarios_dir],
+                transport,
+                json: output.json,
+                headed: output.headed,
+                artifacts: output.artifacts,
+                widget_sandbox: output.widget_sandbox,
+                chrome_no_sandbox: output.chrome_no_sandbox,
+                target_dir: resolve_target_dir(),
+                verbose: detailed,
+                widgets_dir: output.widgets_dir,
+                strict: output.strict,
+            };
+            return run_visual_route(&opts, discovered, global_flags);
+        },
+    };
 
     print_legacy_banner(server.as_deref(), port, &target_url, global_flags);
 
@@ -407,10 +407,9 @@ fn run_visual_route(
     if !opts.json && global_flags.should_output() {
         println!("\n{}", "Running MCP server tests".bright_cyan().bold());
         println!("{}", "─────────────────────────────────────".bright_cyan());
-        if opts.url.is_empty() {
-            println!("  {} Target: no MCP server (server-less run)", "→".blue());
-        } else {
-            println!("  {} Target: {}", "→".blue(), opts.url);
+        match &opts.url {
+            Some(url) => println!("  {} Target: {}", "→".blue(), url),
+            None => println!("  {} Target: no MCP server (server-less run)", "→".blue()),
         }
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()

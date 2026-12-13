@@ -54,7 +54,7 @@ fn run_options(variant: &str) -> VisualRunOptions {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(FIXTURES);
     let chrome_no_sandbox = std::env::var("PMCP_CHROME_NO_SANDBOX").is_ok_and(|v| v == "1");
     VisualRunOptions {
-        url: String::new(),
+        url: None,
         scenarios: vec![fixtures.join(format!("layout-{variant}.visual.yaml"))],
         transport: None,
         json: false,

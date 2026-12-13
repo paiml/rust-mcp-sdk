@@ -189,7 +189,7 @@ async fn check() -> Result<()> {
 fn run_options(url: String) -> VisualRunOptions {
     let chrome_no_sandbox = std::env::var("PMCP_CHROME_NO_SANDBOX").is_ok_and(|v| v == "1");
     VisualRunOptions {
-        url,
+        url: Some(url),
         scenarios: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(W6_W8_SCENARIO)],
         transport: None,
         json: false,

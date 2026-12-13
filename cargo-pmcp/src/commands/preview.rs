@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use colored::Colorize;
 use mcp_tester::scenario::TestScenario;
-use mcp_tester::visual_core::WidgetSource;
 
 use crate::commands::flags::{AuthFlags, AuthMethod};
+use crate::commands::test::visual_run::{prepare_scenario, Unusable};
 
 /// The preview server's direction for a `--dir` value: the one conversion
 /// from the scenario format's direction to mcp-preview's.
@@ -21,9 +21,9 @@ pub fn text_direction(dir: mcp_tester::scenario::TextDirection) -> mcp_preview::
 /// Start the MCP Apps preview server.
 ///
 /// `url` is `None` for a server-less preview (`--widgets-dir` or
-/// `--scenarios` without a URL, G-130-R3-03): the server's MCP URL is then
-/// empty, which the proxy refuses without any network request, and no
-/// authentication is resolved. Each `--scenarios` file's server-less
+/// `--scenarios` without a URL, G-130-R3-03; an empty URL counts as none):
+/// the server's MCP URL is then empty, which the proxy refuses without any
+/// network request, and no authentication is resolved. Each `--scenarios` file's server-less
 /// `ui_open` steps are listed in the page for delivery; a file that cannot
 /// give any stops `preview` before the server starts.
 pub async fn execute(
@@ -47,15 +47,14 @@ pub async fn execute(
     } else {
         mcp_preview::PreviewMode::Standard
     };
-    // Server-less (G-130-R3-03): an empty MCP URL, the convention 130-24 set
-    // for `test run`.
-    let url = url.unwrap_or_default();
+    // Server-less (G-130-R3-03): no URL, or an empty one.
+    let url = url.filter(|u| !u.is_empty());
     let widgets_path = widgets_dir.as_deref().map(PathBuf::from);
-    let synthetic = synthetic_entries(scenarios, widgets_path.as_deref(), !url.is_empty())?;
+    let synthetic = synthetic_entries(scenarios, widgets_path.as_deref(), url.is_some())?;
 
     if global_flags.should_output() {
         let mut lines = preview_header_lines(
-            &url,
+            url.as_deref(),
             port,
             widgets_dir.as_deref(),
             &preview_mode,
@@ -70,10 +69,12 @@ pub async fn execute(
         }
     }
 
-    let (oauth_config, auth_header) = resolve_server_auth(&url, auth_flags, global_flags).await?;
+    let (oauth_config, auth_header) =
+        resolve_server_auth(url.as_deref(), auth_flags, global_flags).await?;
 
     let config = mcp_preview::PreviewConfig {
-        mcp_url: url,
+        // An empty `mcp_url` is mcp-preview's "no server".
+        mcp_url: url.unwrap_or_default(),
         port,
         initial_tool: tool,
         theme,
@@ -111,19 +112,19 @@ pub async fn execute(
 }
 
 /// Resolve the proxy's authentication for `url`: the browser OAuth config
-/// (130-20, unchanged) and the CLI auth header. A server-less preview (empty
+/// (130-20, unchanged) and the CLI auth header. A server-less preview (no
 /// `url`) has no server to authenticate to, so nothing is resolved and no
 /// discovery request is made; auth flags given anyway are reported as
 /// ignored.
 async fn resolve_server_auth(
-    url: &str,
+    url: Option<&str>,
     auth_flags: &AuthFlags,
     global_flags: &crate::commands::GlobalFlags,
 ) -> Result<(Option<mcp_preview::OAuthPreviewConfig>, Option<String>)> {
     // Resolve authentication method from CLI flags
     let auth_method = auth_flags.resolve();
 
-    if url.is_empty() {
+    let Some(url) = url else {
         if !matches!(auth_method, AuthMethod::None) && global_flags.should_output() {
             eprintln!(
                 "{} authentication flags are ignored: there is no MCP server URL",
@@ -131,7 +132,7 @@ async fn resolve_server_auth(
             );
         }
         return Ok((None, None));
-    }
+    };
 
     // Build OAuth config for browser-based re-authentication FIRST (if OAuth configured).
     // This happens before resolve_auth_header so that even if CLI OAuth fails,
@@ -151,9 +152,10 @@ async fn resolve_server_auth(
 /// by step name, with the host spec of the conversion the CI runner uses
 /// (`TestScenario::synthetic_opens`, then `SyntheticOpen::host_spec`).
 ///
-/// Each file is parsed and validated, and its path-form widgets are resolved
-/// against the file's directory and read (a missing file is an error naming
-/// it). A `ui://` widget needs `widgets_dir` or a server URL (`has_url`), and
+/// Each file is loaded as `test run` loads it ([`TestScenario::from_file`],
+/// then [`prepare_scenario`]: validated, its path-form widgets resolved
+/// against the file's directory), and those widgets are read (a missing file
+/// is an error naming it). A `ui://` widget needs `widgets_dir` or a server URL (`has_url`), and
 /// a file with no server-less `ui_open` is refused, so `preview` stops
 /// before the server starts with a message naming the cause. Other steps are
 /// ignored: `preview` is not a runner.
@@ -173,32 +175,22 @@ pub(crate) fn synthetic_entries(
 /// `ui://` widget has somewhere to come from.
 fn file_entries(file: &Path, can_read_uri: bool) -> Result<Vec<mcp_preview::SyntheticEntry>> {
     let shown = file.display();
-    let mut scenario = TestScenario::from_yaml_file(file)
+    let scenario = TestScenario::from_file(file)
         .with_context(|| format!("cannot load scenario file {shown}"))?;
-    scenario
-        .validate()
-        .with_context(|| format!("invalid scenario file {shown}"))?;
-    let base = file.parent().unwrap_or_else(|| Path::new("."));
-    scenario
-        .resolve_widget_paths(base)
-        .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    let scenario = prepare_scenario(scenario, file).map_err(|e| match e {
+        Unusable::Invalid(e) => e.context(format!("invalid scenario file {shown}")),
+        Unusable::Widget(e) => anyhow::anyhow!("{shown}: {e}"),
+    })?;
     let opens = scenario
         .synthetic_opens()
         .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
     if opens.is_empty() {
         anyhow::bail!("{shown} has no server-less ui_open step (a `ui_open` with `widget`)");
     }
-    if !can_read_uri {
-        let uri = opens.iter().find_map(|(_, open)| match &open.source {
-            WidgetSource::Uri(uri) => Some(uri),
-            WidgetSource::Html(_) => None,
-        });
-        if let Some(uri) = uri {
-            anyhow::bail!(
-                "scenario `{}` ({shown}) renders `{uri}`, which needs --widgets-dir or a server URL",
-                scenario.name
-            );
-        }
+    // Every URI widget counts, a `${var}` one included: preview
+    // substitutes no variables, so such a widget can only be read as written.
+    if let (false, Some(uri)) = (can_read_uri, scenario.uri_widgets().next()) {
+        anyhow::bail!(scenario.uri_widget_refusal(file, uri));
     }
     Ok(opens
         .into_iter()
@@ -226,10 +218,10 @@ fn add_synthetic_header_line(lines: &mut Vec<String>, count: usize, files: &[Pat
 /// The "Starting MCP Apps Preview" banner (URL + port + mode + widgets), one
 /// entry per printed line. The frame width and the direction are named only
 /// when set, so a preview without `--width` and `--dir` prints what it always
-/// did. An empty `url` (a server-less preview, G-130-R3-03) is shown as
+/// did. No `url` (a server-less preview, G-130-R3-03) is shown as
 /// `none (widgets and synthetic results only)`.
 fn preview_header_lines(
-    url: &str,
+    url: Option<&str>,
     port: u16,
     widgets_dir: Option<&str>,
     preview_mode: &mcp_preview::PreviewMode,
@@ -242,14 +234,13 @@ fn preview_header_lines(
         "─────────────────────────────────"
             .bright_cyan()
             .to_string(),
-        if url.is_empty() {
-            format!(
+        match url {
+            Some(url) => format!("  {} MCP Server: {}", "→".blue(), url.bright_yellow()),
+            None => format!(
                 "  {} MCP Server: {}",
                 "→".blue(),
                 "none (widgets and synthetic results only)".bright_yellow()
-            )
-        } else {
-            format!("  {} MCP Server: {}", "→".blue(), url.bright_yellow())
+            ),
         },
         format!(
             "  {} Preview URL: {}",
@@ -461,12 +452,18 @@ mod tests {
                       → MCP Server: http://127.0.0.1:9/mcp\n  \
                       → Preview URL: http://localhost:18765\n  \
                       → Mode:        Standard\n\n";
-        let plain =
-            preview_header_lines("http://127.0.0.1:9/mcp", 18765, None, &standard, None, None);
+        let plain = preview_header_lines(
+            Some("http://127.0.0.1:9/mcp"),
+            18765,
+            None,
+            &standard,
+            None,
+            None,
+        );
         assert_eq!(printed(&plain), before, "the default header is unchanged");
 
         let set = preview_header_lines(
-            "http://127.0.0.1:9/mcp",
+            Some("http://127.0.0.1:9/mcp"),
             18765,
             None,
             &standard,
@@ -479,7 +476,7 @@ mod tests {
         assert!(set.starts_with(before.trim_end_matches('\n')), "{set}");
 
         let dir_only = printed(&preview_header_lines(
-            "http://127.0.0.1:9/mcp",
+            Some("http://127.0.0.1:9/mcp"),
             18765,
             None,
             &standard,
@@ -561,6 +558,34 @@ mod tests {
         );
     }
 
+    /// `preview --scenarios` loads a file as `test run` does
+    /// (`TestScenario::from_file`, then `prepare_scenario`), so a JSON
+    /// scenario is accepted too and its path-form widget is resolved against
+    /// the file's directory.
+    #[test]
+    fn preview_synthetic_entries_load_json_like_test_run() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(
+            dir.path().join("card.html"),
+            "<p data-testid=\"list\">x</p>",
+        )
+        .expect("write the widget");
+        let file = dir.path().join("card.json");
+        let scenario = serde_json::json!({
+            "name": "json card",
+            "selectors": { "list": "[data-testid=\"list\"]" },
+            "steps": [{
+                "name": "open",
+                "operation": { "type": "ui_open", "widget": "card.html", "loading": true, "ready": "list" }
+            }]
+        });
+        std::fs::write(&file, scenario.to_string()).expect("write the JSON scenario");
+        let entries = synthetic_entries(&[file], None, false).expect("a JSON scenario loads");
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].label, "open");
+        assert_eq!(entries[0].spec["delivery"], serde_json::json!("loading"));
+    }
+
     /// G-130-R3-03 (130-29): with no server URL the header says so in place of
     /// the server line, and scenarios add one line naming the entry count and
     /// the files; both lines appear only then.
@@ -568,7 +593,7 @@ mod tests {
     fn preview_header_names_serverless_and_synthetic() {
         colored::control::set_override(false);
         let standard = mcp_preview::PreviewMode::Standard;
-        let mut lines = preview_header_lines("", 18765, Some("w"), &standard, None, None);
+        let mut lines = preview_header_lines(None, 18765, Some("w"), &standard, None, None);
         add_synthetic_header_line(&mut lines, 11, &[std::path::PathBuf::from("s.yaml")]);
         let text = printed(&lines);
         assert!(
@@ -582,7 +607,7 @@ mod tests {
         );
 
         let with_url = printed(&preview_header_lines(
-            "http://127.0.0.1:9/mcp",
+            Some("http://127.0.0.1:9/mcp"),
             18765,
             None,
             &standard,
