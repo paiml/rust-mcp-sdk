@@ -154,9 +154,23 @@ back, start the preview with `cargo pmcp preview --unsandboxed-widget` (or set
   an error.
 - A tool result the host runs could be delivered into the widget document that
   was being replaced. The frame's window object survives a `srcdoc`
-  navigation, so the previous document's queued `ui/notifications/initialized`
-  released the host's wait for the new one. The host now registers its ready
-  listener after the new document is set, and the widget wrapper stamps
-  `ui/notifications/initialized` with its document's epoch
-  (`_meta["pmcp-preview/document-epoch"]`); only the stamp of the document
-  just loaded releases the wait. The 3 s fallback is unchanged.
+  navigation, so the previous document's queued handshake released the host's
+  wait for the new one. Now the wrapper's first message in every widget
+  document is `preview/document-start`, carrying the document's epoch in
+  `_meta["pmcp-preview/document-epoch"]`. Tool input and the tool result are
+  delivered only after the widget's `ui/initialize` has been answered and its
+  App's own `ui/notifications/initialized` has arrived after that document's
+  `preview/document-start`: initialize, response, initialized, tool input,
+  tool result, the order claude.ai, ChatGPT and the ext-apps spec use. One
+  gate, `waitForWidgetHandshake`, applies it to a tool the host runs (the run
+  button, a scenario's `ui_open` or `model_turn`), to a synthetic result and
+  to a tool run by hand (G-130-R4-01). A widget whose App never completes the
+  handshake gets its data after 3 s, and the Events panel shows a
+  `handshakeTimeout` event. That includes a widget wrongly detected as
+  bringing its own App (its text mentions `_requestHandlers`, but it has no
+  App): it gets its data 3 s late instead of at once. If loading the widget
+  resource fails, the same 3 s wait now ends with a `handshakeTimeout` event.
+- The bundled widget runtime's `App` now sends `ui/notifications/initialized`
+  after it receives its `ui/initialize` result, as the ext-apps `App` does. It
+  sends none when the host never answers or answers with an error, since there
+  is then no host to tell (G-130-R4-01).

@@ -45,11 +45,21 @@ feature, and `mcp-preview` 0.4.0.
     them is ignored); a file named explicitly is always run, whatever its
     extension.
   - `--format json` prints exactly one scenario report on stdout (every other
-    line goes to stderr) and runs every file on the visual path.
+    line goes to stderr) and runs every file on the visual path. The
+    report's keys are documented in the MCP Apps guide (`Running it`) and are
+    stable: the report has `schema_version`, `run_id`, `run_dir`,
+    `scenarios`, `totals`, `exit_code` and `warnings`; each scenario has
+    `scenario_name` and `step_results`; each step has `step_name`,
+    `status`, `assertion_results`, `artifacts` and the rest. A test ties the
+    guide's list to the serializer, so a key cannot be renamed or added
+    without the guide (G-130-R4-05).
   - `--headed` shows the browser window (headless by default).
   - `--artifacts on-failure|always` controls the per-step evidence (screenshot,
     DOM, bridge log) under `{target-dir}/pmcp-visual/{run-id}/`. The default
-    writes it only for failing steps.
+    writes it only for failing steps. A `ui_layout` step's screenshot is
+    taken at the width the step checked (its own `viewport`), and a frame
+    wider than the preview's widget area is captured whole, through
+    mcp-tester 0.9.0 (G-130-R4-02).
   - `--unsandboxed-widget` turns off the widget iframe sandbox, for legacy
     widgets that read `window.parent`.
   - `--chrome-no-sandbox` (or `PMCP_CHROME_NO_SANDBOX`) launches Chrome without

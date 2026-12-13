@@ -146,6 +146,12 @@ step, because `hosts` is new in 0.9.0; see **Changed (breaking)**.
     a parse error), `malformed_result` (any JSON but `null`, delivered
     verbatim) or `loading: true` (the tool input is delivered, the result is
     withheld). `arguments` is the tool input the widget receives.
+  - A `malformed_result` whose `structuredContent` is not an object never
+    reaches a widget built on the ext-apps `App` (1.7.5): the library rejects
+    it and calls `onerror`, not `ontoolresult`. An object with wrong or
+    missing fields does reach `ontoolresult`, so that is the form that tests a
+    widget's own handling. mcp-preview's bundled `App` passes both shapes on
+    (G-130-R4-03).
   - `is_widget_path`, `synthetic_open` (one widget-form step as a
     `SyntheticOpen`, used by both the executor and `cargo pmcp preview`),
     `TestScenario::synthetic_opens`, `TestScenario::resolve_widget_paths`,
@@ -193,6 +199,15 @@ step, because `hosts` is new in 0.9.0; see **Changed (breaking)**.
   are returned and their strings are cleaned of control and bidi characters
   and capped at 120 characters. Findings are run warnings and never fail a
   step, unless the run is strict.
+
+  Findings do not depend on how the widget was delivered: the same document
+  and the same result give the same findings, counts and widths whether the
+  HTML comes from the MCP server or from `--widgets-dir`, and whether the
+  result comes from a tool call or a synthetic `result`. A Chrome test pins
+  this (`visual_run_layout_findings_match_server_and_serverless`). A reported
+  difference in `tap_targets` findings between a server-backed and a
+  server-less run did not reproduce, so no code changed for it, and no exit
+  code or text output changed (G-130-R4-04).
 - `ScenarioExecutor::with_strict`: a `ui_layout` step with findings fails with
   the assertion `layout findings (--strict)` (`STRICT_LAYOUT_ASSERTION`), and
   the cascade blocks the steps after it. Strict mode changes nothing else.
@@ -220,6 +235,21 @@ step, because `hosts` is new in 0.9.0; see **Changed (breaking)**.
   alias. It collided with the global `-v/--verbose`, and clap's debug
   assertions aborted every debug build of `mcp-tester scenario` on it. The
   global `--verbose` now also turns on detailed scenario output.
+- A `ui_layout` step's evidence (screenshot, DOM and bridge log) is captured
+  while the step's own `viewport` is applied, and the executor restores the
+  scenario's frame afterwards (`restore_step_frame`). The restore also runs
+  when the step times out after its viewport was applied, and when the
+  capture fails. So a 320 px step's `widget.png` is 320 px wide (times the
+  device pixel ratio); before, the frame was restored first and the
+  screenshot showed the scenario's width. The restore's host messages
+  (`containerDimensions`) now open the next step's bridge-log slice.
+  `execute_ui_operation` still restores the frame before it returns
+  (G-130-R4-02).
+- `ChromeUiDriver` captures a widget frame wider than mcp-preview's visible
+  widget area whole. It applies a temporary Chrome DevTools device-metrics
+  override for the capture and clears it on every path. The frame keeps its
+  size and the widget sees no resize. Before, the part of the frame past the
+  widget area showed the host page (G-130-R4-02).
 
 ### The `mcp-tester` binary
 

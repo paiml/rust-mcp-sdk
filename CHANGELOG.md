@@ -96,6 +96,20 @@ crates (see each crate's own changelog):
   every PR: the shortlist fixture's visual scenario with its server, the
   Podcast Coach episode states with no server, and the fixed and broken
   layout cards under `--strict` (the broken one must fail).
+- Fixes from the first adopter's scenarios:
+  - `mcp-preview` 0.4.0 delivers tool input and the tool result only after
+    the widget's `ui/initialize` is answered and its App sends
+    `ui/notifications/initialized`, on every path, as real hosts do; a
+    widget that never completes the handshake gets its data after 3 s with a
+    `handshakeTimeout` event. The bundled widget runtime now sends
+    `ui/notifications/initialized`.
+  - `mcp-tester` 0.9.0 captures a `ui_layout` step's evidence at the step's
+    own viewport, and a frame wider than the preview's widget area whole.
+  - `cargo-pmcp` 0.31.0: the keys of the `test run --format json` report
+    (`scenario_name`, `step_results`, `step_name`, ...) are documented and
+    stable. The MCP Apps guide and the book also say which `malformed_result`
+    shapes reach a widget and which the ext-apps `App` stops (`onerror`), and
+    describe the handshake order and the layout evidence.
 
 ### Changed — release order
 
