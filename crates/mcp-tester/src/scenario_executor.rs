@@ -58,6 +58,10 @@ pub struct ScenarioExecutor<'a> {
     /// The scenario's own frame size, restored after a `ui_layout` step
     /// that sets its own `viewport` (loaded by `prepare`)
     frame: Option<Viewport>,
+    /// A step viewport is applied and the scenario's frame is still to be
+    /// restored: set by `ui_layout`, cleared by `restore_step_frame` after
+    /// the step's evidence (G-130-R4-02)
+    restore_frame: bool,
 }
 
 impl<'a> ScenarioExecutor<'a> {
@@ -73,6 +77,7 @@ impl<'a> ScenarioExecutor<'a> {
             warnings: Vec::new(),
             strict: false,
             frame: None,
+            restore_frame: false,
         }
     }
 
@@ -297,8 +302,11 @@ impl<'a> ScenarioExecutor<'a> {
     /// rule and cleared from the result, so the output is exactly what it was
     /// before statuses existed. A selector error is a failed step whose error
     /// is the selector message.
+    /// A step viewport is restored right after the step, as this path
+    /// captures no evidence.
     async fn execute_legacy_step(&mut self, step: &TestStep) -> (StepResult, StepStatus) {
         let mut result = self.execute_step(step).await;
+        self.restore_step_frame().await;
         let status = result.status.take().unwrap_or(StepStatus::Fail);
         (result, status)
     }
@@ -365,7 +373,10 @@ impl<'a> ScenarioExecutor<'a> {
             .map_err(|e| anyhow::anyhow!("the host environment could not be applied: {e:#}"))
     }
 
-    /// One step of `execute_reported`
+    /// One step of `execute_reported`: an executed step's evidence is
+    /// captured first, while a `ui_layout` step's own viewport is still
+    /// applied, and only then is the scenario's frame restored
+    /// (G-130-R4-02), so the screenshot shows the width the step checked.
     async fn reported_step(
         &mut self,
         scenario: &TestScenario,
@@ -381,10 +392,33 @@ impl<'a> ScenarioExecutor<'a> {
                 let mut result = self.execute_step(step).await;
                 self.collect_evidence(&scenario.name, step, index, mark, &mut result)
                     .await;
+                self.restore_step_frame().await;
                 return result;
             },
         };
         self.not_run(step, status)
+    }
+
+    /// Restore the scenario's frame size when a `ui_layout` step applied its
+    /// own viewport (G-130-R4-02). It runs after the step's evidence, on
+    /// every path: a failed capture, a step that errored or timed out after
+    /// the viewport was applied, and the legacy path. A failure to restore is
+    /// a run warning.
+    async fn restore_step_frame(&mut self) {
+        if !std::mem::take(&mut self.restore_frame) {
+            return;
+        }
+        let Some(driver) = self.ui.as_deref_mut() else {
+            return;
+        };
+        if let Err(e) = driver
+            .set_environment(&HostEnvironment::from(self.frame))
+            .await
+        {
+            self.warnings.push(format!(
+                "layout: the scenario's frame size could not be restored after a step viewport: {e:#}"
+            ));
+        }
     }
 
     /// Mark the start of an executed step with the driver (the bridge-log
@@ -655,7 +689,7 @@ impl<'a> ScenarioExecutor<'a> {
 
         match operation {
             // Every UI operation goes through the browser driver seam
-            ui if ui.is_ui() => self.execute_ui_operation(&ui).await,
+            ui if ui.is_ui() => self.run_ui_operation(&ui).await,
             json_op => self
                 .execute_json_operation(json_op)
                 .await
@@ -667,8 +701,18 @@ impl<'a> ScenarioExecutor<'a> {
     ///
     /// Without a driver this is the D-05 refusal. A driver error that carries
     /// a [`SelectorError`] becomes [`UiOutcome::Selector`]; any other driver
-    /// error is returned as is (status `fail`).
+    /// error is returned as is (status `fail`). A `ui_layout` step's own
+    /// viewport is restored before this returns.
     pub async fn execute_ui_operation(&mut self, op: &Operation) -> Result<UiOutcome> {
+        let outcome = self.run_ui_operation(op).await;
+        self.restore_step_frame().await;
+        outcome
+    }
+
+    /// Dispatch one UI operation to the attached driver. A `ui_layout` step's
+    /// own viewport stays applied (`restore_frame`) until the caller has
+    /// captured the step's evidence and calls `restore_step_frame`.
+    async fn run_ui_operation(&mut self, op: &Operation) -> Result<UiOutcome> {
         let selectors = &self.selectors;
         let Some(driver) = self.ui.as_deref_mut() else {
             anyhow::bail!(no_browser_driver_refusal(op.type_name(), None))
@@ -702,7 +746,7 @@ impl<'a> ScenarioExecutor<'a> {
                     checks,
                     viewport: *viewport,
                 };
-                ui_layout(driver, selectors, &step, self.frame, &mut self.warnings).await
+                ui_layout(driver, selectors, &step, &mut self.restore_frame).await
             },
             Operation::ModelTurn {
                 say,
@@ -1236,15 +1280,15 @@ struct LayoutStep<'s> {
 
 /// Run a `ui_layout` step's checks (G-130-R3-04): resolve its `target` to
 /// exactly one element when given and each `clamp` target to at least one
-/// (D-03), apply the step's own `viewport` when it has one, observe what the
-/// driver reports, then restore the scenario's frame size (`frame`). A
-/// failure to restore is a run warning in `warnings`.
+/// (D-03), apply the step's own `viewport` when it has one, and observe what
+/// the driver reports. It does not restore the scenario's frame size:
+/// `viewport_applied` is set once the step viewport is applied, and the
+/// executor restores the frame after the step's evidence (G-130-R4-02).
 async fn ui_layout(
     driver: &mut dyn UiDriver,
     selectors: &BTreeMap<String, String>,
     step: &LayoutStep<'_>,
-    frame: Option<Viewport>,
-    warnings: &mut Vec<String>,
+    viewport_applied: &mut bool,
 ) -> Result<UiOutcome> {
     let scope = match step.target {
         Some(name) => match locate(driver, selectors, name, step.with_).await? {
@@ -1264,13 +1308,8 @@ async fn ui_layout(
         .set_environment(&HostEnvironment::from(Some(viewport)))
         .await
         .map_err(|e| anyhow::anyhow!("the step viewport could not be applied: {e:#}"))?;
-    let outcome = run_layout(driver, scope.as_deref(), &spec, step.target).await;
-    if let Err(e) = driver.set_environment(&HostEnvironment::from(frame)).await {
-        warnings.push(format!(
-            "layout: the scenario's frame size could not be restored after a step viewport: {e:#}"
-        ));
-    }
-    outcome
+    *viewport_applied = true;
+    run_layout(driver, scope.as_deref(), &spec, step.target).await
 }
 
 /// Ask the driver for the layout observation
@@ -3280,6 +3319,122 @@ mod tests {
         let mut driver = ScriptedDriver::w6_w8();
         run_layout(scenario, &mut driver, false).await;
         assert_eq!(environment_and_layout_calls(&driver), vec!["layout"]);
+    }
+
+    /// The `set_environment` widths, the `layout` calls and the evidence
+    /// `capture` calls, in call order
+    fn environment_layout_capture_calls(driver: &ScriptedDriver) -> Vec<String> {
+        let mut envs = driver.environments.iter();
+        driver
+            .calls
+            .iter()
+            .filter_map(|call| match call.as_str() {
+                "set_environment" => envs
+                    .next()
+                    .map(|(_, env)| format!("env:{}", json!(env.width))),
+                "layout" | "capture" => Some(call.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The calls from the step viewport's `env:320` onward
+    fn from_step_viewport(calls: &[String]) -> Vec<String> {
+        let start = calls
+            .iter()
+            .position(|c| c == "env:320")
+            .unwrap_or_else(|| panic!("no step viewport in {calls:?}"));
+        calls[start..].to_vec()
+    }
+
+    /// A layout step at 320 px in a scenario whose own frame is 700 px
+    fn layout_at_320_in_700() -> TestScenario {
+        let mut scenario = layout_visual(json!({ "viewport": { "width": 320 } }));
+        scenario.viewport = Some(Viewport {
+            width: 700,
+            height: None,
+        });
+        scenario
+    }
+
+    /// G-130-R4-02 (130-32): a layout step's evidence is captured while the
+    /// step's own viewport is applied, and the scenario's frame is restored
+    /// after the evidence and before the next step.
+    #[tokio::test]
+    async fn visual_exec_layout_evidence_at_step_viewport() {
+        let run_dir = tempfile::tempdir().unwrap();
+        let mut driver = ScriptedDriver::w6_w8();
+        let (result, warnings) = run_with_artifacts(
+            layout_at_320_in_700(),
+            &mut driver,
+            ArtifactPolicy::Always,
+            run_dir.path(),
+            1,
+        )
+        .await;
+        assert_eq!(step(&result, "check layout").status, Some(StepStatus::Pass));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let calls = environment_layout_capture_calls(&driver);
+        assert_eq!(
+            from_step_viewport(&calls)[..4],
+            ["env:320", "layout", "capture", "env:700"],
+            "{calls:?}"
+        );
+    }
+
+    /// G-130-R4-02 (130-32): the scenario's frame is restored even when the
+    /// step's evidence capture fails; the step status is unchanged and the
+    /// capture error is in the step's error text.
+    #[tokio::test]
+    async fn visual_exec_layout_restores_after_failed_capture() {
+        let run_dir = tempfile::tempdir().unwrap();
+        let mut driver = ScriptedDriver::w6_w8();
+        driver.capture_fails = true;
+        let (result, _) = run_with_artifacts(
+            layout_at_320_in_700(),
+            &mut driver,
+            ArtifactPolicy::Always,
+            run_dir.path(),
+            1,
+        )
+        .await;
+        let layout = step(&result, "check layout");
+        assert_eq!(layout.status, Some(StepStatus::Pass));
+        let error = layout.error.clone().unwrap_or_default();
+        assert!(error.contains("evidence capture failed"), "{error}");
+        let calls = environment_layout_capture_calls(&driver);
+        let envs: Vec<&String> = calls.iter().filter(|c| c.starts_with("env:")).collect();
+        assert_eq!(
+            envs.last().map(|s| s.as_str()),
+            Some("env:700"),
+            "{calls:?}"
+        );
+        let step_calls = from_step_viewport(&calls);
+        assert_eq!(step_calls[..2], ["env:320", "layout"], "{calls:?}");
+        assert!(step_calls.contains(&"env:700".to_string()), "{calls:?}");
+    }
+
+    /// G-130-R4-02 (130-32): the legacy `execute` path, which captures no
+    /// evidence, still restores the scenario's frame after a step viewport.
+    #[tokio::test]
+    async fn visual_exec_legacy_layout_restores_frame() {
+        let mut driver = ScriptedDriver::w6_w8();
+        let mut tester = offline_tester();
+        let mut executor = ScenarioExecutor::new(&mut tester, false).with_ui_driver(&mut driver);
+        let result = executor
+            .execute(layout_at_320_in_700())
+            .await
+            .expect("execute");
+        let warnings = executor.take_warnings();
+        assert!(result.success, "{:?}", result.step_results);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let calls = environment_layout_capture_calls(&driver);
+        assert_eq!(
+            from_step_viewport(&calls),
+            ["env:320", "layout", "env:700"],
+            "{calls:?}"
+        );
+        assert!(!calls.iter().any(|c| c == "capture"), "{calls:?}");
     }
 
     /// G-130-R3-04 (130-27): strict mode changes nothing for a scenario

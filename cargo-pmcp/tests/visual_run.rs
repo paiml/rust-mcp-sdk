@@ -1666,3 +1666,108 @@ async fn visual_run_layout_failure_writes_evidence() {
         assert!(!artifacts_of(step).is_empty(), "{step:#}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// 130-32 (G-130-R4-02): a layout step's evidence shows the width it checked.
+// ---------------------------------------------------------------------------
+
+/// The width of the PNG at `path`, read from its IHDR (bytes 16..20,
+/// big-endian) after checking the 8-byte PNG signature.
+fn png_width(path: &Path) -> u32 {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert!(
+        bytes.len() >= 24 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+        "{} is not a PNG",
+        path.display()
+    );
+    u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]])
+}
+
+/// The width of the `widget.png` of the first scenario's step `name`.
+fn step_png_width(report: &Value, name: &str) -> u32 {
+    let run_dir = PathBuf::from(report["run_dir"].as_str().expect("run_dir"));
+    let step = step_named(report, name);
+    let png = artifacts_of(step)
+        .into_iter()
+        .find(|a| a.ends_with("widget.png"))
+        .unwrap_or_else(|| panic!("no widget.png for `{name}`: {step:#}"));
+    png_width(&run_dir.join(png))
+}
+
+/// A server-less scenario with no scenario viewport: open the fixed card,
+/// check its layout at 320 px and at 390 px, then read Save.
+const EVIDENCE_WIDTHS_YAML: &str = r#"name: Evidence widths
+selectors:
+  root: '[data-testid="root"][data-rendered]'
+  card: '[data-testid="card"]'
+  title: '[data-testid="title"]'
+  save: '[data-testid="save"]'
+steps:
+  - name: open the card
+    operation:
+      type: ui_open
+      widget: ui://app/card-fixed
+      result:
+        structuredContent:
+          title: "Episode 42: Async Rust runtimes compared in depth!"
+      ready: root
+  - name: layout at 320
+    operation:
+      type: ui_layout
+      viewport: { width: 320 }
+      checks: [{ check: root_overflow }]
+  - name: layout at 390
+    operation:
+      type: ui_layout
+      viewport: { width: 390 }
+      checks: [{ check: root_overflow }]
+  - name: Save is there
+    operation: { type: ui_observe_text, target: save }
+"#;
+
+/// G-130-R4-02: the screenshot of a `ui_layout` step with its own viewport
+/// is as wide as that viewport (times the device pixel ratio), not as wide as
+/// the scenario's frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_layout_evidence_at_step_viewport() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let scenario = write_file(dir.path(), "widths.visual.yaml", EVIDENCE_WIDTHS_YAML);
+    let widgets = manifest_dir().join("examples/fixtures/visual/widgets");
+    let run = run_cli(
+        serverless_args(
+            Some(&widgets),
+            &scenario,
+            &["--format", "json", "--artifacts", "always"],
+        ),
+        dir.path(),
+    )
+    .await;
+    if skipped_without_chrome(&run) {
+        return;
+    }
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    let report = single_report(&run);
+    let open = step_png_width(&report, "open the card");
+    let at_320 = step_png_width(&report, LAYOUT_320);
+    let at_390 = step_png_width(&report, "layout at 390");
+    println!("PNG_OPEN={open} PNG_320={at_320} PNG_390={at_390}");
+    let k = at_320 / 320;
+    assert!(
+        k >= 1,
+        "BASE_PNG_OPEN={open} BASE_PNG_320={at_320} BASE_PNG_390={at_390}"
+    );
+    assert_eq!(
+        at_320,
+        320 * k,
+        "BASE_PNG_OPEN={open} BASE_PNG_320={at_320} BASE_PNG_390={at_390}"
+    );
+    assert_eq!(
+        at_390,
+        390 * k,
+        "BASE_PNG_OPEN={open} BASE_PNG_320={at_320} BASE_PNG_390={at_390}"
+    );
+    assert_ne!(
+        open, at_320,
+        "the unsized frame is a different width: BASE_PNG_OPEN={open} BASE_PNG_320={at_320}"
+    );
+}
