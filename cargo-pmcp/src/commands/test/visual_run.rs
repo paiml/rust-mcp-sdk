@@ -67,6 +67,10 @@ pub struct VisualRunOptions {
     /// `cargo pmcp preview --widgets-dir` does; with an empty `url` this is
     /// the only source of `ui://` widgets
     pub widgets_dir: Option<PathBuf>,
+    /// `--strict` (G-130-R3-04): a `ui_layout` step with findings fails, the
+    /// steps after it are blocked and the run exits 1. Off, each finding is
+    /// a run warning. Steps of any other type are unaffected.
+    pub strict: bool,
 }
 
 /// One scenario file, parsed once.
@@ -440,7 +444,8 @@ impl<'o> Run<'o> {
         let name = scenario.name.clone();
         // json mode keeps the executor quiet: its progress goes to stdout.
         let verbose = self.opts.verbose && !self.opts.json;
-        let mut executor = ScenarioExecutor::new(&mut tester, verbose);
+        let opts = &self.opts;
+        let mut executor = ScenarioExecutor::new(&mut tester, verbose).with_strict(opts.strict);
         if let (true, Some(driver)) = (uses_ui, self.driver.as_mut()) {
             executor = executor.with_ui_driver(driver).with_artifacts(
                 self.opts.artifacts,

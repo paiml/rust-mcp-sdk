@@ -399,6 +399,7 @@ async fn visual_run_help_lists_flags() {
         "--unsandboxed-widget",
         "--chrome-no-sandbox",
         "--widgets-dir",
+        "--strict",
     ] {
         assert!(
             run.stdout.contains(flag),
@@ -1379,4 +1380,131 @@ async fn visual_run_scenario_environment_serverless() {
     let report = single_report(&run);
     assert_eq!(report["totals"]["pass"], 4, "{report:#}");
     assert_eq!(report["totals"]["executed"], 4, "{report:#}");
+}
+
+// ---------------------------------------------------------------------------
+// 130-28 (G-130-R3-04): `test run --strict` turns `ui_layout` findings into
+// failed steps; without it a finding is a run warning.
+// ---------------------------------------------------------------------------
+
+/// A widget whose root holds a block 2000 px wide: one `root_overflow`
+/// finding at any frame width the runner allows. Static, so it is ready as
+/// soon as it loads.
+const OVERFLOW_WIDGET: &str = r#"<!doctype html><html><body>
+<main data-testid="root" data-rendered><div data-testid="wide" style="width:2000px">wide</div></main>
+</body></html>"#;
+
+/// Open the overflow widget server-less, check its layout, then read an
+/// attribute: three steps, so a strict failure has one step to block.
+const OVERFLOW_YAML: &str = r#"name: Overflow layout
+selectors:
+  root: '[data-testid="root"][data-rendered]'
+steps:
+  - name: open the overflow widget
+    operation:
+      type: ui_open
+      widget: ui://app/overflow
+      result: { structuredContent: {} }
+      ready: root
+  - name: layout
+    operation:
+      type: ui_layout
+      checks:
+        - { check: root_overflow }
+  - name: still rendered
+    operation: { type: ui_observe_attr, target: root, attr: data-rendered }
+    assertions:
+      - { type: exists, path: value }
+"#;
+
+/// Run the overflow scenario server-less in json mode, plus `extra`.
+async fn run_overflow(extra: &[&str]) -> Option<(CliRun, Value)> {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let widgets = tempfile::tempdir().expect("temp widgets dir");
+    write_file(widgets.path(), "overflow.html", OVERFLOW_WIDGET);
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(dir.path(), "overflow.visual.yaml", OVERFLOW_YAML);
+    let mut args = vec!["--format", "json"];
+    args.extend_from_slice(extra);
+    let run = run_cli(
+        serverless_args(Some(widgets.path()), &file, &args),
+        target.path(),
+    )
+    .await;
+    if skipped_without_chrome(&run) {
+        return None;
+    }
+    let report = single_report(&run);
+    Some((run, report))
+}
+
+/// The statuses of the first scenario's steps, in order.
+fn status_list(report: &Value) -> Vec<String> {
+    statuses(report).into_iter().map(|(_, s)| s).collect()
+}
+
+/// `--strict`: the layout step fails with the strict assertion, the step
+/// after it is blocked, and the run exits 1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_strict_layout_finding_fails() {
+    let Some((run, report)) = run_overflow(&["--strict"]).await else {
+        return;
+    };
+    assert_eq!(run.code, 1, "{}", describe(&run));
+    assert_eq!(report["exit_code"], 1, "{report:#}");
+    assert_eq!(
+        status_list(&report),
+        ["pass", "fail", "blocked"],
+        "{report:#}"
+    );
+    let layout = &report["scenarios"][0]["step_results"][1];
+    let failed: Vec<&str> = layout["assertion_results"]
+        .as_array()
+        .expect("assertion_results")
+        .iter()
+        .filter(|a| a["passed"] == false)
+        .filter_map(|a| a["assertion"].as_str())
+        .collect();
+    assert_eq!(failed, ["layout findings (--strict)"], "{report:#}");
+    assert!(
+        layout["response"]["count"].as_u64().unwrap_or(0) >= 1,
+        "{report:#}"
+    );
+}
+
+/// Without `--strict` the same finding is a warning: every step passes and
+/// the run exits 0.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_layout_finding_warns_without_strict() {
+    let Some((run, report)) = run_overflow(&[]).await else {
+        return;
+    };
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    assert_eq!(status_list(&report), ["pass", "pass", "pass"], "{report:#}");
+    assert!(
+        warnings(&report)
+            .iter()
+            .any(|w| w.starts_with("layout: step 'layout'") && w.contains("root_overflow")),
+        "{report:#}"
+    );
+}
+
+/// `--strict` on a run with no `ui_layout` step changes nothing: W6-W8
+/// against the fixture prints the same totals line and exits 0.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_strict_without_layout_changes_nothing() {
+    let fixture = start_fixture(0, SAVE_DELAY_MS)
+        .await
+        .expect("start fixture");
+    let target = tempfile::tempdir().expect("temp target dir");
+    let run = run_cli(run_args(&fixture, &w6_w8(), &["--strict"]), target.path()).await;
+    if skipped_without_chrome(&run) {
+        return;
+    }
+    assert_eq!(run.code, 0, "{}", describe(&run));
+    assert!(
+        run.stdout.contains("totals: 11 passed, 0 failed, 0 selector errors, 0 blocked, 4 real-host-only, 11 executed"),
+        "{}",
+        describe(&run)
+    );
 }

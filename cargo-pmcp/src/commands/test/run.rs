@@ -27,6 +27,10 @@ pub struct RunOutput {
     pub chrome_no_sandbox: bool,
     /// `--widgets-dir`: serve `ui://app/{name}` from `{dir}/{name}.html`
     pub widgets_dir: Option<PathBuf>,
+    /// `--strict`: `ui_layout` findings fail their step (G-130-R3-04). Only
+    /// the visual route reads it: a `ui_layout` step makes its file visual,
+    /// so the legacy route never sees one.
+    pub strict: bool,
 }
 
 /// What `test run` targets: the server URL (empty for a server-less run),
@@ -169,6 +173,7 @@ pub fn execute(
             target_dir: resolve_target_dir(),
             verbose: detailed,
             widgets_dir: output.widgets_dir,
+            strict: output.strict,
         };
         return run_visual_route(&opts, discovered, global_flags);
     }

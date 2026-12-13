@@ -200,6 +200,7 @@ fn run_options(url: String) -> VisualRunOptions {
         target_dir: resolve_target_dir(),
         verbose: false,
         widgets_dir: None,
+        strict: false,
     }
 }
 

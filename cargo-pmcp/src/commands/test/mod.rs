@@ -268,6 +268,13 @@ pub enum TestCommand {
         /// that needs a server is then refused (exit 2).
         #[arg(long)]
         widgets_dir: Option<PathBuf>,
+
+        /// Strict mode (promote warnings to failures): `ui_layout` findings
+        /// fail their step, block the steps after it and exit 1. Without it
+        /// each finding is a run warning. A run with no `ui_layout` step is
+        /// unchanged.
+        #[arg(long)]
+        strict: bool,
     },
 
     /// Generate test scenarios from server capabilities
@@ -446,6 +453,7 @@ impl TestCommand {
                 unsandboxed_widget,
                 chrome_no_sandbox,
                 widgets_dir,
+                strict,
             } => run::execute(
                 server_flags,
                 port,
@@ -459,6 +467,7 @@ impl TestCommand {
                     widget_sandbox: !unsandboxed_widget,
                     chrome_no_sandbox,
                     widgets_dir,
+                    strict,
                 },
                 global_flags,
             ),
