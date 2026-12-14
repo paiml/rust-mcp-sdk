@@ -229,7 +229,9 @@ The same file can be stepped through by hand. `cargo pmcp preview
 examples/fixtures/visual/episode-states.visual.yaml` starts the preview with no
 server, lists the eleven states by step name in a **Synthetic result**
 selector, and **Deliver** renders the chosen one the way the test run does.
-With a server, put its URL before `--scenarios`, which takes several files.
+`--scenarios` takes one file; repeat it for more (`--scenarios a.yaml
+--scenarios b.yaml`). With a server, its URL may come before or after it:
+`cargo pmcp preview http://localhost:3000 --scenarios a.yaml`.
 
 A scenario can also set the host environment: `viewport: { width: 320 }`,
 `theme: dark` and `dir: rtl`. The widget's frame is then 320 CSS pixels wide,

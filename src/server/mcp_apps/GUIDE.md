@@ -793,11 +793,11 @@ step name in a **Synthetic result** selector; **Deliver** renders the chosen
 one through `automation.renderSynthetic`, the path a test run uses. Other
 steps are ignored: the preview is not a runner. Step through the states, then
 change the width and direction with the controls described under
-[Host environment](#host-environment). With a server, put the URL first:
-`--scenarios` takes several files, so `cargo pmcp preview --scenarios a.yaml
-http://localhost:3000` would read the URL as a scenario file. Write
-`cargo pmcp preview http://localhost:3000 --scenarios a.yaml`, or repeat
-`--scenarios` for each file.
+[Host environment](#host-environment). `--scenarios` takes one file; repeat
+it for each further file: `cargo pmcp preview --scenarios a.yaml --scenarios b.yaml`.
+With a server, the URL may come before or after it:
+`cargo pmcp preview http://localhost:3000 --scenarios a.yaml` and
+`cargo pmcp preview --scenarios a.yaml http://localhost:3000` both work.
 
 ### Host environment
 
