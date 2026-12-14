@@ -7,38 +7,6 @@ use super::*;
 // or from an html file next to the scenario, and no MCP server at all.
 // ---------------------------------------------------------------------------
 
-/// A widget with no SDK of its own (the preview's wrapper injects the bridge)
-/// that draws one `article[data-testid="card"]` per `structuredContent.items`
-/// entry of a tool result and then sets `data-rendered`. Text only.
-const CARDS_WIDGET: &str = r#"<!doctype html><html><body>
-<main data-testid="list"></main>
-<script>
-  const root = document.querySelector('[data-testid="list"]');
-  window.addEventListener('message', (e) => {
-    if (e.source !== window.parent) return;
-    const m = e.data;
-    if (!m || typeof m !== 'object') return;
-    if (m.method !== 'ui/notifications/tool-result' && m.method !== 'ui/toolResult') return;
-    const sc = m.params && typeof m.params === 'object' ? m.params.structuredContent : null;
-    const items = sc && typeof sc === 'object' && Array.isArray(sc.items) ? sc.items : [];
-    root.replaceChildren(...items.map((item) => {
-      const card = document.createElement('article');
-      card.setAttribute('data-testid', 'card');
-      card.textContent = String(item);
-      return card;
-    }));
-    root.setAttribute('data-rendered', '');
-  });
-</script></body></html>"#;
-
-/// A server-less cards scenario: open `widget` with three items, then read
-/// the third card's text.
-fn cards_yaml(widget: &str) -> String {
-    format!(
-        "name: Cards without a server\nselectors:\n  list: '[data-testid=\"list\"][data-rendered]'\n  card: '[data-testid=\"card\"]:nth-of-type({{n}})'\nsetup:\n  - name: open\n    operation:\n      type: ui_open\n      widget: {widget}\n      result:\n        structuredContent:\n          items: [one, two, three]\n      ready: list\nsteps:\n  - name: third card\n    operation: {{ type: ui_observe_text, target: card, with: {{ n: 3 }} }}\n    assertions:\n      - {{ type: contains, path: text, value: three }}\n"
-    )
-}
-
 /// G-130-R3-03: no URL, `--widgets-dir`: the widget comes from disk, the
 /// result is synthetic, and the run passes with no MCP server at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

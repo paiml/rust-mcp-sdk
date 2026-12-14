@@ -241,19 +241,33 @@ impl VisualExit {
     }
 }
 
-/// The cargo target directory: `CARGO_TARGET_DIR`, else the target directory
-/// of the cargo project around the current directory, else `./target`.
+/// The cargo target directory, always absolute ([`absolute_target_dir`]):
+/// `CARGO_TARGET_DIR` (a relative value is taken against the current
+/// directory, as cargo does), else the target directory of the cargo project
+/// around the current directory, else `./target`. An absolute run directory
+/// keeps every artifact path in the JSON report resolvable from anywhere
+/// (G-130-R5-03).
 pub fn resolve_target_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
-        return PathBuf::from(dir);
-    }
-    cargo_metadata::MetadataCommand::new()
-        .no_deps()
-        .exec()
-        .map_or_else(
-            |_| PathBuf::from("target"),
-            |meta| meta.target_directory.into_std_path_buf(),
-        )
+    let dir = match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => cargo_metadata::MetadataCommand::new()
+            .no_deps()
+            .exec()
+            .map_or_else(
+                |_| PathBuf::from("target"),
+                |meta| meta.target_directory.into_std_path_buf(),
+            ),
+    };
+    absolute_target_dir(dir)
+}
+
+/// `dir` made absolute by joining it onto the current directory
+/// ([`std::path::absolute`]): no filesystem access and no symlink
+/// resolution, so the printed path stays the user's. An absolute `dir` is
+/// returned unchanged; if the current directory cannot be read, `dir` is
+/// returned as given (G-130-R5-03).
+pub fn absolute_target_dir(dir: PathBuf) -> PathBuf {
+    std::path::absolute(&dir).unwrap_or(dir)
 }
 
 /// One progress line per step of a scenario: scenario, step, status and
@@ -308,7 +322,9 @@ pub async fn run_discovered(
     discovered: Vec<DiscoveredScenario>,
 ) -> Result<ScenarioRunReport> {
     let run_id = new_run_id();
-    let run_dir = opts.target_dir.join("pmcp-visual").join(&run_id);
+    // Absolute for any caller-built options too, so the executor can strip
+    // it from an absolute evidence path (G-130-R5-03).
+    let run_dir = absolute_target_dir(opts.target_dir.join("pmcp-visual").join(&run_id));
     let mut run = Run::new(opts, run_dir.clone());
     if discovered.is_empty() {
         let paths: Vec<String> = opts
@@ -694,6 +710,18 @@ mod tests {
 
     /// A server-less UI scenario: a `ui_open` with a synthetic result.
     const SERVERLESS_UI: &str = "name: Cards\nselectors:\n  list: '[data-testid=\"list\"]'\nsetup:\n  - name: open\n    operation:\n      type: ui_open\n      widget: ui://app/cards\n      result:\n        structuredContent:\n          items: [one]\n      ready: list\nsteps:\n  - name: list\n    operation: { type: ui_observe_text, target: list }\n";
+
+    /// G-130-R5-03: a relative target directory becomes absolute and keeps
+    /// its components at the end; an absolute one is returned unchanged.
+    #[test]
+    fn absolute_target_dir_is_absolute() {
+        let rel = PathBuf::from("rel-target/pmcp-visual");
+        let abs = absolute_target_dir(rel.clone());
+        assert!(abs.is_absolute(), "{}", abs.display());
+        assert!(abs.ends_with(&rel), "{}", abs.display());
+        let already = std::env::temp_dir().join("t");
+        assert_eq!(absolute_target_dir(already.clone()), already);
+    }
 
     /// G-130-R5-05: a scenario that needs no server is server-less only when
     /// it has a UI step; a wait/set_variable-only legacy scenario is neither

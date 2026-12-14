@@ -1190,8 +1190,13 @@ fn tool_result_json(result: pmcp::types::CallToolResult) -> Value {
 }
 
 /// An evidence path relative to the run directory, as a string. A relative
-/// path from the driver is taken as relative to the step's directory.
+/// path that already starts with `run_dir` (a relative run directory) is
+/// stripped directly; any other relative path from the driver is taken as
+/// relative to the step's directory (G-130-R5-03).
 fn artifact_path(run_dir: &Path, dir: &Path, path: &Path) -> String {
+    if let (false, Ok(rest)) = (path.is_absolute(), path.strip_prefix(run_dir)) {
+        return rest.to_string_lossy().into_owned();
+    }
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -1652,6 +1657,25 @@ mod tests {
     /// A tester that never connects ([`ServerTester::offline`])
     fn offline_tester() -> ServerTester {
         ServerTester::offline().expect("offline tester")
+    }
+
+    /// G-130-R5-03: with a relative run directory, a driver path that already
+    /// starts with it is not joined onto the step directory a second time; a
+    /// bare file name and an absolute path still give the run-relative path.
+    #[test]
+    fn artifact_path_relative_run_dir_not_doubled() {
+        let run_dir = Path::new("target/pmcp-visual/r1");
+        let dir = run_dir.join("01-s/02-step");
+        let full = dir.join("widget.png");
+        let want = Path::new("01-s/02-step/widget.png")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(artifact_path(run_dir, &dir, &full), want);
+        assert_eq!(artifact_path(run_dir, &dir, Path::new("widget.png")), want);
+        let abs_run = std::env::temp_dir().join("pmcp-visual/r1");
+        let abs_dir = abs_run.join("01-s/02-step");
+        let abs_full = abs_dir.join("widget.png");
+        assert_eq!(artifact_path(&abs_run, &abs_dir, &abs_full), want);
     }
 
     #[test]
