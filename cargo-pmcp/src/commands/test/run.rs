@@ -50,10 +50,10 @@ struct Target {
 ///
 /// With a URL or `--server`, nothing changes: the URL is resolved first and
 /// the scenarios discovered. With neither, the run is server-less when
-/// `--widgets-dir` is given or some discovered scenario parsed and needs no
-/// server ([`DiscoveredScenario::serverless`], from
+/// `--widgets-dir` is given or some discovered scenario parsed, has a UI
+/// step and needs no server ([`DiscoveredScenario::serverless`], from
 /// [`TestScenario::server_step`], even when a widget file it names turns
-/// out to be missing); otherwise `resolve_url` returns
+/// out to be missing; G-130-R5-05); otherwise `resolve_url` returns
 /// the same error, with the same exit code, as before server-less runs.
 ///
 /// [`TestScenario::server_step`]: mcp_tester::TestScenario::server_step
@@ -85,7 +85,8 @@ fn resolve_target(
 }
 
 /// The server-less target, or `None` when nothing asks for one: no
-/// `--widgets-dir` and no discovered scenario that needs no server. Without
+/// `--widgets-dir` and no discovered scenario that has a UI step and needs
+/// no server. Without
 /// `--widgets-dir` a discovery error also gives `None`, so the caller
 /// returns the no-URL error it always returned.
 fn serverless_target(

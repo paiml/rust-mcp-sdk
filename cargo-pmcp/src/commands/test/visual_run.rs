@@ -82,10 +82,12 @@ pub struct DiscoveredScenario {
     /// True when the scenario has a UI step, or its name ends in
     /// `.visual.yaml` / `.visual.yml` (even when it does not parse)
     pub visual: bool,
-    /// True when the scenario parsed, validated and needs no MCP server
-    /// (no [`TestScenario::server_step`]), even when a widget file it names is
+    /// True when the scenario parsed, validated, has a UI step
+    /// ([`TestScenario::requires_ui`]) and needs no MCP server (no
+    /// [`TestScenario::server_step`]), even when a widget file it names is
     /// missing: what lets `test run` without a URL take the server-less
-    /// route (G-130-R3-03)
+    /// route (G-130-R3-03). A scenario with neither a UI step nor a server
+    /// step (only `wait` / `set_variable`) is not server-less (G-130-R5-05)
     pub serverless: bool,
 }
 
@@ -169,10 +171,15 @@ fn discover_file(path: PathBuf) -> DiscoveredScenario {
     let by_name = has_visual_name(&path);
     match TestScenario::from_file(&path) {
         Ok(scenario) => {
-            let visual = by_name || scenario.requires_ui();
+            let requires_ui = scenario.requires_ui();
+            let visual = by_name || requires_ui;
             let needs_server = scenario.server_step().is_some();
             let parsed = prepare_scenario(scenario, &path);
-            let serverless = !needs_server && !matches!(parsed, Err(Unusable::Invalid(_)));
+            // A server-less run needs a UI step, not just no server step: a
+            // legacy wait/set_variable-only scenario tests nothing without a
+            // server (G-130-R5-05).
+            let serverless =
+                requires_ui && !needs_server && !matches!(parsed, Err(Unusable::Invalid(_)));
             DiscoveredScenario {
                 path,
                 parsed: parsed.map_err(|e| e.to_string()),
@@ -681,6 +688,28 @@ mod tests {
 
     const LEGACY: &str =
         "name: legacy\nsteps:\n  - name: list\n    operation: { type: list_tools }\n";
+
+    /// A legacy scenario with neither a server step nor a UI step.
+    const LEGACY_WAIT: &str = "name: Legacy wait only\nsteps:\n  - name: pause\n    operation: { type: wait, seconds: 0.01 }\n  - name: set x\n    operation: { type: set_variable, name: x, value: 1 }\n";
+
+    /// A server-less UI scenario: a `ui_open` with a synthetic result.
+    const SERVERLESS_UI: &str = "name: Cards\nselectors:\n  list: '[data-testid=\"list\"]'\nsetup:\n  - name: open\n    operation:\n      type: ui_open\n      widget: ui://app/cards\n      result:\n        structuredContent:\n          items: [one]\n      ready: list\nsteps:\n  - name: list\n    operation: { type: ui_observe_text, target: list }\n";
+
+    /// G-130-R5-05: a scenario that needs no server is server-less only when
+    /// it has a UI step; a wait/set_variable-only legacy scenario is neither
+    /// visual nor server-less, and a server-less `ui_open` scenario still is.
+    #[test]
+    fn discover_legacy_wait_only_is_not_serverless() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = discover_file(write(dir.path(), "legacy-wait.yaml", LEGACY_WAIT));
+        assert!(legacy.parsed.is_ok(), "{:?}", legacy.parsed);
+        assert!(!legacy.visual);
+        assert!(!legacy.serverless);
+        let ui = discover_file(write(dir.path(), "cards.yaml", SERVERLESS_UI));
+        assert!(ui.parsed.is_ok(), "{:?}", ui.parsed);
+        assert!(ui.visual);
+        assert!(ui.serverless);
+    }
 
     #[test]
     fn visual_run_collect_file_and_sorted_dir() {

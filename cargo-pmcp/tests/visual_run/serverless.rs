@@ -157,6 +157,33 @@ async fn visual_run_no_url_without_serverless_scenario_keeps_error() {
     );
 }
 
+/// G-130-R5-05: a legacy scenario of only `wait` and `set_variable` steps
+/// needs no server but has no UI step either, so with no URL `test run`
+/// fails exactly as before Phase 130, for the file and for a folder holding
+/// only that file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visual_run_no_url_legacy_wait_scenario_keeps_error() {
+    let target = tempfile::tempdir().expect("temp target dir");
+    let dir = tempfile::tempdir().expect("temp scenario dir");
+    let file = write_file(
+        dir.path(),
+        "legacy-wait.yaml",
+        "name: Legacy wait only\nsteps:\n  - name: pause\n    operation: { type: wait, seconds: 0.01 }\n  - name: set x\n    operation: { type: set_variable, name: x, value: 1 }\n",
+    );
+    for scenarios in [file.as_path(), dir.path()] {
+        let run = run_cli(serverless_args(None, scenarios, &[]), target.path()).await;
+        assert_eq!(run.code, 1, "{}", describe(&run));
+        assert_eq!(run.stdout, "", "{}", describe(&run));
+        // Only the first line: RUST_BACKTRACE may append a backtrace.
+        assert_eq!(
+            run.stderr.lines().next(),
+            Some("Error: Either a URL or --server must be specified"),
+            "{}",
+            describe(&run)
+        );
+    }
+}
+
 /// G-130-R3-03: a `widget` may be an html file next to the scenario; with no
 /// URL and no `--widgets-dir` it renders from that file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
