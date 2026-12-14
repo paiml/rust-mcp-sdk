@@ -5,7 +5,7 @@ All notable changes to the `mcp-tester` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
-## [0.9.0] - Unreleased
+## [0.9.0] - 2026-12-14
 
 Scenario files can now drive a real MCP App widget. A scenario that contains a
 UI step (`ui_open`, `ui_tap`, `ui_observe_*`, `ui_layout`, `model_turn` or
