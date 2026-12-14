@@ -5,7 +5,7 @@ All notable changes to the `cargo-pmcp` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
-## [0.31.0] - Unreleased
+## [0.31.0] - 2026-12-14
 
 Visual testing for MCP Apps: a scenario file can now open a real widget in
 mcp-preview, tap it in Chrome, and check what it shows and what it sent to the
