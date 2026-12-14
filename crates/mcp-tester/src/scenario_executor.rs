@@ -1190,8 +1190,13 @@ fn tool_result_json(result: pmcp::types::CallToolResult) -> Value {
 }
 
 /// An evidence path relative to the run directory, as a string. A relative
-/// path from the driver is taken as relative to the step's directory.
+/// path that already starts with `run_dir` (a relative run directory) is
+/// stripped directly; any other relative path from the driver is taken as
+/// relative to the step's directory (G-130-R5-03).
 fn artifact_path(run_dir: &Path, dir: &Path, path: &Path) -> String {
+    if let (false, Ok(rest)) = (path.is_absolute(), path.strip_prefix(run_dir)) {
+        return rest.to_string_lossy().into_owned();
+    }
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -1654,6 +1659,25 @@ mod tests {
         ServerTester::offline().expect("offline tester")
     }
 
+    /// G-130-R5-03: with a relative run directory, a driver path that already
+    /// starts with it is not joined onto the step directory a second time; a
+    /// bare file name and an absolute path still give the run-relative path.
+    #[test]
+    fn artifact_path_relative_run_dir_not_doubled() {
+        let run_dir = Path::new("target/pmcp-visual/r1");
+        let dir = run_dir.join("01-s/02-step");
+        let full = dir.join("widget.png");
+        let want = Path::new("01-s/02-step/widget.png")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(artifact_path(run_dir, &dir, &full), want);
+        assert_eq!(artifact_path(run_dir, &dir, Path::new("widget.png")), want);
+        let abs_run = std::env::temp_dir().join("pmcp-visual/r1");
+        let abs_dir = abs_run.join("01-s/02-step");
+        let abs_full = abs_dir.join("widget.png");
+        assert_eq!(artifact_path(&abs_run, &abs_dir, &abs_full), want);
+    }
+
     #[test]
     fn visual_schema_refusal_names_first_ui_step() {
         assert_eq!(
@@ -1833,6 +1857,11 @@ mod tests {
         layout_result: Option<Value>,
         /// Every `layout` call: the scope CSS and the spec
         layouts: Vec<(Option<String>, LayoutSpec)>,
+        /// The next `layout` call fails (once; the call is recorded first)
+        layout_fails: bool,
+        /// The next `layout` call answers only after this delay (once; the
+        /// call is recorded first, so a step timeout drops it mid-wait)
+        layout_delay: Option<Duration>,
         calls: Vec<String>,
         frame: bool,
         captures: Vec<PathBuf>,
@@ -2003,8 +2032,18 @@ mod tests {
             self.note("layout".into());
             self.layouts
                 .push((scope_css.map(str::to_string), spec.clone()));
+            if std::mem::take(&mut self.layout_fails) {
+                return boxed(Err(anyhow::anyhow!("scripted layout failure")));
+            }
             let clean = json!({"width": 600, "height": 400, "count": 0, "findings": [], "truncated": false});
-            boxed(Ok(self.layout_result.clone().unwrap_or(clean)))
+            let answer = Ok(self.layout_result.clone().unwrap_or(clean));
+            match self.layout_delay.take() {
+                Some(delay) => Box::pin(async move {
+                    sleep(delay).await;
+                    answer
+                }),
+                None => boxed(answer),
+            }
         }
 
         fn begin_step(&mut self) -> UiFuture<'_, u64> {
@@ -3435,6 +3474,115 @@ mod tests {
             "{calls:?}"
         );
         assert!(!calls.iter().any(|c| c == "capture"), "{calls:?}");
+    }
+
+    /// A layout step at 320 px (`check layout`, with `timeout` seconds when
+    /// given) in a 700 px scenario, then a cleanup layout step `measure after`
+    /// without a viewport. Cleanup runs after a failure on both routes; D-13
+    /// rejects `continue_on_failure` in a visual scenario.
+    fn layout_at_320_then_cleanup_layout(timeout: Option<u64>) -> TestScenario {
+        let mut scenario = layout_at_320_in_700();
+        scenario.steps.truncate(1);
+        scenario.steps[0].timeout = timeout;
+        scenario.cleanup = vec![serde_json::from_value(json!({
+            "name": "measure after",
+            "operation": { "type": "ui_layout", "checks": [{ "check": "root_overflow" }] },
+        }))
+        .expect("cleanup layout step")];
+        scenario
+    }
+
+    /// The `env:` and `layout` calls (no captures) from the step viewport on
+    fn env_and_layout_from_step_viewport(driver: &ScriptedDriver) -> Vec<String> {
+        let calls = environment_layout_capture_calls(driver);
+        from_step_viewport(&calls)
+            .into_iter()
+            .filter(|c| c != "capture")
+            .collect()
+    }
+
+    /// The first failing step (`check layout`) and the cleanup step after it
+    /// (`measure after`): the step errored with `needle`, the frame was
+    /// restored to 700 px before the next layout call, which then passed.
+    fn assert_restored_after_failed_layout(
+        driver: &ScriptedDriver,
+        failed: &StepResult,
+        after: &StepResult,
+        needle: &str,
+    ) {
+        let error = failed.error.clone().unwrap_or_default();
+        assert!(error.contains(needle), "{error}");
+        assert!(after.success, "{:?}", after.error);
+        assert_eq!(
+            env_and_layout_from_step_viewport(driver),
+            ["env:320", "layout", "env:700", "layout"],
+            "{:?}",
+            driver.calls
+        );
+    }
+
+    /// G-130-R5-04 (130-41, clause 42a): a layout step that errors after its
+    /// 320 px viewport is applied leaves the scenario's 700 px frame
+    /// restored, and the next layout step measures at 700 (reported route).
+    #[tokio::test]
+    async fn visual_exec_layout_restores_after_layout_error() {
+        let mut driver = ScriptedDriver::w6_w8();
+        driver.layout_fails = true;
+        let (result, _) =
+            run_layout(layout_at_320_then_cleanup_layout(None), &mut driver, false).await;
+        let failed = step(&result, "check layout");
+        assert_eq!(failed.status, Some(StepStatus::Fail));
+        let after = step(&result, "measure after");
+        assert_restored_after_failed_layout(&driver, failed, after, "scripted layout failure");
+    }
+
+    /// G-130-R5-04 (130-41, clause 42a): a layout step that times out (1 s
+    /// step timeout, layout answering after 3 s) after its viewport is
+    /// applied leaves the frame restored (reported route).
+    #[tokio::test]
+    async fn visual_exec_layout_restores_after_layout_timeout() {
+        let started = Instant::now();
+        let mut driver = ScriptedDriver::w6_w8();
+        driver.layout_delay = Some(Duration::from_secs(3));
+        let (result, _) = run_layout(
+            layout_at_320_then_cleanup_layout(Some(1)),
+            &mut driver,
+            false,
+        )
+        .await;
+        let failed = step(&result, "check layout");
+        assert_eq!(failed.status, Some(StepStatus::Fail));
+        let after = step(&result, "measure after");
+        assert_restored_after_failed_layout(&driver, failed, after, "Timeout after");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// G-130-R5-04 (130-41, clause 42a): the legacy `execute` route restores
+    /// the frame after a timed-out layout step too.
+    #[tokio::test]
+    async fn visual_exec_legacy_layout_restores_after_layout_timeout() {
+        let started = Instant::now();
+        let mut driver = ScriptedDriver::w6_w8();
+        driver.layout_delay = Some(Duration::from_secs(3));
+        let mut tester = offline_tester();
+        let mut executor = ScenarioExecutor::new(&mut tester, false).with_ui_driver(&mut driver);
+        let result = executor
+            .execute(layout_at_320_then_cleanup_layout(Some(1)))
+            .await
+            .expect("execute");
+        assert!(!result.success, "{:?}", result.step_results);
+        let failed = step(&result, "check layout");
+        let after = step(&result, "measure after");
+        assert_restored_after_failed_layout(&driver, failed, after, "Timeout after");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     /// G-130-R3-04 (130-27): strict mode changes nothing for a scenario

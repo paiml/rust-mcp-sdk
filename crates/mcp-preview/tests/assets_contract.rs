@@ -202,19 +202,61 @@ fn assets_host_has_no_frame_property_access() {
 #[test]
 fn assets_load_widget_sets_sandbox() {
     assert_is_host_page();
+    // Since G-130-R5-02 (130-38) the sandbox rule lives in createWidgetFrame,
+    // which builds the fresh element every load uses before its srcdoc is set.
     let load = host_slice("loadWidget(html) {", "frame.srcdoc = ");
     assert!(
-        load.contains("setAttribute('sandbox', 'allow-scripts')"),
-        "loadWidget does not sandbox the frame before setting srcdoc"
+        load.contains("this.createWidgetFrame()"),
+        "loadWidget does not build its frame with createWidgetFrame before setting srcdoc"
+    );
+    let create = host_slice("createWidgetFrame() {", "\n      }\n");
+    assert!(
+        create.contains("setAttribute('sandbox', 'allow-scripts')"),
+        "createWidgetFrame does not sandbox the frame"
     );
     assert!(
-        load.contains("removeAttribute('sandbox')"),
-        "loadWidget has no unsandboxed path for --unsandboxed-widget"
+        create.contains("removeAttribute('sandbox')"),
+        "createWidgetFrame has no unsandboxed path for --unsandboxed-widget"
     );
     assert!(
-        load.contains("widget_sandbox === false"),
-        "loadWidget does not read widget_sandbox from /api/config"
+        create.contains("widget_sandbox === false"),
+        "createWidgetFrame does not read widget_sandbox from /api/config"
     );
+}
+
+/// G-130-R5-02 (130-38): every widget load replaces the frame ELEMENT, so a
+/// previous document's window can never pass `fromWidget`'s source check.
+/// loadWidget builds a fresh frame, swaps it in, binds the AppBridge to it and
+/// only then sets srcdoc; createWidgetFrame keeps the id and the sandbox rule.
+#[test]
+fn assets_load_widget_replaces_frame() {
+    assert_is_host_page();
+    let load = host_slice("loadWidget(html) {", "\n      }\n");
+    assert!(
+        load.contains("this.createWidgetFrame()"),
+        "loadWidget does not build a fresh frame with createWidgetFrame"
+    );
+    let at = |needle: &str| {
+        load.find(needle)
+            .unwrap_or_else(|| panic!("loadWidget has no `{needle}`"))
+    };
+    let (swap, bridge, srcdoc) = (at(".replaceWith("), at("new AppBridge("), at(".srcdoc ="));
+    assert!(
+        swap < bridge && bridge < srcdoc,
+        "loadWidget must replace the frame ({swap}), then bind the AppBridge ({bridge}), \
+         then set srcdoc ({srcdoc})"
+    );
+    let create = host_slice("createWidgetFrame() {", "\n      }\n");
+    for needle in [
+        "'widget-frame'",
+        "'allow-scripts'",
+        "widget_sandbox === false",
+    ] {
+        assert!(
+            create.contains(needle),
+            "createWidgetFrame lacks `{needle}`"
+        );
+    }
 }
 
 #[test]
@@ -416,6 +458,54 @@ fn assets_synthetic_result_shares_tool_result_delivery() {
     assert!(
         api.contains("renderSynthetic(spec)"),
         "previewRuntime.automation lacks renderSynthetic"
+    );
+}
+
+/// G-130-R5-01 (130-37), T-130-126: the host page sends tool input and tool
+/// results under the spec names only, as real hosts do. It quotes neither
+/// short legacy tool-data name, and `sendWidgetNotification` takes one method
+/// and posts one message, so the bundled App (whose alias map routes both
+/// names to one handler) runs each handler once per delivery.
+#[test]
+fn assets_tool_data_uses_spec_names_only() {
+    assert_is_host_page();
+    assert!(
+        host_count("'ui/notifications/tool-result'") >= 1
+            && host_count("'ui/notifications/tool-input'") >= 1,
+        "positive control: the host page sends the spec tool-data names"
+    );
+    assert_eq!(
+        host_count("'ui/toolResult'"),
+        0,
+        "the host page must not send the short legacy tool-result name"
+    );
+    assert_eq!(
+        host_count("'ui/toolInput'"),
+        0,
+        "the host page must not send the short legacy tool-input name"
+    );
+    let send = host_slice("sendWidgetNotification(method, params) {", "\n      }\n");
+    let posts = send.matches("postMessage(").count() + send.matches("postToWidget(").count();
+    assert_eq!(
+        posts, 1,
+        "sendWidgetNotification must post exactly one message per call:\n{send}"
+    );
+    assert!(
+        !send.contains("for ("),
+        "sendWidgetNotification must not loop over method names:\n{send}"
+    );
+    let deliver = host_slice("async deliverToolResult(", "\n      }\n");
+    assert_eq!(
+        deliver.matches("this.sendWidgetNotification(").count(),
+        2,
+        "deliverToolResult sends one tool-input and one tool-result, nothing more"
+    );
+    assert!(
+        deliver.contains("this.sendWidgetNotification('ui/notifications/tool-input', toolInput)")
+            && deliver.contains(
+                "this.sendWidgetNotification('ui/notifications/tool-result', resultParams)"
+            ),
+        "deliverToolResult must send the spec names through the one-method sender"
     );
 }
 
@@ -1001,4 +1091,187 @@ fn assets_synthetic_panel_and_serverless_start() {
         session.contains("if (this.serverless)") && session.contains("initServerlessSession()"),
         "initSession branches to the server-less start before fetching anything: {session}"
     );
+}
+
+/// G-130-R5-07 (130-39): a present but falsy `structuredContent` (`0`,
+/// `false`, `""`) reaches a ChatGPT-mode widget unchanged. Both delivery
+/// paths (the host-run result in handleToolResponse and the synthetic one)
+/// keep it with `??`; no `|| null` coercion is left.
+#[test]
+fn assets_chatgpt_tool_output_keeps_falsy() {
+    assert_is_host_page();
+    let kept = host_count("structuredContent ?? null");
+    assert!(
+        kept >= 2,
+        "both delivery paths must pass structuredContent with `?? null`, found {kept}"
+    );
+    assert_eq!(
+        host_count("structuredContent || null"),
+        0,
+        "a falsy structuredContent is still coerced to null with `|| null`"
+    );
+}
+
+/// G-130-R5-02 follow-up (130-39, owner addendum): ask first, then swap.
+/// loadWidget tears the previous AppBridge down (posting ui/teardown), then
+/// awaits flushTeardown, and only then replaces the frame. flushTeardown is
+/// bounded by `TEARDOWN_FLUSH_MS`, posts `preview/teardown-flush` and accepts
+/// `preview/teardown-flushed` only from the current frame. The answer comes
+/// from the plumbing script every widget document gets, after the stamp and
+/// before the import map, never from `bridgeScript` or `openaiStub`.
+#[test]
+fn assets_load_widget_flushes_teardown_before_swap() {
+    assert_is_host_page();
+    assert_eq!(
+        host_count("const TEARDOWN_FLUSH_MS = 250;"),
+        1,
+        "the teardown flush bound must be one 250 ms constant"
+    );
+    let load = host_slice("async loadWidget(html) {", "\n      }\n");
+    let at = |needle: &str| {
+        load.find(needle)
+            .unwrap_or_else(|| panic!("loadWidget has no `{needle}`"))
+    };
+    let (destroy, flush, swap) = (
+        at("this.appBridge.destroy()"),
+        at("await this.flushTeardown()"),
+        at(".replaceWith("),
+    );
+    assert!(
+        destroy < flush && flush < swap,
+        "loadWidget must post ui/teardown ({destroy}), await the flush ({flush}), then swap \
+         ({swap})"
+    );
+    let flusher = host_slice("flushTeardown() {", "\n      }\n");
+    for needle in [
+        "TEARDOWN_FLUSH_MS",
+        "'preview/teardown-flush'",
+        "'preview/teardown-flushed'",
+        "if (!fromWidget(event)",
+        "answered",
+    ] {
+        assert!(flusher.contains(needle), "flushTeardown lacks `{needle}`");
+    }
+    let template = host_slice("return `<!DOCTYPE html>", "</html>`;");
+    let pos = |needle: &str| {
+        template
+            .find(needle)
+            .unwrap_or_else(|| panic!("the returned document has no `{needle}`"))
+    };
+    let (stamp, answer, import_map) = (
+        pos("preview/document-start"),
+        pos("preview/teardown-flushed"),
+        pos("${importMap}"),
+    );
+    assert!(
+        stamp < answer && answer < import_map,
+        "the flush answer must sit after the stamp ({stamp}) and before the import map \
+         ({import_map}), found at {answer}"
+    );
+    for (name, start, end) in [
+        ("bridgeScript", "const bridgeScript = ", "${sc}`;"),
+        ("openaiStub", "const openaiStub = ", "${sc}` : '';"),
+    ] {
+        let slice = host_slice(start, end);
+        assert!(
+            slice.contains("<script"),
+            "positive control: the {name} slice holds no script"
+        );
+        assert!(
+            !slice.contains("teardown-flush"),
+            "{name} must not carry the flush answer: it is not in every widget document"
+        );
+    }
+}
+
+/// G-130-R5-08 (130-39): full screen has a way out. The exit control sits in
+/// `#widget-container`'s markup (in the flow above the frame, hidden unless
+/// full screen); the select, the control and host Escape all go through the
+/// one `setDisplayMode`, which tells the widget what the select always did;
+/// the widget's unhandled Escape is forwarded by the plumbing script every
+/// widget document gets (after the stamp, before the import map, never in
+/// `bridgeScript` or `openaiStub`), and the host acts on it only from the
+/// current frame and only in full screen.
+#[test]
+fn assets_fullscreen_has_exit_paths() {
+    assert_is_host_page();
+    let container = host_slice(r#"id="widget-container">"#, r#"id="widget-placeholder""#);
+    for needle in [r#"id="fullscreen-bar""#, r#"id="fullscreen-exit""#] {
+        assert!(
+            container.contains(needle),
+            "#widget-container's markup lacks `{needle}` ahead of the frame"
+        );
+    }
+    let bar_rule = host_slice("\n    .fullscreen-bar {", "}");
+    assert!(
+        bar_rule.contains("display: none"),
+        "the exit bar must take no space outside full screen: {bar_rule}"
+    );
+    let setter = host_slice("setDisplayMode(mode) {", "\n      }\n");
+    for needle in [
+        "this.updateDisplayMode()",
+        "this.emitGlobalsUpdate()",
+        "this.logEvent('displayModeChange'",
+        "getElementById('display-mode').value = mode",
+    ] {
+        assert!(setter.contains(needle), "setDisplayMode lacks `{needle}`");
+    }
+    let controls = host_slice("setupEnvironmentControls() {", "\n      }\n");
+    for needle in [
+        "this.setDisplayMode(e.target.value)",
+        "getElementById('fullscreen-exit').addEventListener('click'",
+        "document.addEventListener('keydown'",
+        "this.setDisplayMode('inline')",
+    ] {
+        assert!(
+            controls.contains(needle),
+            "setupEnvironmentControls lacks `{needle}`"
+        );
+    }
+    let messages = host_slice("setupWidgetMessages() {", "\n      }\n");
+    let branch = messages
+        .split_once("'preview/escape-key'")
+        .map(|(_, after)| after)
+        .unwrap_or_else(|| panic!("setupWidgetMessages does not handle preview/escape-key"));
+    assert!(
+        messages.contains("if (!fromWidget(event)) return;")
+            && branch.contains("this.displayMode === 'fullscreen'")
+            && branch.contains("this.setDisplayMode('inline')"),
+        "preview/escape-key must come from the current frame and act only in full screen:\n\
+         {messages}"
+    );
+    let template = host_slice("return `<!DOCTYPE html>", "</html>`;");
+    let pos = |needle: &str| {
+        template
+            .find(needle)
+            .unwrap_or_else(|| panic!("the returned document has no `{needle}`"))
+    };
+    let (stamp, forward, import_map) = (
+        pos("preview/document-start"),
+        pos("preview/escape-key"),
+        pos("${importMap}"),
+    );
+    assert!(
+        stamp < forward && forward < import_map,
+        "the Escape forwarder must sit after the stamp ({stamp}) and before the import map \
+         ({import_map}), found at {forward}"
+    );
+    assert!(
+        template[stamp..import_map].contains("defaultPrevented"),
+        "the forwarder must leave an Escape the widget handled alone"
+    );
+    for (name, start, end) in [
+        ("bridgeScript", "const bridgeScript = ", "${sc}`;"),
+        ("openaiStub", "const openaiStub = ", "${sc}` : '';"),
+    ] {
+        let slice = host_slice(start, end);
+        assert!(
+            slice.contains("<script"),
+            "positive control: the {name} slice holds no script"
+        );
+        assert!(
+            !slice.contains("preview/escape-key"),
+            "{name} must not carry the Escape forwarder: it is not in every widget document"
+        );
+    }
 }

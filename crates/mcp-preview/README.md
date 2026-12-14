@@ -20,75 +20,72 @@ Browser-based development environment for testing and debugging MCP Apps widgets
 
 ## Installation
 
-### Pre-built Binaries
-
-Download pre-built binaries from [GitHub Releases](https://github.com/paiml/rust-mcp-sdk/releases). Available platforms: Linux x86_64, macOS x86_64, Windows x86_64.
-
-```bash
-# Linux
-curl -L https://github.com/paiml/rust-mcp-sdk/releases/latest/download/mcp-preview-linux-x86_64 -o mcp-preview && chmod +x mcp-preview
-
-# macOS
-curl -L https://github.com/paiml/rust-mcp-sdk/releases/latest/download/mcp-preview-macos-x86_64 -o mcp-preview && chmod +x mcp-preview
-```
-
-### Via Cargo
-
-```bash
-cargo install mcp-preview
-```
-
-### Via cargo-pmcp
-
-Install the PMCP CLI toolkit, which includes a `cargo pmcp preview` wrapper:
+mcp-preview is a library crate: it has no binary of its own and no pre-built
+download. Its command-line front end is `cargo pmcp preview`, part of the PMCP
+CLI toolkit:
 
 ```bash
 cargo install cargo-pmcp
-# Then use: cargo pmcp preview --url <URL> [OPTIONS]
 ```
+
+A program can also embed the preview: build a `PreviewConfig` and run it with
+`PreviewServer::start` (both exported by this crate).
 
 ## Usage
 
+The server URL is a positional argument, not a flag:
+
 ```bash
 # Preview a running MCP server's widgets
-mcp-preview --url http://localhost:3000
+cargo pmcp preview http://localhost:3000
 
-# Open browser automatically
-mcp-preview --url http://localhost:3000 --open
+# Open the browser automatically
+cargo pmcp preview http://localhost:3000 --open
 
 # ChatGPT strict protocol mode
-mcp-preview --url http://localhost:3000 --mode chatgpt --open
+cargo pmcp preview http://localhost:3000 --mode chatgpt --open
 
-# With file-based widgets directory (hot-reload)
-mcp-preview --url http://localhost:3000 --widgets-dir ./widgets --open
+# With a file-based widgets directory (hot-reload)
+cargo pmcp preview http://localhost:3000 --widgets-dir ./widgets --open
 
 # Custom port
-mcp-preview --url http://localhost:3000 --port 9000 --open
+cargo pmcp preview http://localhost:3000 --port 9000 --open
+
+# A narrow, right-to-left frame
+cargo pmcp preview http://localhost:3000 --width 320 --dir rtl
+
+# No server: widgets from files, synthetic results from a scenario file
+cargo pmcp preview --widgets-dir ./widgets --scenarios widget-states.visual.yaml
+
+# Several scenario files: repeat --scenarios; the URL may come before or after them
+cargo pmcp preview http://localhost:3000 --scenarios a.yaml --scenarios b.yaml
+cargo pmcp preview --scenarios a.yaml --scenarios b.yaml http://localhost:3000
 ```
 
-When using the `cargo pmcp` wrapper:
+`cargo pmcp preview --help` lists every flag, including the authentication
+flags for the target server (`--api-key`, `--oauth-client-id` and the other
+`--oauth-*` flags).
 
-```bash
-cargo pmcp preview --url http://localhost:3000 --open
-cargo pmcp preview --url http://localhost:3000 --mode chatgpt --open
-```
+### Arguments and flags
 
-### Flags
-
-| Flag | Description | Default |
-|------|-------------|---------|
-| `--url <URL>` | URL of the target MCP server. `cargo pmcp preview` takes it as a positional argument, and it is optional when `--widgets-dir` or `--scenarios` is given: the preview then starts with no MCP server, says so, and refuses every server call with `no MCP server configured` | `http://localhost:3000` |
+| Argument or flag | Description | Default |
+|------------------|-------------|---------|
+| `<URL>` (positional) | URL of the target MCP server. Optional when `--widgets-dir` or `--scenarios` is given: the preview then starts with no MCP server, says so, and refuses every server call with `no MCP server configured` | none (required without `--widgets-dir` or `--scenarios`) |
 | `--mode <MODE>` | Preview mode: `standard` or `chatgpt` | `standard` |
-| `--open` | Open browser automatically on start | off |
-| `--widgets-dir <PATH>` | Directory containing widget `.html` files for file-based authoring (hot-reload) | none |
+| `--open` | Open the browser automatically on start | off |
+| `--widgets-dir <WIDGETS_DIR>` | Directory containing widget `.html` files for file-based authoring (hot-reload) | none |
 | `--port <PORT>` | Port for the preview server | `8765` |
-| `--width <PX>` | Widget frame width in CSS pixels, 100 to 4096 (`PreviewConfig.frame_width`). The widget sees it as `window.innerWidth` and as `containerDimensions.width` in its host context. The page's width selector offers 320, 390 and 700 px presets; these are provisional, because the widths claude.ai and ChatGPT really give a widget are unmeasured | fill the preview area |
-| `--dir ltr\|rtl` | Text direction of the widget document, set as its `dir` attribute (`PreviewConfig.dir`). An RTL `--locale` (he, ar, fa, ur) implies `rtl` unless `--dir` is given. The page has a live LTR/RTL toggle | from the locale |
-| `--scenarios <FILE>...` | Visual scenario files whose server-less `ui_open` steps (synthetic results) the page lists in its **Synthetic result** selector; **Deliver** renders the chosen one as `cargo pmcp test run` does (`PreviewConfig.synthetic`). It takes several files, so put the URL first or repeat `--scenarios` | none |
+| `--tool <TOOL>` | Auto-select this tool on start | none |
+| `--theme <THEME>` | Initial theme (`light` or `dark`) | `light` |
+| `--locale <LOCALE>` | Initial locale | `en-US` |
+| `--unsandboxed-widget` | Load widgets without the iframe sandbox, for legacy widgets that read `window.parent`. By default widgets run sandboxed (`allow-scripts`, opaque origin), as on real hosts | off |
+| `--width <WIDTH>` | Widget frame width in CSS pixels, 100 to 4096 (`PreviewConfig.frame_width`). The widget sees it as `window.innerWidth` and as `containerDimensions.width` in its host context. The page's width selector offers 320, 390 and 700 px presets; these are provisional, because the widths claude.ai and ChatGPT really give a widget are unmeasured | fill the preview area |
+| `--dir <DIR>` | Text direction of the widget document, `ltr` or `rtl`, set as its `dir` attribute (`PreviewConfig.dir`). An RTL `--locale` (he, ar, fa, ur) implies `rtl` unless `--dir` is given. The page has a live LTR/RTL toggle | from the locale |
+| `--scenarios <SCENARIOS>` | A visual scenario file whose server-less `ui_open` steps (synthetic results) the page lists in its **Synthetic result** selector; **Deliver** renders the chosen one as `cargo pmcp test run` does (`PreviewConfig.synthetic`). One file per flag: repeat `--scenarios` for more files. The URL may come before or after it | none |
 
-`--width`, `--dir` and `--scenarios` are `cargo pmcp preview` flags; a program
-that embeds the preview sets the `PreviewConfig` fields named above. With none
-of them, `/api/config` and the page behave as before.
+A program that embeds the preview sets the `PreviewConfig` fields named above.
+With none of `--width`, `--dir` and `--scenarios`, `/api/config` and the page
+behave as before.
 
 ## DevTools Tabs
 
@@ -140,10 +137,10 @@ Inspects the raw PostMessage traffic between the preview host and the widget ifr
 
 ### Standard Mode (default)
 
-Standard MCP Apps preview mode. The host provides an AppBridge that implements the ext-apps protocol (`ui/initialize`, `ui/toolResult`, `ui/teardown`). Widgets use the `@modelcontextprotocol/ext-apps` SDK's `App` class to communicate.
+Standard MCP Apps preview mode. The host provides an AppBridge that implements the ext-apps protocol (`ui/initialize`, `ui/notifications/tool-input`, `ui/notifications/tool-result`, `ui/teardown`). Widgets use the `@modelcontextprotocol/ext-apps` SDK's `App` class to communicate. The preview sends tool input and tool results under the spec names only, as claude.ai and ChatGPT do, so a widget that listens only for a short legacy tool-data name receives nothing in the preview, as on those hosts. Known difference: host-context changes are still sent under the short legacy name only, so an ext-apps widget that listens for the spec host-context name does not see them in the preview.
 
 ```bash
-mcp-preview --url http://localhost:3000 --open
+cargo pmcp preview http://localhost:3000 --open
 ```
 
 ### ChatGPT Mode
@@ -158,7 +155,7 @@ Activates ChatGPT strict protocol emulation. In this mode, mcp-preview:
 Use this mode to verify your widgets work in ChatGPT before deploying:
 
 ```bash
-mcp-preview --url http://localhost:3000 --mode chatgpt --open
+cargo pmcp preview http://localhost:3000 --mode chatgpt --open
 ```
 
 ## Architecture

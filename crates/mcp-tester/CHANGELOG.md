@@ -92,7 +92,9 @@ step, because `hosts` is new in 0.9.0; see **Changed (breaking)**.
 - `ScenarioExecutor::execute_reported`, which reports every step with a status
   (`pass`, `fail`, `selector_error`, `blocked`, `real_host_only`, ...), plus
   `with_ui_driver`, `with_artifacts` (screenshot, DOM and bridge-log evidence per
-  step), `take_warnings` and `execute_ui_operation`, which returns the new
+  step; each recorded artifact path is relative to the run directory, also
+  when the run directory itself is given as a relative path, G-130-R5-03),
+  `take_warnings` and `execute_ui_operation`, which returns the new
   `UiOutcome`.
 - `mcp_tester::assertions`: the assertion and substitution helpers
   (`evaluate_assertion`, `get_value_at_path`, `evaluate_comparison`,
@@ -238,8 +240,10 @@ step, because `hosts` is new in 0.9.0; see **Changed (breaking)**.
 - A `ui_layout` step's evidence (screenshot, DOM and bridge log) is captured
   while the step's own `viewport` is applied, and the executor restores the
   scenario's frame afterwards (`restore_step_frame`). The restore also runs
-  when the step times out after its viewport was applied, and when the
-  capture fails. So a 320 px step's `widget.png` is 320 px wide (times the
+  when the layout check errors or the step times out after its viewport was
+  applied, and when the capture fails; tests force the error and the timeout
+  (the timeout on both executor routes) and check that the next step
+  measures at the scenario's width (G-130-R5-04). So a 320 px step's `widget.png` is 320 px wide (times the
   device pixel ratio); before, the frame was restored first and the
   screenshot showed the scenario's width. The restore's host messages
   (`containerDimensions`) now open the next step's bridge-log slice.

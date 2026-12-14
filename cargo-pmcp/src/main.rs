@@ -403,7 +403,8 @@ enum Commands {
   cargo pmcp preview http://localhost:3000 --mode chatgpt --open
   cargo pmcp preview http://localhost:3000 --widgets-dir ./widgets
   cargo pmcp preview http://localhost:3000 --width 320 --dir rtl
-  cargo pmcp preview --widgets-dir ./widgets --scenarios widget-states.visual.yaml")]
+  cargo pmcp preview --widgets-dir ./widgets --scenarios widget-states.visual.yaml
+  cargo pmcp preview --scenarios a.yaml --scenarios b.yaml http://localhost:3000")]
     Preview {
         /// URL of the running MCP server (optional with --widgets-dir or --scenarios: no server)
         #[arg(required_unless_present_any = ["widgets_dir", "scenarios"])]
@@ -465,13 +466,16 @@ enum Commands {
         #[arg(long, value_enum)]
         dir: Option<mcp_tester::scenario::TextDirection>,
 
-        /// Scenario files whose server-less ui_open steps are listed in the page for delivery (synthetic results)
+        /// Scenario file whose server-less ui_open steps are listed in the page for delivery (synthetic results); repeat for more files
         ///
-        /// Each widget-form ui_open (a synthetic result, a malformed result or
-        /// a loading state) becomes one entry, labelled by its step name; the
-        /// page renders the chosen one as `cargo pmcp test run` does. Other
-        /// steps are ignored. A ui:// widget needs --widgets-dir or a server URL.
-        #[arg(long, num_args = 1..)]
+        /// One file per --scenarios; repeat the flag for several files
+        /// (`--scenarios a.yaml --scenarios b.yaml`). The server URL may come
+        /// before or after it. Each widget-form ui_open (a synthetic result, a
+        /// malformed result or a loading state) becomes one entry, labelled by
+        /// its step name; the page renders the chosen one as `cargo pmcp test
+        /// run` does. Other steps are ignored. A ui:// widget needs
+        /// --widgets-dir or a server URL.
+        #[arg(long, num_args = 1, action = clap::ArgAction::Append)]
         scenarios: Vec<std::path::PathBuf>,
 
         /// Authentication flags for the target MCP server
@@ -1135,6 +1139,40 @@ mod preview_cli_tests {
             err.kind(),
             clap::error::ErrorKind::MissingRequiredArgument,
             "{err}"
+        );
+    }
+
+    // G-130-R5-06 (130-41): a URL after `--scenarios FILE` is the URL, not a
+    // second scenario file.
+    #[test]
+    fn preview_scenarios_does_not_swallow_url() {
+        let (url, scenarios) =
+            preview_args(&["cargo-pmcp", "preview", "--scenarios", "a.yaml", "http://x"])
+                .expect("--scenarios FILE then a URL");
+        assert_eq!(
+            url.as_deref(),
+            Some("http://x"),
+            "the URL after --scenarios"
+        );
+        assert_eq!(scenarios, vec![PathBuf::from("a.yaml")]);
+    }
+
+    // G-130-R5-06 (130-41): several scenario files come from repeating the flag.
+    #[test]
+    fn preview_scenarios_repeatable() {
+        let (url, scenarios) = preview_args(&[
+            "cargo-pmcp",
+            "preview",
+            "--scenarios",
+            "a.yaml",
+            "--scenarios",
+            "b.yaml",
+        ])
+        .expect("--scenarios repeated");
+        assert_eq!(url, None);
+        assert_eq!(
+            scenarios,
+            vec![PathBuf::from("a.yaml"), PathBuf::from("b.yaml")]
         );
     }
 }

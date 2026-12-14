@@ -82,10 +82,12 @@ pub struct DiscoveredScenario {
     /// True when the scenario has a UI step, or its name ends in
     /// `.visual.yaml` / `.visual.yml` (even when it does not parse)
     pub visual: bool,
-    /// True when the scenario parsed, validated and needs no MCP server
-    /// (no [`TestScenario::server_step`]), even when a widget file it names is
+    /// True when the scenario parsed, validated, has a UI step
+    /// ([`TestScenario::requires_ui`]) and needs no MCP server (no
+    /// [`TestScenario::server_step`]), even when a widget file it names is
     /// missing: what lets `test run` without a URL take the server-less
-    /// route (G-130-R3-03)
+    /// route (G-130-R3-03). A scenario with neither a UI step nor a server
+    /// step (only `wait` / `set_variable`) is not server-less (G-130-R5-05)
     pub serverless: bool,
 }
 
@@ -169,10 +171,15 @@ fn discover_file(path: PathBuf) -> DiscoveredScenario {
     let by_name = has_visual_name(&path);
     match TestScenario::from_file(&path) {
         Ok(scenario) => {
-            let visual = by_name || scenario.requires_ui();
+            let requires_ui = scenario.requires_ui();
+            let visual = by_name || requires_ui;
             let needs_server = scenario.server_step().is_some();
             let parsed = prepare_scenario(scenario, &path);
-            let serverless = !needs_server && !matches!(parsed, Err(Unusable::Invalid(_)));
+            // A server-less run needs a UI step, not just no server step: a
+            // legacy wait/set_variable-only scenario tests nothing without a
+            // server (G-130-R5-05).
+            let serverless =
+                requires_ui && !needs_server && !matches!(parsed, Err(Unusable::Invalid(_)));
             DiscoveredScenario {
                 path,
                 parsed: parsed.map_err(|e| e.to_string()),
@@ -234,19 +241,33 @@ impl VisualExit {
     }
 }
 
-/// The cargo target directory: `CARGO_TARGET_DIR`, else the target directory
-/// of the cargo project around the current directory, else `./target`.
+/// The cargo target directory, always absolute ([`absolute_target_dir`]):
+/// `CARGO_TARGET_DIR` (a relative value is taken against the current
+/// directory, as cargo does), else the target directory of the cargo project
+/// around the current directory, else `./target`. An absolute run directory
+/// keeps every artifact path in the JSON report resolvable from anywhere
+/// (G-130-R5-03).
 pub fn resolve_target_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
-        return PathBuf::from(dir);
-    }
-    cargo_metadata::MetadataCommand::new()
-        .no_deps()
-        .exec()
-        .map_or_else(
-            |_| PathBuf::from("target"),
-            |meta| meta.target_directory.into_std_path_buf(),
-        )
+    let dir = match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => cargo_metadata::MetadataCommand::new()
+            .no_deps()
+            .exec()
+            .map_or_else(
+                |_| PathBuf::from("target"),
+                |meta| meta.target_directory.into_std_path_buf(),
+            ),
+    };
+    absolute_target_dir(dir)
+}
+
+/// `dir` made absolute by joining it onto the current directory
+/// ([`std::path::absolute`]): no filesystem access and no symlink
+/// resolution, so the printed path stays the user's. An absolute `dir` is
+/// returned unchanged; if the current directory cannot be read, `dir` is
+/// returned as given (G-130-R5-03).
+pub fn absolute_target_dir(dir: PathBuf) -> PathBuf {
+    std::path::absolute(&dir).unwrap_or(dir)
 }
 
 /// One progress line per step of a scenario: scenario, step, status and
@@ -301,7 +322,9 @@ pub async fn run_discovered(
     discovered: Vec<DiscoveredScenario>,
 ) -> Result<ScenarioRunReport> {
     let run_id = new_run_id();
-    let run_dir = opts.target_dir.join("pmcp-visual").join(&run_id);
+    // Absolute for any caller-built options too, so the executor can strip
+    // it from an absolute evidence path (G-130-R5-03).
+    let run_dir = absolute_target_dir(opts.target_dir.join("pmcp-visual").join(&run_id));
     let mut run = Run::new(opts, run_dir.clone());
     if discovered.is_empty() {
         let paths: Vec<String> = opts
@@ -681,6 +704,40 @@ mod tests {
 
     const LEGACY: &str =
         "name: legacy\nsteps:\n  - name: list\n    operation: { type: list_tools }\n";
+
+    /// A legacy scenario with neither a server step nor a UI step.
+    const LEGACY_WAIT: &str = "name: Legacy wait only\nsteps:\n  - name: pause\n    operation: { type: wait, seconds: 0.01 }\n  - name: set x\n    operation: { type: set_variable, name: x, value: 1 }\n";
+
+    /// A server-less UI scenario: a `ui_open` with a synthetic result.
+    const SERVERLESS_UI: &str = "name: Cards\nselectors:\n  list: '[data-testid=\"list\"]'\nsetup:\n  - name: open\n    operation:\n      type: ui_open\n      widget: ui://app/cards\n      result:\n        structuredContent:\n          items: [one]\n      ready: list\nsteps:\n  - name: list\n    operation: { type: ui_observe_text, target: list }\n";
+
+    /// G-130-R5-03: a relative target directory becomes absolute and keeps
+    /// its components at the end; an absolute one is returned unchanged.
+    #[test]
+    fn absolute_target_dir_is_absolute() {
+        let rel = PathBuf::from("rel-target/pmcp-visual");
+        let abs = absolute_target_dir(rel.clone());
+        assert!(abs.is_absolute(), "{}", abs.display());
+        assert!(abs.ends_with(&rel), "{}", abs.display());
+        let already = std::env::temp_dir().join("t");
+        assert_eq!(absolute_target_dir(already.clone()), already);
+    }
+
+    /// G-130-R5-05: a scenario that needs no server is server-less only when
+    /// it has a UI step; a wait/set_variable-only legacy scenario is neither
+    /// visual nor server-less, and a server-less `ui_open` scenario still is.
+    #[test]
+    fn discover_legacy_wait_only_is_not_serverless() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = discover_file(write(dir.path(), "legacy-wait.yaml", LEGACY_WAIT));
+        assert!(legacy.parsed.is_ok(), "{:?}", legacy.parsed);
+        assert!(!legacy.visual);
+        assert!(!legacy.serverless);
+        let ui = discover_file(write(dir.path(), "cards.yaml", SERVERLESS_UI));
+        assert!(ui.parsed.is_ok(), "{:?}", ui.parsed);
+        assert!(ui.visual);
+        assert!(ui.serverless);
+    }
 
     #[test]
     fn visual_run_collect_file_and_sorted_dir() {
