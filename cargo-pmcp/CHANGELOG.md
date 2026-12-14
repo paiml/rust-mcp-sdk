@@ -56,10 +56,13 @@ feature, and `mcp-preview` 0.4.0.
   - `--headed` shows the browser window (headless by default).
   - `--artifacts on-failure|always` controls the per-step evidence (screenshot,
     DOM, bridge log) under `{target-dir}/pmcp-visual/{run-id}/`. The default
-    writes it only for failing steps. A `ui_layout` step's screenshot is
-    taken at the width the step checked (its own `viewport`), and a frame
-    wider than the preview's widget area is captured whole, through
-    mcp-tester 0.9.0 (G-130-R4-02).
+    writes it only for failing steps. That run directory is absolute (the
+    report's `run_dir`), and each artifact path in the JSON report is relative
+    to it and names the file written, also outside a Cargo project or with a
+    relative `CARGO_TARGET_DIR` (G-130-R5-03). A `ui_layout` step's
+    screenshot is taken at the width the step checked (its own `viewport`),
+    and a frame wider than the preview's widget area is captured whole,
+    through mcp-tester 0.9.0 (G-130-R4-02).
   - `--unsandboxed-widget` turns off the widget iframe sandbox, for legacy
     widgets that read `window.parent`.
   - `--chrome-no-sandbox` (or `PMCP_CHROME_NO_SANDBOX`) launches Chrome without
@@ -86,9 +89,11 @@ feature, and `mcp-preview` 0.4.0.
   widgets from `{dir}/{name}.html`, as `cargo pmcp preview --widgets-dir`
   does.
 - **`cargo pmcp test run` without a server.** With no URL and no `--server`,
-  a run goes server-less when `--widgets-dir` is given or a scenario needs no
-  server (its UI steps open widgets with synthetic results; see mcp-tester
-  0.9.0's widget form of `ui_open`). The banner reads `Target: no MCP server
+  a run goes server-less when `--widgets-dir` is given or a scenario has a UI
+  step and needs no server (its UI steps open widgets with synthetic results;
+  see mcp-tester 0.9.0's widget form of `ui_open`). A scenario of only `wait`
+  and `set_variable` steps is not server-less: with no URL it keeps the error
+  below (G-130-R5-05). The banner reads `Target: no MCP server
   (server-less run)` and no MCP server is contacted. A scenario that would
   need one is refused before it runs, with exit `2`: a step that calls a tool
   (`scenario ... needs an MCP server: step ... is a ...; pass the server
@@ -108,14 +113,15 @@ feature, and `mcp-preview` 0.4.0.
   The page's width presets (320, 390, 700) are provisional: real host widths
   are unmeasured. With neither flag, the startup header and `/api/config` are
   unchanged.
-- **`cargo pmcp preview --scenarios <file>...`** lists each server-less
+- **`cargo pmcp preview --scenarios <file>`** lists each server-less
   `ui_open` step of the files (by step name) in the page's synthetic-result
   selector; Deliver renders the chosen one the way `cargo pmcp test run`
-  does. Other steps are ignored. `--scenarios` takes several values, so put
-  the URL first (`cargo pmcp preview <url> --scenarios a.yaml`) or repeat the
-  flag. A file with no server-less `ui_open` step, a missing file, or a
-  `ui://` widget without `--widgets-dir` or a URL stops the preview before it
-  starts, naming the cause.
+  does. Other steps are ignored. `--scenarios` takes one file per flag; repeat
+  the flag for more files (`--scenarios a.yaml --scenarios b.yaml`). The URL
+  may come before or after it: `cargo pmcp preview --scenarios a.yaml <url>`
+  previews against `<url>` (G-130-R5-06). A file with no server-less
+  `ui_open` step, a missing file, or a `ui://` widget without `--widgets-dir`
+  or a URL stops the preview before it starts, naming the cause.
 - **The server URL of `cargo pmcp preview` is optional with `--widgets-dir`
   or `--scenarios`.** The preview then starts with no MCP server: the header
   reads `MCP Server: none (widgets and synthetic results only)`, no

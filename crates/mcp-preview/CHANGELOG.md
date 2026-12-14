@@ -48,6 +48,17 @@ back, start the preview with `cargo pmcp preview --unsandboxed-widget` (or set
   the server flags a tool-level failure. `success` still means that the
   transport succeeded: it is `true` for any JSON-RPC success envelope, including
   one carrying `isError: true`.
+- **Tool input and tool results are sent under the spec names only**,
+  `ui/notifications/tool-input` and `ui/notifications/tool-result`, as
+  claude.ai and ChatGPT do. 0.3.x also sent each one under a short legacy name
+  (`ui/toolInput`, `ui/toolResult`), and the bundled widget runtime maps both
+  names to one handler, so a bundled-runtime widget's `ontoolinput` and
+  `ontoolresult` ran twice per delivery. Now each delivery posts one tool-input
+  and one tool-result message, on the synthetic, server-backed, by-hand and
+  ChatGPT-mode paths. A widget that listens only for a short legacy name
+  receives nothing in the preview, as on a real host. The bundled `App` still
+  accepts the legacy names from other hosts; its alias map is unchanged
+  (G-130-R5-01). This covers tool data only.
 
 ### Added
 
@@ -153,9 +164,10 @@ back, start the preview with `cargo pmcp preview --unsandboxed-widget` (or set
   widget-initiated path already did. The key is omitted when the result is not
   an error.
 - A tool result the host runs could be delivered into the widget document that
-  was being replaced. The frame's window object survives a `srcdoc`
+  was being replaced. The frame's window object survived a `srcdoc`
   navigation, so the previous document's queued handshake released the host's
-  wait for the new one. Now the wrapper's first message in every widget
+  wait for the new one. (Each load now also gets a fresh frame element; see
+  the G-130-R5-02 entry below.) Now the wrapper's first message in every widget
   document is `preview/document-start`, carrying the document's epoch in
   `_meta["pmcp-preview/document-epoch"]`. Tool input and the tool result are
   delivered only after the widget's `ui/initialize` has been answered and its
@@ -174,3 +186,35 @@ back, start the preview with `cargo pmcp preview --unsandboxed-widget` (or set
   after it receives its `ui/initialize` result, as the ext-apps `App` does. It
   sends none when the host never answers or answers with an error, since there
   is then no host to tell (G-130-R4-01).
+- Each widget load gets a fresh `#widget-frame` element, with the same id,
+  sandbox, classes and width. Before, the one frame was reused across `srcdoc`
+  loads and kept its window object, so a previous widget's late messages (for
+  example its answer to `ui/teardown`) passed the host's source check and were
+  logged, or acted on, under the next widget's document. Now they never reach
+  the bridge log, and every handshake epoch starts with its own
+  `preview/document-start`. Before the swap, the old widget is sent
+  `ui/teardown` and then a `preview/teardown-flush` message, and the frame is
+  replaced when it answers (`preview/teardown-flushed`) or after 250 ms
+  (`TEARDOWN_FLUSH_MS`), whichever comes first. So a widget's `ui/teardown`
+  handler still runs before its document unloads. A widget that answers costs
+  only its reply; a widget that never answers (a blank or crashed document)
+  delays each load by up to 250 ms. The first load does not wait. The page
+  records the last exchange in `previewRuntime.lastTeardownFlush`
+  (`epoch`, `answered`, `waitedMs`) (G-130-R5-02).
+- In ChatGPT mode, a falsy `structuredContent` (`0`, `false` or `""`) now
+  reaches `window.openai.toolOutput` and the initialize host context's
+  `toolOutput` unchanged. Before, `structuredContent || null` turned it into
+  `null` (G-130-R5-07).
+- Fullscreen can be left. Before, the full-screen widget covered the page,
+  including the Display mode select, the only control that left it, so a page
+  reload was needed. Now a visible exit control (`#fullscreen-exit`) sits
+  above the frame in full screen, and Escape returns to Inline both when the
+  host page has focus and when the widget does (the widget's wrapper forwards
+  an Escape the widget did not handle). Each path updates the select and
+  tells the widget exactly as choosing Inline in the select does
+  (G-130-R5-08).
+- The README's command lines now name the real CLI, `cargo pmcp preview <URL>`
+  (installed with `cargo install cargo-pmcp`), and its flags table matches
+  `cargo pmcp preview --help`. Before, it documented a `mcp-preview` binary,
+  which this library crate does not ship, and a `--url` flag that does not
+  exist (G-130-R5-10).

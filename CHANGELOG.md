@@ -110,6 +110,27 @@ crates (see each crate's own changelog):
     stable. The MCP Apps guide and the book also say which `malformed_result`
     shapes reach a widget and which the ext-apps `App` stops (`onerror`), and
     describe the handshake order and the layout evidence.
+- Round 5 of the Phase 130 fixes (G-130-R5-01..10), crate by crate:
+  - `mcp-preview` 0.4.0 (breaking, G-130-R5-01): tool input and tool results
+    are sent under the spec names `ui/notifications/tool-input` and
+    `ui/notifications/tool-result` only, once each per delivery; a widget that
+    listens only for the short legacy names receives nothing, as on a real
+    host. Fixed: each widget load gets a fresh frame, and the old widget
+    processes `ui/teardown` before the swap (G-130-R5-02); a falsy
+    `structuredContent` reaches `window.openai.toolOutput` (G-130-R5-07);
+    full screen can be left by an exit control or Escape (G-130-R5-08); the
+    README's command lines name `cargo pmcp preview` (G-130-R5-10).
+  - `cargo-pmcp` 0.31.0: `preview --scenarios` takes one file per flag and
+    repeats, and a URL after it is the URL (G-130-R5-06); a no-URL `test run`
+    goes server-less only for a scenario with a UI step (G-130-R5-05); the
+    report's `run_dir` is absolute and its artifact paths resolve
+    (G-130-R5-03).
+  - `mcp-tester` 0.9.0: artifact paths stay run-relative for a relative run
+    directory (G-130-R5-03), and the frame restore after a layout error or
+    timeout is tested (G-130-R5-04).
+  - Three test files over 2000 lines (one in `mcp-tester`, two in
+    `cargo-pmcp`) were split by topic, with no test renamed, added or dropped
+    (G-130-R5-09).
 
 ### Changed — release order
 
