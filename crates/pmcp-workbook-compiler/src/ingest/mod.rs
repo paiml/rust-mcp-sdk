@@ -1020,7 +1020,7 @@ mod tests {
                 let opts: zip::write::FileOptions<()> = zip::write::FileOptions::default();
                 for i in 0..archive.len() {
                     let mut entry = archive.by_index(i).expect("zip entry");
-                    let name = entry.name().to_string();
+                    let name = entry.name().expect("utf-8 entry name").into_owned();
                     w.start_file(&name, opts).expect("start entry");
                     if name.starts_with("xl/tables/") && name.ends_with(".xml") {
                         had_table_part = true;

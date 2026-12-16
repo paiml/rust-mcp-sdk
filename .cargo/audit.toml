@@ -66,10 +66,10 @@ ignore = [
     # SUID/SGID bits (0367), follow attacker-controlled symlink targets (0368)
     # and apply archive-supplied Unix permissions (0369). Published 2026-10-09/10.
     # Every in-tree pin that CAN move is on zip 9 (cargo-pmcp, rust_xlsxwriter
-    # 0.101, the workbook-runtime dev-dep). Two copies cannot:
+    # 0.102, the workbook-runtime dev-dep). Two copies cannot:
     #   - zip 8.6: pmcp-workbook-compiler -> umya-spreadsheet 3.x, which pins
-    #     `^8.6` (only 4.0.0-beta moves to zip 9). umya and our raw reader only
-    #     read entries into memory; neither calls `extract`.
+    #     `^8.6` (only 4.0.0-beta moves to zip 9). umya only reads entries into
+    #     memory and never calls `extract`. Our own raw reader is on zip 9.
     #   - zip 0.6: mcp-e2e-tests (publish = false) -> chromiumoxide_fetcher 0.9.1
     #     (latest), whose zip features are `^0.6` or `^8`. It DOES call `extract`,
     #     on the Chromium archive it downloads for the browser tests. Test-only.

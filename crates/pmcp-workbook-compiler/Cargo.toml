@@ -1,6 +1,6 @@
 [package]
 name = "pmcp-workbook-compiler"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/paiml/rust-mcp-sdk"
@@ -81,17 +81,18 @@ umya-spreadsheet = "=3.0.0"
 # The provenance raw reader (Plan 02, WBCO-07) reads the ORIGINAL on-disk .xlsx
 # bytes via quick-xml/zip — umya cannot surface calcPr/app.xml and FABRICATES
 # them on a round-trip, so the gate MUST read the original bytes here. These are
-# DIRECT pins set to umya's EXACT transitively-resolved versions (quick-xml
-# 0.37.x, zip 8.6.x via `cargo tree -p umya-spreadsheet`) so Cargo.lock keeps ONE
-# copy each (no forked second version). The reader stays pub(crate)-quarantined:
-# no quick-xml/zip type ever crosses a public signature (T-93-02-LEAK).
+# DIRECT pins. quick-xml matches umya's EXACT transitively-resolved version
+# (0.37.x via `cargo tree -p umya-spreadsheet`) so Cargo.lock keeps ONE copy. zip
+# matches the writer's 9.x instead, so this adds no third zip copy. The reader
+# stays pub(crate)-quarantined: no quick-xml/zip type ever crosses a public
+# signature (T-93-02-LEAK).
 #
 # zip's features mirror umya's own (`default-features = false`, `deflate`): an
 # .xlsx part is only ever stored or deflated, and zip's DEFAULT features drag in
-# zstd 0.13, which carries RUSTSEC-2026-0391/0398/0403. zip itself stays on 8.6
-# because umya 3.x pins `^8.6`; see `.cargo/audit.toml` for the zip advisories.
+# zstd 0.13, which carries RUSTSEC-2026-0391/0398/0403. umya 3.x still pulls its
+# own zip 8.6 (`^8.6`); see `.cargo/audit.toml` for the zip advisories.
 quick-xml = "0.37"
-zip = { version = "8.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.4", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 # Test-only scratch dirs for the bundle-emit tests (no workspace artifacts leak).
@@ -103,7 +104,7 @@ tempfile = "3"
 # cached `<v>` results via `Formula::set_result` — the Plan 04 reconcile oracle.
 # Dev-only: the compiler never links a writer at runtime. Version mirrors the
 # runtime crate's pin (0.95, default-features off).
-rust_xlsxwriter = { version = "0.101", default-features = false }
+rust_xlsxwriter = { version = "0.102", default-features = false }
 # The CONSUMER contract: the direct toolkit loader round-trip test
 # (`emitted_bundle_loads_via_toolkit`) loads an emitted temp bundle through the
 # Phase 92 served loader. The `workbook` feature pulls the LocalDirSource + the

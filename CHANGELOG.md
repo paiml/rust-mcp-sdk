@@ -19,6 +19,12 @@ from ever finishing, and no public call could end it. Call
 and any opened later end at once. It is the MCP 2025-11-25 counterpart of
 `Server::close_subscription_streams`. Servers that do not call it are unchanged.
 
+### Dependencies — workbook crates
+
+`pmcp-workbook-compiler` 0.4.2 reads `.xlsx` files with zip 9.4, and
+`pmcp-workbook-compiler` and `pmcp-workbook-runtime` 0.2.2 use rust_xlsxwriter
+0.102.
+
 
 ## [2.25.0] - 2026-12-14
 
