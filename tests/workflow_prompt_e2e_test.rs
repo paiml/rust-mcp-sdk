@@ -15,7 +15,6 @@ use pmcp::{Client, ClientCapabilities, Result, Server};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use tokio::time::{sleep, Duration};
 use url::Url;
 
 #[tokio::test]
@@ -63,21 +62,16 @@ async fn test_workflow_prompt_metadata_over_http() -> Result<()> {
     // Wrap server in Arc<Mutex<>> for HTTP transport
     let server = Arc::new(Mutex::new(server));
 
-    // Start server on a random port
-    let addr: SocketAddr = "127.0.0.1:18765".parse().unwrap();
+    // Port 0: the OS picks a free port, so nothing else on the host can answer.
+    let addr = SocketAddr::from(([127, 0, 0, 1], 0));
 
     // Create HTTP server wrapper
     let http_server = StreamableHttpServer::new(addr, server);
 
-    // Spawn server in background
-    tokio::spawn(async move {
-        let _ = http_server.start().await;
-    });
+    // `start` returns once the listener is bound, with the real address.
+    let (addr, _server_task) = http_server.start().await?;
 
-    println!("Server starting on {}", addr);
-
-    // Give server time to start
-    sleep(Duration::from_millis(500)).await;
+    println!("Server listening on {}", addr);
 
     // Create client
     // Builder, not a struct literal: `session_id` / `on_resumption_token` are
