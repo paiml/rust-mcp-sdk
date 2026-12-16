@@ -259,6 +259,7 @@ fn run_dev_connect(
         oauth_scopes: None,
         oauth_no_cache: false,
         oauth_redirect_port: 8080,
+        oauth_trust_declared_issuer: false,
     };
     super::connect::execute(
         server.to_string(),

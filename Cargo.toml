@@ -1,6 +1,6 @@
 [package]
 name = "pmcp"
-version = "2.23.0"
+version = "2.25.0"
 edition = "2021"
 authors = ["PAIML Team"]
 description = "High-quality Rust SDK for Model Context Protocol (MCP) with full TypeScript SDK compatibility"
@@ -535,6 +535,11 @@ path = "examples/s13_elicit_input.rs"
 [[example]]
 name = "c07_oidc_discovery"
 path = "examples/c07_oidc_discovery.rs"
+required-features = ["http-client"]
+
+[[example]]
+name = "c12_oauth_issuer_mismatch_policy"
+path = "examples/c12_oauth_issuer_mismatch_policy.rs"
 required-features = ["http-client"]
 
 [[example]]

@@ -1,4 +1,145 @@
+// src/utils.ts
+function firstTextOf(content) {
+  if (!Array.isArray(content)) {
+    return void 0;
+  }
+  for (const item of content) {
+    if (item && typeof item === "object") {
+      const block = item;
+      if (block.type === "text" && typeof block.text === "string") {
+        return block.text;
+      }
+    }
+  }
+  return void 0;
+}
+function detectHost() {
+  if (typeof window === "undefined") {
+    return "unknown";
+  }
+  if (window.openai) {
+    return "chatgpt";
+  }
+  if (window.mcpBridge) {
+    if (window.mcpBridge.sendIntent) {
+      return "mcp-ui";
+    }
+    return "mcp-apps";
+  }
+  return "unknown";
+}
+function isWidget() {
+  return detectHost() !== "unknown";
+}
+function isChatGPT() {
+  return detectHost() === "chatgpt";
+}
+function isMcpApps() {
+  return detectHost() === "mcp-apps";
+}
+function isMcpUI() {
+  return detectHost() === "mcp-ui";
+}
+function getBridge() {
+  if (typeof window === "undefined") {
+    return void 0;
+  }
+  return window.mcpBridge;
+}
+async function waitForBridge(timeout = 5e3) {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  if (window.mcpBridge) {
+    return window.mcpBridge;
+  }
+  return new Promise((resolve) => {
+    const startTime = Date.now();
+    const check = () => {
+      if (window.mcpBridge) {
+        resolve(window.mcpBridge);
+        return;
+      }
+      if (Date.now() - startTime > timeout) {
+        resolve(null);
+        return;
+      }
+      requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  });
+}
+function createMessageId() {
+  return `msg_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+}
+function serializeState(state, maxSize = 100 * 1024) {
+  try {
+    const json = JSON.stringify(state);
+    if (json.length > maxSize) {
+      console.warn(`State too large: ${json.length} bytes (max: ${maxSize})`);
+      return null;
+    }
+    return json;
+  } catch (error) {
+    console.error("Failed to serialize state:", error);
+    return null;
+  }
+}
+function mergeState(target, source) {
+  const result = { ...target };
+  for (const key of Object.keys(source)) {
+    const sourceValue = source[key];
+    const targetValue = target[key];
+    if (sourceValue !== null && typeof sourceValue === "object" && !Array.isArray(sourceValue) && targetValue !== null && typeof targetValue === "object" && !Array.isArray(targetValue)) {
+      result[key] = mergeState(
+        targetValue,
+        sourceValue
+      );
+    } else {
+      result[key] = sourceValue;
+    }
+  }
+  return result;
+}
+function debounce(fn, delay) {
+  let timeoutId = null;
+  return (...args) => {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
+    timeoutId = setTimeout(() => {
+      fn(...args);
+      timeoutId = null;
+    }, delay);
+  };
+}
+function throttle(fn, limit) {
+  let inThrottle = false;
+  return (...args) => {
+    if (!inThrottle) {
+      fn(...args);
+      inThrottle = true;
+      setTimeout(() => {
+        inThrottle = false;
+      }, limit);
+    }
+  };
+}
+function log(level, message, data) {
+  const host = detectHost();
+  const prefix = `[Widget:${host}]`;
+  const logFn = console[level] || console.log;
+  if (data !== void 0) {
+    logFn(prefix, message, data);
+  } else {
+    logFn(prefix, message);
+  }
+}
+
 // src/runtime.ts
+function errorTextOf(r) {
+  return firstTextOf(r.content) ?? "Unknown error";
+}
 var WidgetRuntime = class {
   constructor() {
     this._ready = false;
@@ -188,7 +329,7 @@ var WidgetRuntime = class {
       if (typeof result === "object" && result !== null) {
         const r = result;
         if (r.error || r.isError) {
-          return { success: false, error: String(r.content ?? "Unknown error"), isError: true };
+          return { success: false, error: errorTextOf(r), isError: true };
         }
         return { success: true, data: result };
       }
@@ -774,6 +915,9 @@ var WidgetRuntime = class {
 };
 
 // src/transport.ts
+function isJsonRpcId(id) {
+  return typeof id === "number" || typeof id === "string";
+}
 var PostMessageTransport = class {
   constructor(options) {
     this._nextId = 1;
@@ -781,9 +925,16 @@ var PostMessageTransport = class {
     this._messageHandler = null;
     this._notificationHandler = null;
     this._requestHandler = null;
+    /**
+     * Set by `destroy()`. A request handler that settles afterwards posts
+     * nothing, so a reply never reaches the next document loaded in the same
+     * frame (an iframe's window persists across `srcdoc` loads).
+     */
+    this._destroyed = false;
     this._targetWindow = options.targetWindow;
     this._targetOrigin = options.targetOrigin;
     this._timeout = options.timeout ?? 3e4;
+    this._onSend = options.onSend;
     this._messageHandler = this._handleMessage.bind(this);
     window.addEventListener("message", this._messageHandler);
   }
@@ -808,7 +959,7 @@ var PostMessageTransport = class {
         reject(new Error(`JSON-RPC request '${method}' timed out after ${this._timeout}ms`));
       }, this._timeout);
       this._pending.set(id, { resolve, reject, timer });
-      this._targetWindow.postMessage(request, this._targetOrigin);
+      this._post(request);
     });
   }
   /**
@@ -828,7 +979,7 @@ var PostMessageTransport = class {
     } else {
       response.result = result;
     }
-    this._targetWindow.postMessage(response, this._targetOrigin);
+    this._post(response);
   }
   /**
    * Send a JSON-RPC notification (fire-and-forget, no response expected).
@@ -842,7 +993,7 @@ var PostMessageTransport = class {
       method,
       params
     };
-    this._targetWindow.postMessage(notification, this._targetOrigin);
+    this._post(notification);
   }
   /**
    * Set a handler for incoming JSON-RPC notifications (messages without an id).
@@ -865,6 +1016,7 @@ var PostMessageTransport = class {
    * Clean up event listeners and reject all pending requests.
    */
   destroy() {
+    this._destroyed = true;
     if (this._messageHandler) {
       window.removeEventListener("message", this._messageHandler);
       this._messageHandler = null;
@@ -880,7 +1032,20 @@ var PostMessageTransport = class {
   // ===========================================================================
   // Private
   // ===========================================================================
+  _post(message) {
+    if (this._onSend) {
+      try {
+        this._onSend(message);
+      } catch (err) {
+        console.error("[PostMessageTransport] onSend hook threw:", err);
+      }
+    }
+    this._targetWindow.postMessage(message, this._targetOrigin);
+  }
   _handleMessage(event) {
+    if (event.source !== this._targetWindow) {
+      return;
+    }
     if (this._targetOrigin !== "*" && event.origin !== this._targetOrigin && event.origin !== "null") {
       return;
     }
@@ -888,11 +1053,11 @@ var PostMessageTransport = class {
     if (!data || data.jsonrpc !== "2.0") {
       return;
     }
-    if (typeof data.id === "number" && !data.method) {
+    if (isJsonRpcId(data.id) && !data.method) {
       this._handleResponse(data);
       return;
     }
-    if (typeof data.id === "number" && typeof data.method === "string") {
+    if (isJsonRpcId(data.id) && typeof data.method === "string") {
       this._handleIncomingRequest(data);
       return;
     }
@@ -903,12 +1068,16 @@ var PostMessageTransport = class {
     }
   }
   _handleResponse(response) {
-    const pending = this._pending.get(response.id);
+    const id = response.id;
+    if (typeof id !== "number") {
+      return;
+    }
+    const pending = this._pending.get(id);
     if (!pending) {
       return;
     }
     clearTimeout(pending.timer);
-    this._pending.delete(response.id);
+    this._pending.delete(id);
     if (response.error) {
       pending.reject(new Error(response.error.message));
     } else {
@@ -924,8 +1093,14 @@ var PostMessageTransport = class {
       return;
     }
     this._requestHandler(request.method, request.params).then((result) => {
+      if (this._destroyed) {
+        return;
+      }
       this.respond(request.id, result);
     }).catch((err) => {
+      if (this._destroyed) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       this.respond(request.id, void 0, {
         code: -32e3,
@@ -953,10 +1128,15 @@ var _App = class _App {
   }
   /**
    * Connect to the host by creating a PostMessageTransport to window.parent
-   * and sending the `ui/initialize` handshake.
+   * and performing the MCP Apps handshake, in the spec's order: send the
+   * `ui/initialize` request, receive the host's response, then send
+   * `ui/notifications/initialized`. Hosts deliver tool input and tool result
+   * only after that notification.
    *
-   * Gracefully degrades: if connect() times out (2 seconds), logs a warning
-   * and resolves anyway to allow standalone usage without a host.
+   * Gracefully degrades: if connect() times out (2 seconds) or the request
+   * fails, logs a warning and resolves anyway to allow standalone usage
+   * without a host. No `ui/notifications/initialized` is sent then: there is
+   * no host to tell.
    */
   async connect() {
     if (this._connected) {
@@ -987,6 +1167,7 @@ var _App = class _App {
       if (result && typeof result === "object") {
         const r = result;
         this._hostContext = r.hostContext ?? result;
+        this._transport.notify("ui/notifications/initialized");
       } else {
         console.warn(
           "[App] Host did not respond to ui/initialize within 2s. Running in standalone mode (no host bridge)."
@@ -1006,7 +1187,7 @@ var _App = class _App {
   async callServerTool(params) {
     if (!this._transport) {
       console.warn("[App] Not connected. Call connect() first.");
-      return { content: [], isError: true };
+      return _App._errorResult("App is not connected to a host. Call connect() first.");
     }
     try {
       const result = await this._transport.send("tools/call", {
@@ -1016,7 +1197,7 @@ var _App = class _App {
       return result ?? { content: [] };
     } catch (err) {
       console.error("[App] callServerTool failed:", err);
-      return { content: [], isError: true };
+      return _App._errorResult(String(err?.message ?? err));
     }
   }
   /**
@@ -1034,6 +1215,22 @@ var _App = class _App {
     } catch (err) {
       console.warn("[App] sendMessage not supported by host:", err);
     }
+  }
+  /**
+   * Update the model context the host holds for this widget
+   * (`ui/update-model-context`).
+   *
+   * Unlike `sendMessage`, a host rejection is rethrown so the widget can tell
+   * that the update did not land.
+   *
+   * @param params - The context to give the model
+   */
+  async updateModelContext(params) {
+    if (!this._transport) {
+      console.warn("[App] Not connected. Call connect() first.");
+      return;
+    }
+    await this._transport.send("ui/update-model-context", params);
   }
   /**
    * Open an external URL via the host.
@@ -1101,6 +1298,10 @@ var _App = class _App {
     }
     this._connected = false;
     this._hostContext = void 0;
+  }
+  /** A tool result that carries `message` as its only text content. */
+  static _errorResult(message) {
+    return { content: [{ type: "text", text: message }], isError: true };
   }
   _normalizeMethod(method) {
     return _App._METHOD_ALIASES[method] ?? method;
@@ -1176,6 +1377,21 @@ _App._METHOD_ALIASES = {
 var App = _App;
 
 // src/app-bridge.ts
+function externalLinkHref(url) {
+  if (typeof url !== "string") {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+  return parsed.href;
+}
 var AppBridge = class {
   constructor(options) {
     this._transport = null;
@@ -1184,6 +1400,8 @@ var AppBridge = class {
     this._toolCallHandler = options.toolCallHandler;
     this._origin = options.origin ?? window.location.origin;
     this._hostContext = options.hostContext ?? {};
+    this._onModelContext = options.onModelContext;
+    this._onSend = options.onSend;
   }
   /**
    * Start listening for messages from the widget iframe.
@@ -1202,7 +1420,8 @@ var AppBridge = class {
     }
     this._transport = new PostMessageTransport({
       targetWindow: contentWindow,
-      targetOrigin: this._origin
+      targetOrigin: this._origin,
+      onSend: this._onSend
     });
     this._transport.onRequest(async (method, params) => {
       return this._handleRequest(method, params);
@@ -1281,6 +1500,16 @@ var AppBridge = class {
   // ===========================================================================
   // Private
   // ===========================================================================
+  _notifyModelContext(params) {
+    if (!this._onModelContext) {
+      return;
+    }
+    try {
+      this._onModelContext(params);
+    } catch (err) {
+      console.error("[AppBridge] onModelContext hook threw:", err);
+    }
+  }
   async _handleRequest(method, params) {
     switch (method) {
       case "ui/initialize":
@@ -1312,12 +1541,14 @@ var AppBridge = class {
         return {};
       case "ui/update-model-context":
         console.log("[AppBridge] Widget updated model context:", params);
+        this._notifyModelContext(params ?? {});
         return {};
       case "ui/openLink": {
-        const url = params?.url;
-        if (url) {
-          window.open(url, "_blank", "noopener,noreferrer");
+        const href = externalLinkHref(params?.url);
+        if (href === null) {
+          throw new Error("ui/openLink refused: only http and https URLs are opened");
         }
+        window.open(href, "_blank", "noopener,noreferrer");
         return {};
       }
       default:
@@ -1330,7 +1561,7 @@ var AppBridge = class {
 var deprecationWarned = false;
 function unwrapToolResult(result) {
   if (result.isError) {
-    const errorText = result.content?.[0]?.text ?? "Unknown error";
+    const errorText = firstTextOf(result.content) ?? "Unknown error";
     return { success: false, error: errorText };
   }
   const textItem = result.content?.find(
@@ -1496,130 +1727,6 @@ function installCompat(app) {
 
 // src/types.ts
 var SET_GLOBALS_EVENT_TYPE = "openai:set_globals";
-
-// src/utils.ts
-function detectHost() {
-  if (typeof window === "undefined") {
-    return "unknown";
-  }
-  if (window.openai) {
-    return "chatgpt";
-  }
-  if (window.mcpBridge) {
-    if (window.mcpBridge.sendIntent) {
-      return "mcp-ui";
-    }
-    return "mcp-apps";
-  }
-  return "unknown";
-}
-function isWidget() {
-  return detectHost() !== "unknown";
-}
-function isChatGPT() {
-  return detectHost() === "chatgpt";
-}
-function isMcpApps() {
-  return detectHost() === "mcp-apps";
-}
-function isMcpUI() {
-  return detectHost() === "mcp-ui";
-}
-function getBridge() {
-  if (typeof window === "undefined") {
-    return void 0;
-  }
-  return window.mcpBridge;
-}
-async function waitForBridge(timeout = 5e3) {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  if (window.mcpBridge) {
-    return window.mcpBridge;
-  }
-  return new Promise((resolve) => {
-    const startTime = Date.now();
-    const check = () => {
-      if (window.mcpBridge) {
-        resolve(window.mcpBridge);
-        return;
-      }
-      if (Date.now() - startTime > timeout) {
-        resolve(null);
-        return;
-      }
-      requestAnimationFrame(check);
-    };
-    requestAnimationFrame(check);
-  });
-}
-function createMessageId() {
-  return `msg_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-}
-function serializeState(state, maxSize = 100 * 1024) {
-  try {
-    const json = JSON.stringify(state);
-    if (json.length > maxSize) {
-      console.warn(`State too large: ${json.length} bytes (max: ${maxSize})`);
-      return null;
-    }
-    return json;
-  } catch (error) {
-    console.error("Failed to serialize state:", error);
-    return null;
-  }
-}
-function mergeState(target, source) {
-  const result = { ...target };
-  for (const key of Object.keys(source)) {
-    const sourceValue = source[key];
-    const targetValue = target[key];
-    if (sourceValue !== null && typeof sourceValue === "object" && !Array.isArray(sourceValue) && targetValue !== null && typeof targetValue === "object" && !Array.isArray(targetValue)) {
-      result[key] = mergeState(
-        targetValue,
-        sourceValue
-      );
-    } else {
-      result[key] = sourceValue;
-    }
-  }
-  return result;
-}
-function debounce(fn, delay) {
-  let timeoutId = null;
-  return (...args) => {
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-    }
-    timeoutId = setTimeout(() => {
-      fn(...args);
-      timeoutId = null;
-    }, delay);
-  };
-}
-function throttle(fn, limit) {
-  let inThrottle = false;
-  return (...args) => {
-    if (!inThrottle) {
-      fn(...args);
-      inThrottle = true;
-      setTimeout(() => {
-        inThrottle = false;
-      }, limit);
-    }
-  };
-}
-function log(level, message, data) {
-  const host = detectHost();
-  const prefix = `[Widget:${host}]`;
-  const logFn = console[level] || console.log;
-  if (data !== void 0) {
-    logFn(prefix, message, data);
-  } else {
-    logFn(prefix, message);
-  }
-}
 export {
   App,
   AppBridge,

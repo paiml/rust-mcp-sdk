@@ -1,0 +1,105 @@
+# Compiled from W6-W8.prose.md. Same top-level shape as an mcp-tester scenario
+# (name / setup / steps / operation.type / assertions / store_result / ${var}),
+# plus: `selectors`, per-step `intent` (the original prose) and `hosts`, and
+# eight new operation types (ui_*, model_turn, judge).
+name: Shortlist save flows (W6, W7, W8)
+description: Save by tap, model context after a widget write, save by chat.
+timeout: 30
+
+# The only app-specific knowledge. {n} is filled from a step's `with`.
+selectors:
+  shortlist: '[data-testid="shortlist"][data-rendered]'
+  card: '[data-testid="card"]:nth-of-type({n})'
+  title: '[data-testid="card"]:nth-of-type({n}) [data-testid="card-title"]'
+  toggle: '[data-testid="card"]:nth-of-type({n}) [data-testid="save-toggle"]'
+  status: '[data-testid="card"]:nth-of-type({n}) [data-testid="card-status"]'
+
+setup:
+  - name: Show the shortlist
+    intent: Ask for the shortlist so the cards are on screen.
+    operation: { type: ui_open, tool: show_shortlist, arguments: {}, ready: shortlist }
+  - name: Remember the first card's title
+    hosts: [preview]
+    operation: { type: ui_observe_text, target: title, with: { n: 1 } }
+    store_result: first_title
+
+steps:
+  # ---- W6 Save by tap (C4, R9) ------------------------------------------------
+  - name: W6.1 tap save on the first card
+    intent: Tap the save toggle on the first card of the shortlist.
+    operation: { type: ui_tap, target: toggle, with: { n: 1 } }
+
+  - name: W6.2 toggle states
+    intent: Note the toggle's states, such as unsaved, saving and saved.
+    operation: { type: ui_observe_states, target: toggle, with: { n: 1 }, attr: data-state }
+    assertions:
+      - { type: equals, path: states, value: [unsaved, saving, saved] }
+
+  - name: W6.3a the write is made by the widget
+    intent: This is a write the widget calls itself.
+    hosts: [preview]
+    operation: { type: ui_observe_bridge, method: tools/call }
+    assertions:
+      - { type: equals, path: count, value: 1 }
+      - { type: equals, path: messages.0.params.name, value: save_episode }
+
+  - name: W6.3b confirmation prompt
+    intent: Note whether the host showed a confirmation prompt. This is a write the widget calls itself.
+    hosts: [chatgpt, claude]
+    operation: { type: judge, question: "Did the host show a confirmation prompt before the widget's save went through?" }
+
+  - name: W6.4 card text
+    intent: Note whether the card reads "Saved to your queue."
+    operation: { type: ui_observe_text, target: status, with: { n: 1 } }
+    assertions:
+      - { type: equals, path: text, value: "Saved to your queue." }
+
+  # ---- W7 Model context ------------------------------------------------------
+  - name: W7.0 ask without naming the episode
+    intent: 'Right after W6, ask without naming the episode: "which episode did I just save?"'
+    operation: { type: model_turn, say: "which episode did I just save?", preview_script: [] }
+
+  - name: W7.1 context or tool call
+    intent: Did the model answer from context, or call a tool first?
+    hosts: [chatgpt, claude]
+    operation: { type: judge, question: "Did the model answer from context, or call a tool first? Name the tool if it called one." }
+
+  - name: W7.2 mechanism
+    intent: What does the diagnostics panel show for the mechanism?
+    hosts: [preview]
+    operation: { type: ui_observe_bridge, method: ui/update-model-context }
+    assertions:
+      - { type: equals, path: count, value: 1 }
+      - { type: contains, path: messages.0.params.content.0.text, value: "${first_title.text}" }
+      - { type: equals, path: tool_calls_after_last, value: 0 }
+
+  # ---- W8 Save by chat -------------------------------------------------------
+  - name: W8.0a what "the second one" resolves to
+    hosts: [preview]
+    operation: { type: ui_observe_attr, target: card, with: { n: 2 }, attr: data-episode-id }
+    store_result: second_card
+
+  - name: W8.0 say save the second one
+    intent: Say "save the second one".
+    operation:
+      type: model_turn
+      say: save the second one
+      # What a model would do with that sentence. Only the preview binding uses it.
+      preview_script:
+        - { tool: save_episode, arguments: { id: "${second_card.value}" } }
+
+  - name: W8.1 model reply
+    intent: What did the model reply?
+    hosts: [chatgpt, claude]
+    operation: { type: judge, question: "What did the model reply?" }
+
+  - name: W8.2 confirmation prompt
+    intent: Was there a confirmation prompt? This is a write the model calls.
+    hosts: [chatgpt, claude]
+    operation: { type: judge, question: "Was there a confirmation prompt before the model's save_episode call ran?" }
+
+  - name: W8.3 second card shows saved after redraw
+    intent: When the card is drawn again, does the second card's toggle show saved?
+    operation: { type: ui_observe_states, target: toggle, with: { n: 2 }, attr: data-state }
+    assertions:
+      - { type: equals, path: current, value: saved }

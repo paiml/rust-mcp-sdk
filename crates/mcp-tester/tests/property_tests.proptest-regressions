@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 74b793afa9d4f57f48992f538df8887d78af53c2097c23122ed1002195ce96bf # shrinks to totals = RunTotals { pass: 0, fail: 0, selector_error: 0, blocked: 0, real_host_only: 0, executed: 0 }, parse = false

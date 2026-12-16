@@ -279,15 +279,21 @@ impl UIAdapter for ChatGptAdapter {
     fn transform(&self, uri: &str, name: &str, html: &str) -> TransformedResource {
         let injected_html = self.inject_bridge(html);
 
-        // Build ChatGPT descriptor metadata.
-        // Start with any descriptor keys from widget_meta (e.g., openai/widgetAccessible),
-        // then ensure openai/outputTemplate is always set from the resource URI.
+        // Build ChatGPT resource-contents metadata from widget_meta:
+        // - the descriptor keys (e.g. openai/widgetAccessible), and
+        // - the contents-only keys (openai/widgetDomain, openai/widgetCSP) that
+        //   OpenAI's plugin reference places on resource contents. This
+        //   metadata is only ever attached to `Content::Resource`, so they
+        //   cannot leak onto tools/list or resources/list from here.
+        // Border preference and description stay stripped, as since pmcp 1.16.
         let mut metadata: HashMap<String, Value> = self
             .widget_meta
             .as_ref()
             .map(|wm| {
-                crate::types::ui::filter_to_descriptor_keys(&wm.to_meta_map())
+                let all = wm.to_meta_map();
+                crate::types::ui::filter_to_descriptor_keys(&all)
                     .into_iter()
+                    .chain(crate::types::ui::filter_to_resource_contents_keys(&all))
                     .collect()
             })
             .unwrap_or_default();
@@ -797,6 +803,51 @@ mod tests {
             transformed.metadata.contains_key("openai/outputTemplate"),
             "openai/outputTemplate must always be present in ChatGPT adapter"
         );
+    }
+
+    #[test]
+    fn test_chatgpt_adapter_keeps_domain_and_csp_for_resource_contents() {
+        use crate::types::mcp_apps::WidgetCSP;
+
+        // OpenAI's plugin reference places the widget domain and CSP on the
+        // resource contents; `transform` metadata is attached to exactly that.
+        let meta = WidgetMeta::new()
+            .prefers_border(true)
+            .description("A test widget")
+            .domain("https://widgets.example.com")
+            .csp(WidgetCSP::new().connect("https://api.example.com"));
+
+        let adapter = ChatGptAdapter::new().with_widget_meta(meta);
+        let transformed =
+            adapter.transform("ui://test/widget.html", "Test Widget", "<html></html>");
+
+        assert_eq!(
+            transformed.metadata["openai/widgetDomain"],
+            "https://widgets.example.com"
+        );
+        assert!(transformed.metadata.contains_key("openai/widgetCSP"));
+        // The other display keys stay stripped, as before.
+        assert!(!transformed
+            .metadata
+            .contains_key("openai/widgetPrefersBorder"));
+        assert!(!transformed
+            .metadata
+            .contains_key("openai/widgetDescription"));
+        // The host-specific nested `ui` object is never emitted by this adapter.
+        assert!(!transformed.metadata.contains_key("ui"));
+    }
+
+    #[test]
+    fn test_chatgpt_adapter_without_domain_or_csp_emits_output_template_only() {
+        // No domain / CSP set: the metadata is what it was before the
+        // contents-only keys existed.
+        let adapter = ChatGptAdapter::new()
+            .with_widget_meta(WidgetMeta::new().prefers_border(true).description("d"));
+        let transformed =
+            adapter.transform("ui://test/widget.html", "Test Widget", "<html></html>");
+
+        let keys: Vec<&str> = transformed.metadata.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["openai/outputTemplate"]);
     }
 
     #[test]

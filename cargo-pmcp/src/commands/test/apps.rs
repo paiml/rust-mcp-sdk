@@ -212,10 +212,12 @@ async fn execute_pretty(
     // App-capable tool. Emits ERROR-tier results in claude-desktop mode (one
     // per missing handler/signal); standard mode emits ONE summary WARN per
     // widget; chatgpt mode emits zero widget rows (per Plan 01 RESEARCH Q4).
-    let (widget_bodies, mut read_failures) =
-        read_widget_bodies(&mut tester, &app_tools, verbose).await;
-    results.extend(validator.validate_widgets(&widget_bodies));
-    results.append(&mut read_failures);
+    let mut reads = read_widget_bodies(&mut tester, &app_tools, verbose).await;
+    results.extend(validator.validate_widgets(&reads.bodies));
+    // ChatGPT mode: the widget domain and CSP must be on the CONTENTS.
+    results.extend(validator.validate_widget_contents(&reads.contents_meta));
+    results.extend(validator.widget_origin_result(&url));
+    results.append(&mut reads.failures);
 
     finalize_pretty_report(results, strict, global_flags)
 }
@@ -363,10 +365,12 @@ async fn execute_json(
         })
         .collect();
 
-    let (widget_bodies, mut read_failures) =
-        read_widget_bodies(&mut tester, &app_tools, false).await;
-    results.extend(validator.validate_widgets(&widget_bodies));
-    results.append(&mut read_failures);
+    let mut reads = read_widget_bodies(&mut tester, &app_tools, false).await;
+    results.extend(validator.validate_widgets(&reads.bodies));
+    // ChatGPT mode: the widget domain and CSP must be on the CONTENTS.
+    results.extend(validator.validate_widget_contents(&reads.contents_meta));
+    results.extend(validator.widget_origin_result(&url));
+    results.append(&mut reads.failures);
 
     let mut report = TestReport::new();
     for result in results {
@@ -800,9 +804,9 @@ fn scan_widgets_dir(dir: &std::path::Path, tool_filter: Option<&str>) -> Result<
 /// tool.
 ///
 /// `(pairs, by_uri)` — the `(tool, uri)` pairs and the URI → tool-names index.
-type DedupedWidgetUris = (Vec<(String, String)>, HashMap<String, Vec<String>>);
+pub(super) type DedupedWidgetUris = (Vec<(String, String)>, HashMap<String, Vec<String>>);
 
-fn dedup_widget_uris(app_tools: &[&pmcp::types::ToolInfo]) -> DedupedWidgetUris {
+pub(super) fn dedup_widget_uris(app_tools: &[&pmcp::types::ToolInfo]) -> DedupedWidgetUris {
     let mut pairs: Vec<(String, String)> = Vec::with_capacity(app_tools.len());
     let mut by_uri: HashMap<String, Vec<String>> = HashMap::new();
     for tool in app_tools {
@@ -823,17 +827,22 @@ fn dedup_widget_uris(app_tools: &[&pmcp::types::ToolInfo]) -> DedupedWidgetUris 
 /// Per-widget read failures DO NOT abort the run; they are surfaced as
 /// `TestStatus::Failed` rows in the returned `read_failures` Vec so the
 /// user still sees them in the report (per RESEARCH §Pitfall 4).
-async fn read_widget_bodies(
+pub(super) async fn read_widget_bodies(
     tester: &mut mcp_tester::ServerTester,
     app_tools: &[&pmcp::types::ToolInfo],
     verbose: bool,
-) -> (Vec<(String, String, String)>, Vec<mcp_tester::TestResult>) {
+) -> WidgetReads {
     let (pairs, by_uri) = dedup_widget_uris(app_tools);
     let mut html_cache: HashMap<String, Option<String>> = HashMap::new();
     let mut failures: Vec<mcp_tester::TestResult> = Vec::new();
+    let mut contents_meta: Vec<WidgetContentsMeta> = Vec::new();
     // Read each UNIQUE uri exactly once (REVISION MED-6).
     for uri in by_uri.keys() {
-        match tester.read_resource(uri).await {
+        let read = tester.read_resource(uri).await;
+        if let Ok(result) = &read {
+            contents_meta.push((uri.clone(), AppValidator::widget_contents_meta(result)));
+        }
+        match read {
             Ok(result) => match first_text_body(&result) {
                 Some(text) => {
                     html_cache.insert(uri.clone(), Some(text));
@@ -871,7 +880,26 @@ async fn read_widget_bodies(
             bodies.push((tool_name, uri, html.clone()));
         }
     }
-    (bodies, failures)
+    // HashMap order is arbitrary; keep the report stable.
+    contents_meta.sort_by(|a, b| a.0.cmp(&b.0));
+    WidgetReads {
+        bodies,
+        contents_meta,
+        failures,
+    }
+}
+
+/// `(uri, _meta of the widget body)` from `resources/read`.
+type WidgetContentsMeta = (String, Option<serde_json::Map<String, serde_json::Value>>);
+
+/// Everything one pass of `resources/read` over the linked widgets yields.
+pub(super) struct WidgetReads {
+    /// `(tool_name, uri, html)` per tool, for the widget HTML scan.
+    pub(super) bodies: Vec<(String, String, String)>,
+    /// Per unique URI, for the ChatGPT contents-key check.
+    contents_meta: Vec<WidgetContentsMeta>,
+    /// Failed reads, reported as `Failed` rows.
+    pub(super) failures: Vec<mcp_tester::TestResult>,
 }
 
 /// Walk `result.contents` and return the first text-bearing body, capped at

@@ -559,3 +559,13 @@ Check `resources/read` returns `_meta.ui.resourceUri` (required by Claude Deskto
 
 - **ext-apps SDK (widget):** `npm install @modelcontextprotocol/ext-apps` ([GitHub](https://github.com/modelcontextprotocol/ext-apps))
 - **PMCP SDK (server):** `cargo add pmcp --features mcp-apps` ([crates.io](https://crates.io/crates/pmcp))
+
+---
+
+## Visual Testing
+
+Protocol checks prove the widget is wired up; they do not prove it works for a
+user. [Visual Testing for MCP Apps](ch12-5-01-visual-testing.md) shows how to
+turn a prose test into a scenario that `cargo pmcp test run` drives in a real
+browser against mcp-preview, checking what the widget draws, the states it
+passes through and the messages it sends to the host.

@@ -235,7 +235,7 @@ impl WidgetCSP {
 /// let meta = WidgetMeta::new()
 ///     .resource_uri("ui://chess/board.html")
 ///     .prefers_border(true)
-///     .domain("https://chatgpt.com")
+///     .domain("https://chess.example.com") // the app's own origin
 ///     .description("Interactive chess board")
 ///     .csp(WidgetCSP::new().connect("https://api.chess.com"))
 ///     .to_meta_map();
@@ -262,11 +262,15 @@ pub struct WidgetMeta {
     )]
     pub prefers_border: Option<bool>,
 
-    /// Dedicated origin for the widget.
+    /// The app's own domain, as an `https://` origin such as
+    /// `https://app.example.com`.
     ///
-    /// When set, ChatGPT renders the widget under
-    /// `<domain>.web-sandbox.oaiusercontent.com`, enabling features
-    /// like API key allowlists and fullscreen punch-out.
+    /// `ChatGPT` requires it on the widget resource of a plugin submitted with
+    /// UI, and uses it for features such as **Open in app** and link handling.
+    /// It does not choose the widget's sandbox origin: `ChatGPT` derives that
+    /// from a hash of the exact MCP server URL
+    /// (`https://mcp-endpoint-<hash>.web-sandbox.oaiusercontent.com`). Do not
+    /// set it to that generated origin.
     #[serde(
         rename = "openai/widgetDomain",
         skip_serializing_if = "Option::is_none"
@@ -309,8 +313,26 @@ impl WidgetMeta {
     }
 
     /// Set widget domain for dedicated origin.
+    ///
+    /// `OpenAI`'s plugin reference requires this (the app's own `https`
+    /// origin) on the resource contents of a published plugin with UI. On a
+    /// tool that names its widget with `ui.resourceUri`, the server serves it
+    /// on that widget's `resources/read` contents as `openai/widgetDomain`,
+    /// and leaves it off `tools/list`. `ChatGptAdapter` carries it too. See
+    /// [`CHATGPT_RESOURCE_CONTENTS_KEYS`](crate::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS)
+    /// and [`widget_domain_problem`](crate::types::ui::widget_domain_problem).
+    ///
+    /// A value that is not such an origin is kept, with a warning logged.
     pub fn domain(mut self, domain: impl Into<String>) -> Self {
-        self.domain = Some(domain.into());
+        let domain = domain.into();
+        if let Some(problem) = crate::types::ui::widget_domain_problem(&domain) {
+            tracing::warn!(
+                domain = %domain,
+                "widget domain {problem}; OpenAI requires the app's own https origin, \
+                 such as https://app.example.com"
+            );
+        }
+        self.domain = Some(domain);
         self
     }
 
@@ -1093,12 +1115,12 @@ mod tests {
     fn test_widget_meta_builder() {
         let meta = WidgetMeta::new()
             .prefers_border(true)
-            .domain("https://chatgpt.com")
+            .domain("https://chess.example.com")
             .description("Test widget")
             .csp(WidgetCSP::new().connect("https://api.example.com"));
 
         assert_eq!(meta.prefers_border, Some(true));
-        assert_eq!(meta.domain, Some("https://chatgpt.com".to_string()));
+        assert_eq!(meta.domain, Some("https://chess.example.com".to_string()));
         assert_eq!(meta.description, Some("Test widget".to_string()));
         assert!(meta.csp.is_some());
     }

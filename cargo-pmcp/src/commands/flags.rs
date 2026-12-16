@@ -5,7 +5,27 @@
 
 use anyhow::Result;
 use clap::{Args, ValueEnum};
+use pmcp::client::auth::IssuerMismatchPolicy;
 use std::fmt;
+
+/// Help text for `--oauth-trust-declared-issuer`, shared by `auth login` and
+/// every command that flattens [`AuthFlags`] so the two can never disagree.
+pub const TRUST_DECLARED_ISSUER_HELP: &str = "Accept an OAuth discovery document whose `issuer` \
+     differs from the origin it was fetched from, for an OAuth proxy (such as pmcp.run) that \
+     serves its endpoints on the MCP server's own host but declares its upstream identity \
+     provider's issuer. This relaxes RFC 8414 section 3.3 for that origin only: the \
+     authorization, token, registration and device endpoints must still all be on it, or the \
+     login is refused. Off by default, and deliberately not settable from an environment \
+     variable.";
+
+/// The SDK discovery policy for the `--oauth-trust-declared-issuer` flag value.
+pub const fn issuer_mismatch_policy_for(trust_declared_issuer: bool) -> IssuerMismatchPolicy {
+    if trust_declared_issuer {
+        IssuerMismatchPolicy::AcceptDeclared
+    } else {
+        IssuerMismatchPolicy::Strict
+    }
+}
 
 /// Output format for commands that support structured output.
 ///
@@ -93,6 +113,10 @@ pub enum AuthMethod {
         no_cache: bool,
         /// Localhost port for the OAuth redirect callback.
         redirect_port: u16,
+        /// Accept a mismatched declared issuer whose endpoints are all on the
+        /// discovery origin (`--oauth-trust-declared-issuer`). See
+        /// [`issuer_mismatch_policy_for`].
+        trust_declared_issuer: bool,
     },
 }
 
@@ -129,6 +153,14 @@ pub struct AuthFlags {
     /// Localhost port for the OAuth redirect callback.
     #[arg(long, env = "MCP_OAUTH_REDIRECT_PORT", default_value = "8080")]
     pub oauth_redirect_port: u16,
+
+    // Deliberately NO `env = ...` binding, unlike the sibling flags above, for
+    // the reason recorded on `LoginArgs::oauth_trust_declared_issuer`: this
+    // flag relaxes the OAuth mix-up defence, and a variable set once in CI or
+    // a shell profile would relax it invisibly for every command in that
+    // environment. Asserted by `auth_flags_trust_declared_issuer_has_no_env_binding`.
+    #[arg(long, help = TRUST_DECLARED_ISSUER_HELP)]
+    pub oauth_trust_declared_issuer: bool,
 }
 
 impl AuthFlags {
@@ -151,6 +183,7 @@ impl AuthFlags {
                     .unwrap_or_else(|| vec!["openid".to_string()]),
                 no_cache: self.oauth_no_cache,
                 redirect_port: self.oauth_redirect_port,
+                trust_declared_issuer: self.oauth_trust_declared_issuer,
             };
         }
         AuthMethod::None
@@ -179,6 +212,7 @@ mod tests {
             oauth_scopes: None,
             oauth_no_cache: false,
             oauth_redirect_port: 8080,
+            oauth_trust_declared_issuer: false,
         };
         assert_eq!(flags.resolve(), AuthMethod::None);
     }
@@ -192,6 +226,7 @@ mod tests {
             oauth_scopes: None,
             oauth_no_cache: false,
             oauth_redirect_port: 8080,
+            oauth_trust_declared_issuer: false,
         };
         assert_eq!(
             flags.resolve(),
@@ -208,6 +243,7 @@ mod tests {
             oauth_scopes: Some(vec!["read".to_string(), "write".to_string()]),
             oauth_no_cache: false,
             oauth_redirect_port: 9090,
+            oauth_trust_declared_issuer: false,
         };
         assert_eq!(
             flags.resolve(),
@@ -217,6 +253,7 @@ mod tests {
                 scopes: vec!["read".to_string(), "write".to_string()],
                 no_cache: false,
                 redirect_port: 9090,
+                trust_declared_issuer: false,
             }
         );
     }
@@ -230,6 +267,7 @@ mod tests {
             oauth_scopes: None,
             oauth_no_cache: false,
             oauth_redirect_port: 8080,
+            oauth_trust_declared_issuer: false,
         };
         assert_eq!(
             flags.resolve(),
@@ -239,6 +277,7 @@ mod tests {
                 scopes: vec!["openid".to_string()],
                 no_cache: false,
                 redirect_port: 8080,
+                trust_declared_issuer: false,
             }
         );
     }
@@ -252,6 +291,7 @@ mod tests {
             oauth_scopes: Some(vec!["profile".to_string(), "email".to_string()]),
             oauth_no_cache: false,
             oauth_redirect_port: 8080,
+            oauth_trust_declared_issuer: false,
         };
         let method = flags.resolve();
         match method {
@@ -271,12 +311,25 @@ mod tests {
             oauth_scopes: None,
             oauth_no_cache: true,
             oauth_redirect_port: 8080,
+            oauth_trust_declared_issuer: false,
         };
         let method = flags.resolve();
         match method {
             AuthMethod::OAuth { no_cache, .. } => assert!(no_cache),
             other => panic!("Expected OAuth variant, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn issuer_mismatch_policy_for_trust_declared_issuer_maps_both_ways() {
+        assert_eq!(
+            issuer_mismatch_policy_for(false),
+            IssuerMismatchPolicy::Strict
+        );
+        assert_eq!(
+            issuer_mismatch_policy_for(true),
+            IssuerMismatchPolicy::AcceptDeclared
+        );
     }
 
     #[test]
@@ -291,6 +344,64 @@ mod tests {
         assert!(
             result.is_err(),
             "Expected clap parse error for conflicting --api-key and --oauth-client-id"
+        );
+    }
+
+    #[test]
+    fn auth_flags_trust_declared_issuer_defaults_off() {
+        let cli = TestCli::try_parse_from(["test-cli"]).expect("parses");
+        assert!(!cli.auth.oauth_trust_declared_issuer);
+    }
+
+    #[test]
+    fn auth_flags_trust_declared_issuer_propagates_into_auth_method_oauth() {
+        let on = TestCli::try_parse_from([
+            "test-cli",
+            "--oauth-client-id",
+            "c",
+            "--oauth-trust-declared-issuer",
+        ])
+        .expect("parses");
+        match on.auth.resolve() {
+            AuthMethod::OAuth {
+                trust_declared_issuer,
+                ..
+            } => assert!(trust_declared_issuer),
+            other => panic!("Expected OAuth variant, got {other:?}"),
+        }
+
+        let off = TestCli::try_parse_from(["test-cli", "--oauth-client-id", "c"]).expect("parses");
+        match off.auth.resolve() {
+            AuthMethod::OAuth {
+                trust_declared_issuer,
+                ..
+            } => assert!(!trust_declared_issuer),
+            other => panic!("Expected OAuth variant, got {other:?}"),
+        }
+    }
+
+    /// Same introspection as the `auth login` test, with the `oauth_issuer`
+    /// positive control proving the probe can see an env binding at all.
+    #[test]
+    fn auth_flags_trust_declared_issuer_has_no_env_binding() {
+        let command = AuthFlags::augment_args(clap::Command::new("t"));
+        let arg = |id: &str| {
+            command
+                .get_arguments()
+                .find(|arg| arg.get_id() == id)
+                .unwrap_or_else(|| panic!("argument {id} exists"))
+                .clone()
+        };
+
+        let trust = arg("oauth_trust_declared_issuer");
+        assert_eq!(trust.get_env(), None);
+        let help = trust.get_help().expect("help text").to_string();
+        assert!(help.contains("RFC 8414"), "{help}");
+        assert!(help.contains("origin"), "{help}");
+
+        assert_eq!(
+            arg("oauth_issuer").get_env(),
+            Some(std::ffi::OsStr::new("MCP_OAUTH_ISSUER"))
         );
     }
 }

@@ -74,7 +74,14 @@ pub struct ToolInfo {
 }
 
 /// Tool call result
+///
+/// `success` reports the transport: `true` whenever the server answered with a
+/// JSON-RPC success envelope, including one that carries `isError: true`.
+/// `success: false` means a transport or JSON-RPC failure, described by `error`.
+/// A tool-level failure travels in `is_error` (serialized as `isError`, and
+/// omitted when false), with the server's text in `content`.
 #[derive(Debug, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolCallResult {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,6 +92,41 @@ pub struct ToolCallResult {
     pub structured_content: Option<Value>,
     #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
+    /// The server's `isError` flag on a tool result (MCP `CallToolResult.isError`).
+    #[serde(
+        rename = "isError",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_error: bool,
+}
+
+/// Build a [`ToolCallResult`] from the `result` of a JSON-RPC success envelope
+/// for `tools/call`.
+///
+/// The result is a transport success (`success: true`) even when the server set
+/// `isError: true`; that flag is carried in `is_error` so the host can show the
+/// tool's error text instead of reporting success.
+fn tool_call_result_from_value(value: &Value) -> ToolCallResult {
+    let content: Vec<ContentItem> = serde_json::from_value(
+        value
+            .get("content")
+            .cloned()
+            .unwrap_or(Value::Array(vec![])),
+    )
+    .unwrap_or_default();
+
+    ToolCallResult {
+        success: true,
+        content: Some(content),
+        error: None,
+        structured_content: value.get("structuredContent").cloned(),
+        meta: value.get("_meta").cloned(),
+        is_error: value
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    }
 }
 
 /// Content item in tool response
@@ -245,7 +287,8 @@ impl std::fmt::Display for McpRequestError {
 impl std::error::Error for McpRequestError {}
 
 pub struct McpProxy {
-    base_url: String,
+    /// The MCP server URL; `None` when no server is configured (G-130-R3-03)
+    base_url: Option<String>,
     client: reqwest::Client,
     request_id: AtomicU64,
     session: RwLock<Option<SessionInfo>>,
@@ -257,16 +300,21 @@ impl McpProxy {
     // Public API for consumers that don't need auth
     #[allow(dead_code)]
     pub fn new(base_url: &str) -> Self {
-        Self::new_with_auth(base_url, None)
+        Self::new_with_auth(Some(base_url), None)
     }
 
     /// Create a new MCP proxy with an optional `Authorization` header value.
     ///
-    /// When `auth_header` is `Some`, it is attached to every outbound request
-    /// (initialize, JSON-RPC calls, notifications, raw forwards).
-    pub fn new_with_auth(base_url: &str, auth_header: Option<String>) -> Self {
+    /// `base_url` is `None` when no MCP server is configured; an empty URL
+    /// counts as none. When `auth_header` is `Some`, it is attached to every
+    /// outbound request (initialize, JSON-RPC calls, notifications, raw
+    /// forwards).
+    pub fn new_with_auth(base_url: Option<&str>, auth_header: Option<String>) -> Self {
         Self {
-            base_url: base_url.trim_end_matches('/').to_string(),
+            base_url: base_url
+                .map(|url| url.trim_end_matches('/'))
+                .filter(|url| !url.is_empty())
+                .map(str::to_string),
             client: reqwest::Client::new(),
             request_id: AtomicU64::new(1),
             session: RwLock::new(None),
@@ -297,16 +345,28 @@ impl McpProxy {
     /// Build a base POST request with standard MCP headers.
     ///
     /// When an auth header is configured, it is attached automatically.
-    fn mcp_post(&self) -> reqwest::RequestBuilder {
+    ///
+    /// The one chokepoint every server call goes through: with no MCP server
+    /// configured (`cargo pmcp preview --widgets-dir` or `--scenarios`
+    /// without a URL, G-130-R3-03, T-130-112) it refuses with `no MCP server
+    /// configured` before any request is built, so a server-less preview
+    /// makes no network request at all, rather than posting to a relative or
+    /// default URL.
+    fn mcp_post(&self) -> Result<reqwest::RequestBuilder, McpRequestError> {
+        let Some(base_url) = self.base_url.as_deref() else {
+            return Err(McpRequestError::Other(anyhow::anyhow!(
+                "no MCP server configured"
+            )));
+        };
         let mut builder = self
             .client
-            .post(&self.base_url)
+            .post(base_url)
             .header("Accept", "application/json, text/event-stream")
             .header("Content-Type", "application/json");
         if let Some(ref auth) = *self.auth_header.read() {
             builder = builder.header("Authorization", auth.clone());
         }
-        builder
+        Ok(builder)
     }
 
     /// Attach the stored session ID header to a request builder, if available.
@@ -362,7 +422,7 @@ impl McpProxy {
             id: self.next_id(),
         };
 
-        let response = check_response(self.mcp_post().json(&request_body).send().await?).await?;
+        let response = check_response(self.mcp_post()?.json(&request_body).send().await?).await?;
 
         let session_id = extract_header(response.headers(), MCP_SESSION_ID);
 
@@ -409,7 +469,9 @@ impl McpProxy {
             id: self.next_id(),
         };
 
-        let req_builder = self.attach_session_id(self.mcp_post().json(&request)).await;
+        let req_builder = self
+            .attach_session_id(self.mcp_post()?.json(&request))
+            .await;
         let response = req_builder
             .send()
             .await
@@ -440,7 +502,7 @@ impl McpProxy {
         };
 
         let req_builder = self
-            .attach_session_id(self.mcp_post().json(&notification))
+            .attach_session_id(self.mcp_post()?.json(&notification))
             .await;
         let _ = req_builder.send().await;
         Ok(())
@@ -499,26 +561,7 @@ impl McpProxy {
         let result = self.send_request("tools/call", Some(params)).await;
 
         match result {
-            Ok(value) => {
-                let content: Vec<ContentItem> = serde_json::from_value(
-                    value
-                        .get("content")
-                        .cloned()
-                        .unwrap_or(Value::Array(vec![])),
-                )
-                .unwrap_or_default();
-
-                let meta = value.get("_meta").cloned();
-                let structured_content = value.get("structuredContent").cloned();
-
-                Ok(ToolCallResult {
-                    success: true,
-                    content: Some(content),
-                    error: None,
-                    structured_content,
-                    meta,
-                })
-            },
+            Ok(value) => Ok(tool_call_result_from_value(&value)),
             Err(McpRequestError::AuthRequired(status, body)) => {
                 Err(McpRequestError::AuthRequired(status, body))
             },
@@ -528,6 +571,7 @@ impl McpProxy {
                 error: Some(e.to_string()),
                 structured_content: None,
                 meta: None,
+                is_error: false,
             }),
         }
     }
@@ -593,7 +637,7 @@ impl McpProxy {
         session_id: Option<&str>,
         protocol_version: Option<&str>,
     ) -> Result<RawForwardResult, McpRequestError> {
-        let mut req_builder = self.mcp_post().body(body);
+        let mut req_builder = self.mcp_post()?.body(body);
 
         // Forward MCP session headers from the WASM client
         if let Some(sid) = session_id {
@@ -622,5 +666,98 @@ impl McpProxy {
             session_id,
             protocol_version,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// G-130-R3-03, T-130-112 (130-29): with no MCP server configured (an
+    /// empty URL) every server call is refused with `no MCP server
+    /// configured` before any request is built; a configured but dead URL
+    /// fails differently, with a connection error (positive control: the
+    /// refusal is the empty-URL branch, not any failure).
+    #[tokio::test]
+    async fn proxy_without_url_refuses_without_network() {
+        let none = McpProxy::new("");
+        let refusals = [
+            none.list_tools().await.map(|_| ()),
+            none.list_resources().await.map(|_| ()),
+            none.call_tool("t", json!({})).await.map(|_| ()),
+            none.read_resource("ui://app/x").await.map(|_| ()),
+            none.forward_raw("{}".into(), None, None).await.map(|_| ()),
+        ];
+        for refusal in refusals {
+            let err = refusal.expect_err("an empty URL is refused");
+            assert!(
+                matches!(err, McpRequestError::Other(_)),
+                "a plain refusal, not an auth status: {err}"
+            );
+            assert_eq!(err.to_string(), "no MCP server configured");
+        }
+        assert!(!none.is_connected().await, "no session was set up");
+        assert!(
+            none.send_notification("notifications/initialized")
+                .await
+                .is_err(),
+            "a notification is refused too"
+        );
+
+        let dead = McpProxy::new("http://127.0.0.1:9/mcp");
+        let err = dead.list_tools().await.expect_err("nothing answers port 9");
+        let text = err.to_string();
+        assert!(!text.is_empty(), "positive control: an error is reported");
+        assert!(
+            !text.contains("no MCP server configured"),
+            "a configured URL is tried, so it fails with a connection error: {text}"
+        );
+    }
+
+    #[test]
+    fn proxy_tool_call_result_carries_is_error() {
+        let result = tool_call_result_from_value(&json!({
+            "content": [{ "type": "text", "text": "queue service unavailable" }],
+            "isError": true
+        }));
+        assert!(
+            result.success,
+            "a JSON-RPC success envelope is a transport success"
+        );
+        assert!(result.is_error, "the tool error must travel in isError");
+        let content = result.content.as_deref().unwrap_or_default();
+        assert_eq!(content.len(), 1);
+        assert_eq!(
+            content[0].text.as_deref(),
+            Some("queue service unavailable")
+        );
+
+        let wire = serde_json::to_value(&result).expect("serialize");
+        assert_eq!(wire["isError"], json!(true));
+        assert_eq!(wire["success"], json!(true));
+    }
+
+    #[test]
+    fn proxy_tool_call_result_omits_is_error_when_false() {
+        let result = tool_call_result_from_value(&json!({
+            "content": [{ "type": "text", "text": "ok" }],
+            "structuredContent": { "n": 1 },
+            "_meta": { "k": "v" }
+        }));
+        assert!(result.success);
+        assert!(!result.is_error);
+        assert_eq!(result.structured_content, Some(json!({ "n": 1 })));
+        assert_eq!(result.meta, Some(json!({ "k": "v" })));
+
+        let wire = serde_json::to_value(&result).expect("serialize");
+        let object = wire.as_object().expect("object");
+        assert!(object.contains_key("success"), "positive control");
+        assert!(
+            !object.contains_key("isError"),
+            "isError must be omitted when false: {wire}"
+        );
+
+        let explicit_false = tool_call_result_from_value(&json!({ "isError": false }));
+        assert!(!explicit_false.is_error);
     }
 }

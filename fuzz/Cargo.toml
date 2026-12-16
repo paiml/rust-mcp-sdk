@@ -26,6 +26,10 @@ tokio = { version = "1.0", features = ["full"] }
 async-trait = "0.1"
 pmcp-macros-support = { path = "../crates/pmcp-macros-support" }
 syn = { version = "2", features = ["full", "parsing", "extra-traits"] }
+# Phase 130-10 (VIS-22): the YAML parser `visual_scenario_parser` hands its
+# input to. Same crate and major version mcp-tester itself parses scenarios
+# with (crates/mcp-tester/Cargo.toml), so it adds no new crate to the graph.
+serde_yaml = "0.9"
 
 [dependencies.pmcp]
 path = ".."
@@ -416,6 +420,30 @@ bench = false
 [[bin]]
 name = "fuzz_placeholder_pattern_redos"
 path = "fuzz_targets/fuzz_placeholder_pattern_redos.rs"
+test = false
+doc = false
+bench = false
+
+# Phase 130-10 (VIS-22, CLAUDE.md ALWAYS/FUZZ): the VISUAL SCENARIO surface —
+# `serde_yaml` into `mcp_tester::TestScenario`, `validate()`, named-selector
+# resolution (`visual_core::resolve_selector`), evidence path slugs
+# (`visual_core::path_slug`), `${...}` interpolation in both substitution modes,
+# and arbitrary assertion paths through `get_value_at_path` and
+# `evaluate_assertion`. Every one of those runs on author-supplied text before a
+# browser is involved.
+#
+# Registration plus ONE dependency: it reuses the existing
+# `[dependencies.mcp-tester]` entry above (default features, so no browser crate
+# is linked) and adds only `serde_yaml`. Declaring mcp-tester a second time
+# would be a duplicate TOML key and the whole fuzz crate would stop loading.
+#
+# Seeded from `corpus/visual_scenario_parser/` (see its README and the
+# `.gitignore` exception). In `.github/workflows/fuzz.yml`'s matrix AND in
+# `make test-fuzz-strict` (FUZZ_STRICT_TARGETS), which `make quality-gate`
+# chains, so a crash fails the gate.
+[[bin]]
+name = "visual_scenario_parser"
+path = "fuzz_targets/visual_scenario_parser.rs"
 test = false
 doc = false
 bench = false

@@ -27,7 +27,9 @@ use tokio::sync::oneshot;
 use tokio::time::sleep;
 use url::Url;
 
-use crate::client::auth::{AuthorizationServerExtras, OidcDiscoveryClient, TokenExchangeClient};
+use crate::client::auth::{
+    AuthorizationServerExtras, IssuerMismatchPolicy, OidcDiscoveryClient, TokenExchangeClient,
+};
 use crate::client::http_middleware::HttpMiddlewareChain;
 use crate::client::oauth_middleware::{BearerToken, OAuthClientMiddleware};
 use crate::error::{Error, Result};
@@ -815,6 +817,15 @@ pub struct OAuthHelper {
     /// [`Interactivity::Interactive`] is the default, so no existing caller
     /// changes behaviour.
     interactivity: Interactivity,
+    /// What discovery does with a document whose `issuer` differs from the
+    /// anchor.
+    ///
+    /// A PRIVATE field rather than an [`OAuthConfig`] field for the reason
+    /// `iss_validation` above records: `OAuthConfig` is public, all-pub-field
+    /// and not `#[non_exhaustive]`, so a new field there is a MAJOR break.
+    /// [`IssuerMismatchPolicy::Strict`] is the default, so no existing caller
+    /// changes behaviour.
+    issuer_mismatch: IssuerMismatchPolicy,
 }
 
 impl OAuthHelper {
@@ -838,6 +849,7 @@ impl OAuthHelper {
             account_scope: String::new(),
             legacy_cache_warned: Once::new(),
             interactivity: Interactivity::Interactive,
+            issuer_mismatch: IssuerMismatchPolicy::Strict,
         })
     }
 
@@ -963,6 +975,47 @@ impl OAuthHelper {
     #[must_use]
     pub fn with_iss_validation(mut self, presence: IssPresence) -> Self {
         self.iss_validation = Some(presence);
+        self
+    }
+
+    /// Choose what OAuth discovery does with a document whose `issuer` differs
+    /// from the issuer the discovery URL was built from.
+    ///
+    /// The default is [`IssuerMismatchPolicy::Strict`]: RFC 8414 section 3.3,
+    /// unchanged. [`IssuerMismatchPolicy::AcceptDeclared`] is for an OAuth proxy
+    /// (pmcp.run in front of Amazon Cognito, for example) that serves its
+    /// endpoints on the MCP server's own origin but declares its upstream
+    /// provider's issuer: such a document is accepted, with a warning, only when
+    /// every endpoint this helper contacts is on the discovery fetch origin and
+    /// the declared issuer is a valid issuer identifier. The declared issuer
+    /// then anchors RFC 9207 `iss` validation and keys stored credentials.
+    ///
+    /// This governs discovery only. It applies to both the derived-issuer route
+    /// and an explicitly-configured issuer.
+    ///
+    /// This is an inherent builder method rather than an [`OAuthConfig`] field
+    /// because that struct is exhaustively constructible downstream and gaining
+    /// a field would be a MAJOR semver break.
+    ///
+    /// # Examples
+    ///
+    /// ```rust,no_run
+    /// use pmcp::client::auth::IssuerMismatchPolicy;
+    /// use pmcp::client::oauth::{OAuthConfig, OAuthHelper};
+    ///
+    /// # fn example() -> pmcp::Result<()> {
+    /// let helper = OAuthHelper::new(OAuthConfig {
+    ///     mcp_server_url: Some("https://mcp.example.com/mcp".to_string()),
+    ///     ..OAuthConfig::default()
+    /// })?
+    /// .with_issuer_mismatch_policy(IssuerMismatchPolicy::AcceptDeclared);
+    /// # let _ = helper;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_issuer_mismatch_policy(mut self, policy: IssuerMismatchPolicy) -> Self {
+        self.issuer_mismatch = policy;
         self
     }
 
@@ -1120,7 +1173,10 @@ impl OAuthHelper {
     ///
     /// `issuer` must be the issuer the authorization server published in its OWN
     /// discovery document — the same value AUTH-01 uses as its RFC 9207 anchor —
-    /// and never `config.issuer`, which is a user-typed discovery seed.
+    /// and never `config.issuer`, which is a user-typed discovery seed. That
+    /// value was either validated against the discovery anchor or, under the
+    /// [`IssuerMismatchPolicy::AcceptDeclared`] opt-in, accepted only because
+    /// every endpoint this helper contacts is on the discovery fetch origin.
     fn credential_key(&self, issuer: &str, server_key: &str) -> CredentialKey {
         CredentialKey::new(issuer, self.account_scope.as_str(), server_key)
     }
@@ -1718,7 +1774,8 @@ impl OAuthHelper {
     ) -> Result<(OidcDiscoveryMetadata, AuthorizationServerExtras)> {
         tracing::info!("Discovering OAuth configuration from {base_url}...");
 
-        let discovery_client = OidcDiscoveryClient::new();
+        let discovery_client =
+            OidcDiscoveryClient::new().with_issuer_mismatch_policy(self.issuer_mismatch);
 
         match discovery_client.discover_with_extras(base_url).await {
             Ok((metadata, extras)) => {
@@ -1770,7 +1827,14 @@ impl OAuthHelper {
                  the value to use:\n\
                  \x20   --oauth-issuer <issuer>        (or MCP_OAUTH_ISSUER=<issuer>)\n\
                  Discovery then runs against that issuer, and the RFC 8414 section 3.3 \
-                 anchor check is applied to it."
+                 anchor check is applied to it.\n\
+                 \n\
+                 If instead the MCP host is an OAuth PROXY that serves its authorization, \
+                 token and registration endpoints on its own origin but declares its \
+                 upstream provider's issuer (for example pmcp.run in front of Amazon \
+                 Cognito), opt in to accepting the declared issuer for that origin only:\n\
+                 \x20   --oauth-trust-declared-issuer  (SDK: OAuthHelper::with_issuer_mismatch_policy(IssuerMismatchPolicy::AcceptDeclared))\n\
+                 Endpoints off that origin are still refused."
             ),
             None => "The issuer above was supplied EXPLICITLY, so discovery ran against it \
                      rather than against a value derived from the MCP server URL, and the \
@@ -2456,7 +2520,9 @@ impl OAuthHelper {
         //
         // The anchor is `metadata.issuer` — the value the authorization server
         // published in its OWN discovery document, validated against the issuer
-        // used to build the discovery URL at fetch time. It is deliberately NOT
+        // used to build the discovery URL at fetch time (or, under the
+        // `IssuerMismatchPolicy::AcceptDeclared` opt-in, accepted only with every
+        // contacted endpoint on the discovery fetch origin). It is deliberately NOT
         // `config.issuer` (a user-typed discovery seed) and not the effective
         // issuer reported to cache consumers: the attack being defended against
         // is "this response came from a different authorization server than the

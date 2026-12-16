@@ -11,6 +11,10 @@
 //! `http-client`, and nothing here constructs an `OAuthHelper`. The narrower
 //! gate means `make lint` (which runs `--features "full" --lib --tests`) also
 //! compiles this file.
+//!
+//! Group F fences the `IssuerMismatchPolicy::AcceptDeclared` opt-in at the
+//! discovery layer: the default stays strict (SPEC-7), and under the opt-in
+//! every contacted endpoint must still be on the fetch origin (SPEC-5).
 
 #![cfg(feature = "http-client")]
 
@@ -535,4 +539,273 @@ async fn discover_returns_exactly_what_the_extras_call_returns_minus_the_extras(
         via_extras.authorization_endpoint
     );
     assert_eq!(via_discover.token_endpoint, via_extras.token_endpoint);
+}
+
+// ---------------------------------------------------------------------------
+// Group F — the IssuerMismatchPolicy::AcceptDeclared opt-in, against the
+// measured pmcp.run document shape
+// ---------------------------------------------------------------------------
+//
+// The issuer here is PATH-LESS (`server.url()`), so candidate 1 is
+// `/.well-known/oauth-authorization-server` and candidate 2
+// `/.well-known/openid-configuration`. Every refusal row mocks candidate 2 with
+// `.expect(0)` and asserts it, proving the refusal is terminal rather than a
+// downgrade to a later candidate.
+
+#[path = "common/event_capture.rs"]
+mod event_capture;
+
+use event_capture::capture_events;
+use pmcp::client::auth::IssuerMismatchPolicy;
+
+const PATHLESS_CANDIDATE_1: &str = "/.well-known/oauth-authorization-server";
+const PATHLESS_CANDIDATE_2: &str = "/.well-known/openid-configuration";
+
+/// The measured Cognito user-pool issuer shape the pmcp.run proxy declares.
+const POOL_ISSUER: &str = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_sjfxWpXiZ";
+
+/// The Cognito hosted-UI domain the measured document puts its uncontacted
+/// endpoints on.
+const HOSTED_DOMAIN: &str = "https://pmcp-tv-guide-example.auth.us-east-1.amazoncognito.com";
+
+/// The live pmcp.run document as measured 2026-12-10: served from the MCP host,
+/// declaring `declared_issuer`, with the authorization, token and registration
+/// endpoints on the MCP host, the userinfo, revocation and end-session
+/// endpoints on the Cognito hosted domain, the JWKS on `cognito-idp`, and no
+/// device authorization endpoint.
+fn measured_pmcp_run_shape(mcp_base: &str, declared_issuer: &str) -> Value {
+    json!({
+        "issuer": declared_issuer,
+        "authorization_endpoint": format!("{mcp_base}/oauth2/authorize"),
+        "token_endpoint": format!("{mcp_base}/oauth2/token"),
+        "registration_endpoint": format!("{mcp_base}/oauth2/register"),
+        "userinfo_endpoint": format!("{HOSTED_DOMAIN}/oauth2/userInfo"),
+        "revocation_endpoint": format!("{HOSTED_DOMAIN}/oauth2/revoke"),
+        "end_session_endpoint": format!("{HOSTED_DOMAIN}/logout"),
+        "jwks_uri": format!("{POOL_ISSUER}/.well-known/jwks.json"),
+        "response_types_supported": ["code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "scopes_supported": ["openid"],
+        "token_endpoint_auth_methods_supported": ["none"],
+        "code_challenge_methods_supported": ["S256"],
+    })
+}
+
+/// Serve `document` on candidate 1 (once), and mock candidate 2 with
+/// `candidate_2_hits` expected requests.
+async fn serve_pathless(
+    server: &mut ServerGuard,
+    document: &Value,
+    candidate_2_hits: usize,
+) -> (Mock, Mock) {
+    let c1 = server
+        .mock("GET", PATHLESS_CANDIDATE_1)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(document.to_string())
+        .expect(1)
+        .create_async()
+        .await;
+    let c2 = server
+        .mock("GET", PATHLESS_CANDIDATE_2)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(document.to_string())
+        .expect(candidate_2_hits)
+        .create_async()
+        .await;
+    (c1, c2)
+}
+
+fn accept_declared_client() -> OidcDiscoveryClient {
+    fast_client().with_issuer_mismatch_policy(IssuerMismatchPolicy::AcceptDeclared)
+}
+
+#[tokio::test]
+async fn accept_declared_accepts_the_measured_pmcp_run_shape_and_warns_naming_both_issuers() {
+    let mut server = Server::new_async().await;
+    let anchor = server.url();
+    let document = measured_pmcp_run_shape(&anchor, POOL_ISSUER);
+    let (_c1, _c2) = serve_pathless(&mut server, &document, 0).await;
+
+    let (captured, _guard) = capture_events();
+    let metadata = accept_declared_client()
+        .discover(&anchor)
+        .await
+        .expect("AcceptDeclared must accept the measured pmcp.run shape");
+
+    assert_eq!(metadata.issuer, POOL_ISSUER);
+    assert_eq!(
+        metadata.authorization_endpoint,
+        format!("{anchor}/oauth2/authorize")
+    );
+    assert_eq!(metadata.token_endpoint, format!("{anchor}/oauth2/token"));
+    assert_eq!(
+        metadata.registration_endpoint.as_deref(),
+        Some(format!("{anchor}/oauth2/register").as_str())
+    );
+
+    let naming_both = captured
+        .warnings()
+        .iter()
+        .filter(|message| message.contains(&anchor) && message.contains(POOL_ISSUER))
+        .count();
+    assert_eq!(
+        naming_both,
+        1,
+        "exactly one warning must name both issuers; got {:?}",
+        captured.warnings()
+    );
+}
+
+#[tokio::test]
+async fn accept_declared_default_and_explicit_strict_refuse_the_same_document() {
+    for explicit_strict in [false, true] {
+        let mut server = Server::new_async().await;
+        let anchor = server.url();
+        let document = measured_pmcp_run_shape(&anchor, POOL_ISSUER);
+        let (_c1, c2) = serve_pathless(&mut server, &document, 0).await;
+
+        let client = if explicit_strict {
+            fast_client().with_issuer_mismatch_policy(IssuerMismatchPolicy::Strict)
+        } else {
+            fast_client()
+        };
+        let error = client
+            .discover(&anchor)
+            .await
+            .expect_err("without the opt-in the measured shape must be refused");
+
+        let text = error.to_string();
+        assert!(text.contains("RFC 8414 section 3.3"), "{text}");
+        assert!(
+            text.contains(&anchor) && text.contains(POOL_ISSUER),
+            "{text}"
+        );
+        c2.assert_async().await;
+    }
+}
+
+#[tokio::test]
+async fn accept_declared_refuses_each_off_origin_contacted_endpoint_terminally() {
+    for field in [
+        "authorization_endpoint",
+        "token_endpoint",
+        "registration_endpoint",
+        "device_authorization_endpoint",
+    ] {
+        let mut server = Server::new_async().await;
+        let anchor = server.url();
+        let mut document = measured_pmcp_run_shape(&anchor, POOL_ISSUER);
+        document[field] = json!(format!("{HOSTED_DOMAIN}/oauth2/{field}"));
+        let (_c1, c2) = serve_pathless(&mut server, &document, 0).await;
+
+        let error = accept_declared_client()
+            .discover(&anchor)
+            .await
+            .expect_err("an off-origin contacted endpoint must be refused");
+
+        let text = error.to_string();
+        assert!(text.contains(field), "{field}: {text}");
+        c2.assert_async().await;
+    }
+}
+
+#[tokio::test]
+async fn accept_declared_leaves_a_matching_issuer_document_exactly_as_strict_does() {
+    // Amazon Cognito's own shape: the issuer matches, the token endpoint is on
+    // another host. A matching document is never subject to the origin guard.
+    for policy in [
+        IssuerMismatchPolicy::Strict,
+        IssuerMismatchPolicy::AcceptDeclared,
+    ] {
+        let mut server = Server::new_async().await;
+        let anchor = server.url();
+        let mut document = measured_pmcp_run_shape(&anchor, &anchor);
+        document["token_endpoint"] = json!(format!("{HOSTED_DOMAIN}/oauth2/token"));
+        let (_c1, _c2) = serve_pathless(&mut server, &document, 0).await;
+
+        let (captured, _guard) = capture_events();
+        let metadata = fast_client()
+            .with_issuer_mismatch_policy(policy)
+            .discover(&anchor)
+            .await
+            .expect("a matching document is accepted under every policy");
+
+        assert_eq!(metadata.issuer, anchor);
+        assert_eq!(
+            metadata.token_endpoint,
+            format!("{HOSTED_DOMAIN}/oauth2/token")
+        );
+        assert!(
+            captured.warnings().is_empty(),
+            "{policy:?}: a matching document must not warn; got {:?}",
+            captured.warnings()
+        );
+    }
+}
+
+/// One malformed-metadata row: its label and the mutation that breaks the
+/// measured document.
+type MalformedRow = (&'static str, fn(&mut Value));
+
+#[tokio::test]
+async fn accept_declared_still_refuses_malformed_security_metadata() {
+    let rows: [MalformedRow; 4] = [
+        ("absent issuer", |document| {
+            document
+                .as_object_mut()
+                .expect("an object")
+                .remove("issuer");
+        }),
+        ("numeric issuer", |document| document["issuer"] = json!(7)),
+        ("string iss flag", |document| {
+            document["authorization_response_iss_parameter_supported"] = json!("true");
+        }),
+        ("non-loopback http declared issuer", |document| {
+            document["issuer"] = json!("http://idp.example");
+        }),
+    ];
+
+    for (row, mutate) in rows {
+        let mut server = Server::new_async().await;
+        let anchor = server.url();
+        let mut document = measured_pmcp_run_shape(&anchor, POOL_ISSUER);
+        mutate(&mut document);
+        let (_c1, c2) = serve_pathless(&mut server, &document, 0).await;
+
+        let error = accept_declared_client()
+            .discover(&anchor)
+            .await
+            .expect_err("malformed security metadata must still be refused");
+        assert!(
+            error.to_string().contains("malformed security metadata"),
+            "{row}: {error}"
+        );
+        c2.assert_async().await;
+    }
+}
+
+#[tokio::test]
+async fn accept_declared_truncates_a_flooding_declared_issuer_in_the_warning() {
+    let mut server = Server::new_async().await;
+    let anchor = server.url();
+    let flood = format!("https://idp.example/{}", "z".repeat(10_000));
+    let document = measured_pmcp_run_shape(&anchor, &flood);
+    let (_c1, _c2) = serve_pathless(&mut server, &document, 0).await;
+
+    let (captured, _guard) = capture_events();
+    let metadata = accept_declared_client()
+        .discover(&anchor)
+        .await
+        .expect("a long but valid declared issuer is accepted");
+    assert_eq!(metadata.issuer, flood);
+
+    let warnings = captured.warnings();
+    let warning = warnings
+        .iter()
+        .find(|message| message.contains("AcceptDeclared"))
+        .expect("the acceptance warning");
+    assert!(warning.len() < 2_000, "{} characters", warning.len());
+    assert!(warning.contains("truncated"), "{warning}");
 }

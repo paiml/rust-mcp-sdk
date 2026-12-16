@@ -1620,6 +1620,11 @@ impl StreamableHttpTransport {
     fn new_internal(config: StreamableHttpTransportConfig, enable_http2: bool) -> Self {
         // Install ring crypto provider explicitly to avoid conflicts with aws-lc-rs
         // in Lambda environments. This is idempotent - safe to call multiple times.
+        //
+        // Why the allow: rustls 0.23.48 deprecates the whole ring provider for lacking
+        // post-quantum key exchange; there is no ring replacement to move to. Moving to
+        // aws-lc-rs is a separate, deliberate change (dependency tree, Lambda builds).
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
         // Create HTTPS connector that supports both HTTP and HTTPS

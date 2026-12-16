@@ -4,6 +4,11 @@ use colored::*;
 use std::time::Duration;
 
 mod app_validator;
+// The binary reaches the assertion helpers only through the scenario executor;
+// the library exports the full public surface. Same two-crate reason as the
+// allow on `era_diff` below: scoped to this module, never crate-wide.
+#[allow(dead_code)]
+mod assertions;
 mod diagnostics;
 // The dual-run pair (Phase 117): `conformance::ConformanceRunner::run_dual`
 // needs both, so the binary must declare them alongside the library barrel.
@@ -21,10 +26,19 @@ mod era_diff;
 mod era_observations;
 mod report;
 mod scenario;
+// The visual execution surface (`execute_reported`, `with_ui_driver`,
+// `with_artifacts`) and the visual_core seam are library entry points: the
+// cargo-pmcp runner drives them, while this binary only reaches the legacy
+// `execute` path and refuses visual files (D-05). Same two-crate reason as the
+// allows on `assertions` and `era_diff`: scoped to these modules, never
+// crate-wide.
+#[allow(dead_code)]
 mod scenario_executor;
 mod scenario_generator;
 mod tester;
 mod validators;
+#[allow(dead_code)]
+mod visual_core;
 
 mod conformance;
 
@@ -256,8 +270,13 @@ enum Commands {
         /// Path to scenario file (YAML or JSON)
         file: String,
 
-        /// Show detailed output for scenario execution
-        #[arg(long, alias = "verbose")]
+        /// Show detailed output for scenario execution (the global
+        /// `--verbose` also turns it on)
+        //
+        // Why no `alias = "verbose"`: it collided with the global `-v/--verbose`
+        // flag, and clap's debug assertions panic on the duplicate long name, so
+        // every debug build of `mcp-tester scenario` aborted before parsing.
+        #[arg(long)]
         detailed: bool,
     },
 
@@ -505,20 +524,7 @@ async fn dispatch_command(cli: &Cli, oauth_config: OAuthConfigTuple) -> Result<T
             url,
             file,
             detailed,
-        } => {
-            let oauth = create_oauth_from_config(url, &oauth_config).await?;
-            run_scenario(
-                url,
-                file,
-                *detailed,
-                cli.timeout,
-                cli.insecure,
-                cli.api_key.as_deref(),
-                cli.transport.as_deref(),
-                oauth.clone(),
-            )
-            .await
-        },
+        } => run_scenario_command(cli, url, file, *detailed, &oauth_config).await,
         Commands::Apps {
             url,
             mode,
@@ -1283,8 +1289,32 @@ async fn run_apps_validation(
     }
 
     // Run validation
-    let validator = AppValidator::new(validation_mode, tool_filter);
-    let results = validator.validate_tools(&tools, &resources);
+    let validator = AppValidator::new(validation_mode, tool_filter.clone());
+    let mut results = validator.validate_tools(&tools, &resources);
+
+    // ChatGPT reads the widget domain and CSP from resources/read CONTENTS.
+    if validation_mode == AppValidationMode::ChatGpt {
+        let uris: std::collections::BTreeSet<String> = tools
+            .iter()
+            .filter(|t| match tool_filter.as_deref() {
+                Some(name) => t.name == name,
+                None => AppValidator::is_app_capable(t),
+            })
+            .filter_map(AppValidator::extract_resource_uri)
+            .collect();
+        let mut widgets = Vec::with_capacity(uris.len());
+        for uri in uris {
+            // A failed read is reported as missing keys on that URI.
+            let meta = tester
+                .read_resource(&uri)
+                .await
+                .ok()
+                .and_then(|r| AppValidator::widget_contents_meta(&r));
+            widgets.push((uri, meta));
+        }
+        results.extend(validator.validate_widget_contents(&widgets));
+        results.extend(validator.widget_origin_result(url));
+    }
 
     let mut report = TestReport::new();
     for result in results {
@@ -1298,10 +1328,47 @@ async fn run_apps_validation(
     Ok(report)
 }
 
+/// The `scenario` subcommand: load (and, for a visual scenario, refuse) the
+/// file BEFORE any OAuth discovery or server connection, so D-05 refuses
+/// before step 1 without touching the network.
+async fn run_scenario_command(
+    cli: &Cli,
+    url: &str,
+    file: &str,
+    detailed: bool,
+    oauth_config: &OAuthConfigTuple,
+) -> Result<TestReport> {
+    let scenario = load_scenario_for_this_build(file)?;
+    let oauth = create_oauth_from_config(url, oauth_config).await?;
+    run_scenario(
+        url,
+        scenario,
+        detailed || cli.verbose > 0,
+        cli.timeout,
+        cli.insecure,
+        cli.api_key.as_deref(),
+        cli.transport.as_deref(),
+        oauth,
+    )
+    .await
+}
+
+/// Load a scenario file and refuse it when it has UI steps (D-05): this
+/// binary has no browser driver, and refusing here means no connection is
+/// ever opened for a scenario it cannot run.
+fn load_scenario_for_this_build(file: &str) -> Result<scenario::TestScenario> {
+    let scenario =
+        scenario::TestScenario::from_file(file).context("Failed to load scenario file")?;
+    if let Some(msg) = scenario.ui_refusal_message() {
+        anyhow::bail!(msg);
+    }
+    Ok(scenario)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_scenario(
     url: &str,
-    file: &str,
+    scenario: scenario::TestScenario,
     verbose: bool,
     timeout: u64,
     insecure: bool,
@@ -1309,7 +1376,6 @@ async fn run_scenario(
     transport: Option<&str>,
     oauth_middleware: Option<std::sync::Arc<pmcp::client::http_middleware::HttpMiddlewareChain>>,
 ) -> Result<TestReport> {
-    use scenario::TestScenario;
     use scenario_executor::ScenarioExecutor;
 
     let mut tester = ServerTester::new(
@@ -1327,10 +1393,6 @@ async fn run_scenario(
         return Ok(init_report);
     }
 
-    // Load the scenario file
-    // No unconditional prints to keep JSON/minimal output clean
-    let scenario = TestScenario::from_file(file).context("Failed to load scenario file")?;
-
     // Execute the scenario
     let mut executor = ScenarioExecutor::new(&mut tester, verbose);
     let scenario_result = executor.execute(scenario).await?;
@@ -1339,19 +1401,7 @@ async fn run_scenario(
     let mut report = TestReport::new();
 
     for step_result in scenario_result.step_results {
-        let test_result = crate::report::TestResult {
-            name: step_result.step_name,
-            category: crate::report::TestCategory::Tools,
-            status: if step_result.success {
-                crate::report::TestStatus::Passed
-            } else {
-                crate::report::TestStatus::Failed
-            },
-            duration: step_result.duration,
-            error: step_result.error,
-            details: step_result.response.map(|r| r.to_string()),
-        };
-        report.add_test(test_result);
+        report.add_test(scenario_step_test_result(step_result));
     }
 
     if let Some(error) = scenario_result.error {
@@ -1366,4 +1416,101 @@ async fn run_scenario(
     }
 
     Ok(report)
+}
+
+/// One scenario step as a report entry: Passed when it succeeded, Skipped when
+/// only a real host can run it (H6), else Failed
+fn scenario_step_test_result(step: scenario::StepResult) -> report::TestResult {
+    let (status, details) = if step.status == Some(visual_core::StepStatus::RealHostOnly) {
+        (
+            report::TestStatus::Skipped,
+            Some("needs a real host: not run on preview".to_string()),
+        )
+    } else if step.success {
+        (
+            report::TestStatus::Passed,
+            step.response.map(|r| r.to_string()),
+        )
+    } else {
+        (
+            report::TestStatus::Failed,
+            step.response.map(|r| r.to_string()),
+        )
+    };
+    report::TestResult {
+        name: step.step_name,
+        category: report::TestCategory::Tools,
+        status,
+        duration: step.duration,
+        error: step.error,
+        details,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn step_result(name: &str, success: bool) -> scenario::StepResult {
+        scenario::StepResult {
+            step_name: name.to_string(),
+            success,
+            duration: Duration::ZERO,
+            response: None,
+            assertion_results: vec![],
+            error: None,
+            status: None,
+            intent: None,
+            hosts: vec![],
+            artifacts: vec![],
+        }
+    }
+
+    /// H6: a step not run because only a real host can run it is Skipped in
+    /// the binary's report, never Failed; passing and failing steps map as before
+    #[test]
+    fn scenario_step_result_maps_real_host_only_to_skipped() {
+        let mut host_only = step_result("judge", false);
+        host_only.status = Some(visual_core::StepStatus::RealHostOnly);
+        host_only.hosts = vec!["chatgpt".to_string()];
+        let skipped = scenario_step_test_result(host_only);
+        assert_eq!(skipped.status, report::TestStatus::Skipped);
+        let text = format!("{:?} {:?}", skipped.details, skipped.error);
+        assert!(text.contains("real host"), "{text}");
+
+        let passed = scenario_step_test_result(step_result("ok", true));
+        assert_eq!(passed.status, report::TestStatus::Passed);
+        let mut failing = step_result("bad", false);
+        failing.error = Some("boom".to_string());
+        let failed = scenario_step_test_result(failing);
+        assert_eq!(failed.status, report::TestStatus::Failed);
+        assert_eq!(failed.error.as_deref(), Some("boom"));
+
+        let mut report = TestReport::new();
+        report.add_test(skipped);
+        assert!(!report.has_failures(), "a skipped step is not a failure");
+    }
+
+    /// clap's own consistency checks (duplicate long names and the like) run
+    /// only in debug builds and only for the subcommand being parsed; asserting
+    /// them here catches a broken flag before any subcommand panics at runtime
+    #[test]
+    fn visual_schema_cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn visual_schema_cli_refuses_visual_file_before_connecting() {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/visual/shortlist-w6-w8.visual.yaml"
+        );
+        let err = load_scenario_for_this_build(fixture).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("ui_open at step 'Show the shortlist'"),
+            "{err}"
+        );
+    }
 }

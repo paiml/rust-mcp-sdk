@@ -308,7 +308,7 @@ cross-references stay valid.**
 7. `pmcp-toolkit-mysql` (depends on pmcp-server-toolkit + sqlx)
 8. `pmcp-toolkit-athena` (depends on pmcp-server-toolkit + aws-sdk-athena)
 9. `pmcp-sql-server` (Shape A pure-config binary; depends on pmcp-server-toolkit + all four connector crates — must publish AFTER items 5–8; no inter-dep with mcp-tester)
-9a. `pmcp-workbook-server` (Shape A pure-config WORKBOOK binary; depends on `pmcp-server-toolkit` with the `workbook` + `http` features — and thus transitively on `pmcp-workbook-runtime` — plus `pmcp`. Must publish AFTER `pmcp-server-toolkit` (item 5) and its `pmcp-workbook-runtime` dep. It is a sibling of `pmcp-sql-server` (item 9) but has NO inter-dependency with the SQL connector crates (items 6–8). Its `mcp-tester` link is only a `[dev-dependencies]` parity-test harness — but that entry carries BOTH `path` and `version`, so it IS retained in the published manifest and must resolve on crates.io at publish time, and this crate publishes BEFORE `mcp-tester` (see the CR-01 note under item 9b). NOTE: `pmcp-workbook-runtime` is NOT a numbered item in this list — it is pulled in only transitively, through `pmcp-server-toolkit`'s `workbook` feature (this binary depends on the toolkit directly, never on the runtime crate), and is published out-of-band by its own Phase 91/92 workbook-runtime release ahead of `pmcp-server-toolkit` (item 5). The release workflow skips already-published crates gracefully, so no numbered slot is required here; just ensure the workbook-runtime tree is published before item 5.)
+9a. `pmcp-workbook-server` (Shape A pure-config WORKBOOK binary; depends on `pmcp-server-toolkit` with the `workbook` + `http` features — and thus transitively on `pmcp-workbook-runtime` — plus `pmcp`. Must publish AFTER `pmcp-server-toolkit` (item 5) and its `pmcp-workbook-runtime` dep. It is a sibling of `pmcp-sql-server` (item 9) but has NO inter-dependency with the SQL connector crates (items 6–8). Its `mcp-tester` link is only a `[dev-dependencies]` parity-test harness — but that entry carries BOTH `path` and `version`, so it IS retained in the published manifest and must resolve on crates.io at publish time. Since Phase 130 (option A, 2026-12-10) `mcp-tester` publishes ahead of this crate and is waited for on the crates.io index, so that requirement resolves even when `mcp-tester` moves; the PHASE-130 region of `scripts/check-release-coverage.sh` fails the build if that order or that wait goes away (see item 10, and the CR-01 note under item 9b for the general rule). NOTE: `pmcp-workbook-runtime` is NOT a numbered item in this list — it is pulled in only transitively, through `pmcp-server-toolkit`'s `workbook` feature (this binary depends on the toolkit directly, never on the runtime crate), and is published out-of-band by its own Phase 91/92 workbook-runtime release ahead of `pmcp-server-toolkit` (item 5). The release workflow skips already-published crates gracefully, so no numbered slot is required here; just ensure the workbook-runtime tree is published before item 5.)
 9b. `pmcp-openapi-server` (Shape A pure-config **OpenAPI** binary — point it at a `config.toml`
    plus an optional OpenAPI spec and it serves a production MCP server with no Rust required).
    Depends on `pmcp` and `pmcp-server-toolkit`, so it must publish AFTER item 5. A sibling of
@@ -339,7 +339,26 @@ cross-references stay valid.**
    checks only that a publish STEP exists per crate, and is blind to
    workspace-excluded crates besides.
 
-10. `mcp-tester` (depends on pmcp)
+10. `mcp-tester` (depends on pmcp). **Moved 2026-12-10 (Phase 130, owner decision
+   option A).** `release.yml` now publishes it after `pmcp` and the leaf crates that
+   follow it (the code-mode pair and the workbook leaves), and BEFORE
+   `pmcp-server-toolkit` (item 5), `pmcp-sql-server` (item 9), `pmcp-openapi-server`
+   (item 9b) and `pmcp-workbook-server` (item 9a). A `Wait for crates.io to index
+   mcp-tester` step follows it, polling the crates.io sparse index until the in-tree
+   version appears. **Why:** those four carry an `mcp-tester` `[dev-dependencies]`
+   entry with BOTH `path` and `version`, which Cargo retains in the published
+   manifest, so it must resolve on crates.io when they publish. Before Phase 130
+   they published ahead of `mcp-tester` and were green only because the pinned
+   version was already published; the 0.9.0 bump would have broken any of them that
+   publishes a new version. The other resolution, option B (make those four
+   dev-dependencies path-only under the CR-01 mechanism, item 9b), was not taken.
+   **Enforced by** the PHASE-130 region of `scripts/check-release-coverage.sh`:
+   `PHASE-130-ORDER` fails unless `pmcp` precedes `mcp-tester` and `mcp-tester`
+   precedes each of the four, and `PHASE-130-WAIT` fails unless the wait step sits
+   between them and polls `index.crates.io`. The gate runs in `make quality-gate`
+   and the CI quality-gate job, and red self-test fixtures prove both diagnostics
+   fire. The number 10 is left in place, like items 2 and 12, so cross-references
+   stay valid; `release.yml` is the authority on position.
 11. `mcp-preview` (depends on widget-utils)
 12. *(slot retired — `cargo-pmcp` moved to item 15a.)* **Corrected 2026-08-23.** This
    list placed `cargo-pmcp` here, ahead of items 13–15, which is the exact ordering
@@ -642,8 +661,10 @@ toolkit plus all three connector crates (and the SQLite feature), so it must pub
 AFTER all of items 5–8; it has no inter-dependency with `mcp-tester` beyond a
 `[dev-dependencies]` parity-test harness entry — but note that entry carries BOTH
 `path` and `version`, so it IS retained in the published manifest and must resolve
-on crates.io at publish time (see the CR-01 note under item 9b). It is safe only
-while the pinned `mcp-tester` version is already published.
+on crates.io at publish time (see the CR-01 note under item 9b). Since Phase 130 it
+resolves on any `mcp-tester` bump: `mcp-tester` publishes, and is waited for on the
+crates.io index, before `pmcp-server-toolkit` and therefore before this crate
+(item 10). The PHASE-130 region of `scripts/check-release-coverage.sh` enforces it.
 
 ### Pre-Flight Checklist
 Before starting a release, verify:
@@ -702,7 +723,12 @@ git checkout -b release/pmcp-vX.Y.Z
 
 # 3. Bump version(s) in Cargo.toml files
 #    - Root Cargo.toml (pmcp version)
-#    - crates/mcp-tester/Cargo.toml (version + pmcp dep version)
+#    - crates/mcp-tester/Cargo.toml (version + pmcp dep version). A semver-
+#      incompatible mcp-tester bump also moves the mcp-tester requirement in its
+#      six dependents: the [dev-dependencies] of pmcp-server-toolkit,
+#      pmcp-sql-server, pmcp-openapi-server and pmcp-workbook-server, and the
+#      [dependencies] of pmcp-server and cargo-pmcp (bump those two crates too).
+#      Release order needs no change since Phase 130 (Workspace Crates item 10).
 #    - crates/mcp-preview/Cargo.toml (version)
 #    - cargo-pmcp/Cargo.toml (version + pmcp, mcp-tester, mcp-preview dep versions)
 
@@ -723,20 +749,31 @@ git tag -a vX.Y.Z -m "pmcp vX.Y.Z - <summary>"
 git push upstream vX.Y.Z
 ```
 
-**⚠ Inherited release risk — bumping `mcp-tester` is not a free move.** Recorded here
-as **standing release risk, not as part of any phase's completion** (Phase 124 measured
-it; PKGR-01 does not close it). **Six** in-repo crates carry an `mcp-tester`
-`[dev-dependencies]` entry with BOTH a `path` and a `version` key, and **four of the six
-publish BEFORE `mcp-tester` itself** (`mcp-tester` at `release.yml:401`;
-`pmcp-server-toolkit` `:263`, `pmcp-sql-server` `:329`, `pmcp-openapi-server` `:344` and
-`pmcp-workbook-server` `:383` all ahead of it; `cargo-pmcp` `:525` and `pmcp-server`
-`:543` safely after). Cargo **retains** a dev-dep carrying a version requirement in the
-published manifest, so those four must resolve `mcp-tester` against crates.io at publish
-time. It is green today only because the pinned `0.8.0` is already published. A future
-`mcp-tester` bump must therefore either leave those four pins alone or resolve the
-ordering in the same change; moving them without doing so fails the release job at
-`pmcp-server-toolkit`, the first of them. The general rule this is an instance of is
-stated in-tree at `crates/pmcp-openapi-server/Cargo.toml:112-119`.
+**Inherited release risk — bumping `mcp-tester` — RESOLVED by Phase 130 (2026-12-10).**
+Phase 124 measured this risk and recorded it as standing; PKGR-01 did not close it.
+**Six** in-repo crates carry an `mcp-tester` requirement with BOTH a `path` and a
+`version` key: four as `[dev-dependencies]` (`pmcp-server-toolkit`, `pmcp-sql-server`,
+`pmcp-openapi-server`, `pmcp-workbook-server`) and two as `[dependencies]`
+(`pmcp-server`, `cargo-pmcp`). Cargo **retains** a dev-dependency carrying a version
+requirement in the published manifest, so the four dev-dependency crates must resolve
+`mcp-tester` against crates.io at publish time. Until Phase 130 all four published
+BEFORE `mcp-tester` and were green only because the pinned `0.8.0` was already
+published; a crate among them publishing a new version against a not-yet-published
+`mcp-tester` would have failed the release job there.
+**How it was resolved:** Phase 130 bumped `mcp-tester` to 0.9.0 and, by owner decision
+option A, moved its `Publish mcp-tester` step in `release.yml` to just after `pmcp` and
+the leaf crates that follow it, ahead of the `Publish pmcp-server-toolkit`,
+`Publish pmcp-sql-server`, `Publish pmcp-openapi-server` and
+`Publish pmcp-workbook-server` steps, and added a `Wait for crates.io to index
+mcp-tester` step that polls the sparse index until the new version is visible.
+`Publish cargo-pmcp` and `Publish pmcp-server` were already after it. **Enforced by**
+the PHASE-130 region of `scripts/check-release-coverage.sh` (`PHASE-130-ORDER`,
+`PHASE-130-WAIT`, `PHASE-130-LOCATE`), which runs in `make quality-gate` and the CI
+quality-gate job; see item 10. A future `mcp-tester` bump therefore moves all six
+requirements in the same change and needs no reordering. The general rule this was an
+instance of (a `[dev-dependencies]` entry carrying both `path` and `version` is
+retained in the published manifest and must resolve on crates.io at publish time) is stated in-tree in
+the "THE GENERAL RULE" comment at `crates/pmcp-openapi-server/Cargo.toml:112`.
 
 ### Why `make quality-gate` (not individual cargo commands)
 CI runs `make quality-gate` which invokes `make lint` with `--features "full"`,

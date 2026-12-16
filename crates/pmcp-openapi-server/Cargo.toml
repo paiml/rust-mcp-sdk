@@ -60,7 +60,7 @@ thiserror = "2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 
 [dev-dependencies]
-mcp-tester = { version = "0.8.0", path = "../mcp-tester" }
+mcp-tester = { version = "0.9.0", path = "../mcp-tester" }
 tempfile = "3"
 serde_json = "1"
 # Why: the SC-1 HTTP smoke test stands up a wiremock REST backend so the
@@ -113,14 +113,18 @@ url = "2.5"
 # `[dev-dependencies]` entry carrying BOTH `path` and `version` is retained in
 # the published manifest and must resolve on crates.io at publish time. It is
 # therefore safe only while the named version is ALREADY published. This is not
-# a `pmcp-package` quirk. Four crates in this workspace still carry
-# `mcp-tester = { version = "0.8.0", path = ... }` while publishing BEFORE
-# `mcp-tester` itself: `pmcp-server-toolkit` (Cargo.toml:192), `pmcp-sql-server`
-# (:57), THIS crate (:63), and `pmcp-workbook-server` (:58). They are green only
-# because 0.8.0 is already on crates.io — the next `mcp-tester` minor bump
-# rewrites all four and the release job dies partway through, after earlier
-# crates have gone irreversibly to crates.io. See deferred item D12 for the
-# generic offline gate that would catch this class before a tag push.
+# a `pmcp-package` quirk. Four crates in this workspace carry
+# `mcp-tester = { version = "0.9.0", path = ... }`: `pmcp-server-toolkit`
+# (Cargo.toml:226), `pmcp-sql-server` (:57), THIS crate (:63), and
+# `pmcp-workbook-server` (:65). Until Phase 130 they published BEFORE
+# `mcp-tester` and were green only because the pinned 0.8.0 was already on
+# crates.io. Phase 130 bumped `mcp-tester` to 0.9.0 and resolved the ordering
+# the other way from `pmcp-package`'s (owner decision option-a): release.yml now
+# publishes `mcp-tester` after `pmcp` and before all four, followed by a
+# `Wait for crates.io to index mcp-tester` step that polls the sparse index, and
+# scripts/check-release-coverage.sh's PHASE-130 region fails the build if that
+# order or that wait goes away. See deferred item D12 for the generic offline
+# gate that would catch this class for crates no named region covers.
 pmcp-package = { path = "../pmcp-package" }
 # Why (Phase 121 D-03): the pin tripwire parses THIS manifest with a real TOML
 # parser rather than grepping its text, so a reformat or a comment cannot fool it.

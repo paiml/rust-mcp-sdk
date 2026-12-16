@@ -38,11 +38,26 @@
 //! OAuth mix-up defence. Reordering WHICH issuer is the anchor must not make the
 //! anchor optional. If that test ever goes green-by-omission, the fix has
 //! regressed into a security hole.
+//!
+//! # The opt-in
+//!
+//! The `accept_declared_` tests at the end fence
+//! `IssuerMismatchPolicy::AcceptDeclared`: an OAuth proxy's document is accepted
+//! only with its endpoints on the MCP host's origin, DCR runs there, and
+//! credentials are keyed under the declared issuer. The reported-shape test
+//! above, which builds the helper with no policy, remains the default-strict
+//! fence.
 
 #![cfg(feature = "oauth")]
 
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use mockito::{Server, ServerGuard};
-use pmcp::client::oauth::{OAuthConfig, OAuthHelper};
+use pmcp::client::auth::IssuerMismatchPolicy;
+use pmcp::client::oauth::{Interactivity, OAuthConfig, OAuthHelper};
+use pmcp::shared::credential_store::normalize_server_key;
+use pmcp::{CredentialKey, CredentialStore, InMemoryCredentialStore, StoredCredentials};
 use serde_json::json;
 
 /// A conformant authorization-server document: `issuer` equals the base it is
@@ -353,4 +368,167 @@ async fn the_reported_third_party_shape_is_still_refused_without_an_explicit_iss
         "the refusal must point at the unattended/CI remedy, which bypasses discovery \
          entirely; got: {text}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The opt-in: IssuerMismatchPolicy::AcceptDeclared
+// ---------------------------------------------------------------------------
+
+const DECLARED_IDP: &str = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_example";
+
+/// Serve `body` on both well-known forms of `server`.
+async fn serve_discovery(server: &mut ServerGuard, body: &str) {
+    for path in [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ] {
+        server
+            .mock("GET", path)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .expect_at_least(0)
+            .create_async()
+            .await;
+    }
+}
+
+/// Under AcceptDeclared, the pmcp.run proxy shape — served from the MCP host,
+/// declaring the Cognito pool, endpoints on the MCP host — completes DCR at the
+/// MCP host's OWN registration endpoint.
+#[tokio::test]
+async fn accept_declared_completes_dcr_against_the_mcp_hosts_own_registration_endpoint() {
+    let mut mcp = Server::new_async().await;
+    let mcp_base = mcp.url();
+    serve_discovery(&mut mcp, &third_party_issuer_shape(&mcp_base, DECLARED_IDP)).await;
+    let register = mcp
+        .mock("POST", "/oauth2/register")
+        .with_status(201)
+        .with_header("content-type", "application/json")
+        .with_body(json!({ "client_id": "proxy-registered-client" }).to_string())
+        .expect(1)
+        .create_async()
+        .await;
+
+    let resolved = helper(None, Some(mcp_base.clone()))
+        .with_issuer_mismatch_policy(IssuerMismatchPolicy::AcceptDeclared)
+        .test_resolve_client_id_from_discovery()
+        .await
+        .expect("AcceptDeclared must accept the proxy shape with same-origin endpoints");
+
+    assert_eq!(resolved, "proxy-registered-client");
+    register.assert_async().await;
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after the epoch")
+        .as_secs()
+}
+
+/// A RefreshOnly helper for `mcp_base` backed by `store`, with `policy` applied
+/// when given.
+fn store_helper(
+    mcp_base: &str,
+    store: &Arc<dyn CredentialStore>,
+    policy: Option<IssuerMismatchPolicy>,
+) -> OAuthHelper {
+    let helper = helper(None, Some(mcp_base.to_string()))
+        .with_credential_store(store.clone())
+        .with_interactivity(Interactivity::RefreshOnly);
+    match policy {
+        Some(policy) => helper.with_issuer_mismatch_policy(policy),
+        None => helper,
+    }
+}
+
+/// Credentials are keyed, and found, under the DECLARED issuer — the same value
+/// the RFC 9207 `iss` check is anchored on. The default and explicit Strict
+/// still refuse the same document (SPEC-7).
+#[tokio::test]
+async fn accept_declared_keys_and_finds_credentials_under_the_declared_issuer() {
+    let mut mcp = Server::new_async().await;
+    let mcp_base = mcp.url();
+    serve_discovery(&mut mcp, &third_party_issuer_shape(&mcp_base, DECLARED_IDP)).await;
+    let token = mcp
+        .mock("POST", "/oauth2/token")
+        .expect(0)
+        .create_async()
+        .await;
+    let register = mcp
+        .mock("POST", "/oauth2/register")
+        .expect(0)
+        .create_async()
+        .await;
+
+    let store: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    let server_key = normalize_server_key(&mcp_base).expect("normalized");
+    let key = CredentialKey::new(DECLARED_IDP, "", &server_key);
+    store
+        .save_with_issuer(
+            &key,
+            &StoredCredentials::new("declared-issuer-token", "proxy-registered-client")
+                .with_expires_at(unix_now() + 9_000),
+            &server_key,
+            DECLARED_IDP,
+        )
+        .await
+        .expect("seeding the store");
+
+    let found = store_helper(
+        &mcp_base,
+        &store,
+        Some(IssuerMismatchPolicy::AcceptDeclared),
+    )
+    .get_access_token()
+    .await
+    .expect("the credentials stored under the declared issuer must be found");
+    assert_eq!(found, "declared-issuer-token");
+
+    for policy in [None, Some(IssuerMismatchPolicy::Strict)] {
+        let error = store_helper(&mcp_base, &store, policy)
+            .get_access_token()
+            .await
+            .expect_err("without the opt-in the proxy shape must still be refused");
+        let text = error.to_string();
+        assert!(
+            text.contains(DECLARED_IDP) && text.contains(&mcp_base),
+            "policy {policy:?}: the refusal must name both issuers; got: {text}"
+        );
+    }
+
+    token.assert_async().await;
+    register.assert_async().await;
+}
+
+/// Under AcceptDeclared a token endpoint OFF the MCP host's origin is refused,
+/// and the refusal comes before any registration request is sent.
+#[tokio::test]
+async fn accept_declared_refuses_an_off_origin_token_endpoint_before_any_registration() {
+    let mut mcp = Server::new_async().await;
+    let mcp_base = mcp.url();
+    let mut document: serde_json::Value =
+        serde_json::from_str(&third_party_issuer_shape(&mcp_base, DECLARED_IDP))
+            .expect("fixture is JSON");
+    document["token_endpoint"] = json!(format!("{DECLARED_IDP}/oauth2/token"));
+    serve_discovery(&mut mcp, &document.to_string()).await;
+    let register = mcp
+        .mock("POST", "/oauth2/register")
+        .expect(0)
+        .create_async()
+        .await;
+
+    let error = helper(None, Some(mcp_base.clone()))
+        .with_issuer_mismatch_policy(IssuerMismatchPolicy::AcceptDeclared)
+        .test_resolve_client_id_from_discovery()
+        .await
+        .expect_err("an off-origin token endpoint must be refused under AcceptDeclared");
+
+    let text = error.to_string();
+    assert!(
+        text.contains("token_endpoint"),
+        "the refusal must name the offending field; got: {text}"
+    );
+    register.assert_async().await;
 }

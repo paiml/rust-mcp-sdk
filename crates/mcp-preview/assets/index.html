@@ -333,6 +333,12 @@
       position: relative;
     }
 
+    /* A frame sized by a host environment (G-130-R3-01) keeps its size; the
+       container scrolls when the frame is larger than it. */
+    .widget-frame-container.sized-frame {
+      overflow: auto;
+    }
+
     .widget-frame-container.fullscreen {
       position: fixed;
       top: 0;
@@ -341,6 +347,33 @@
       bottom: 0;
       z-index: 1000;
       border-radius: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* The way out of full screen (G-130-R5-08): a bar in the flow ABOVE the
+       frame, shown only in full screen, so it never overlaps the widget and
+       takes no space inline. */
+    .fullscreen-bar {
+      display: none;
+    }
+
+    .widget-frame-container.fullscreen .fullscreen-bar {
+      display: flex;
+      flex: 0 0 auto;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 12px;
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border-color);
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+
+    .widget-frame-container.fullscreen .widget-frame {
+      flex: 1 1 auto;
+      min-height: 0;
     }
 
     .widget-frame {
@@ -388,6 +421,52 @@
       background: var(--bg-primary);
       color: var(--text-primary);
       font-size: 12px;
+    }
+
+    /* Synthetic results from `cargo pmcp preview --scenarios`
+       (G-130-R3-03). Hidden unless the config lists entries; the class rule
+       below would otherwise override the hidden attribute. */
+    .synthetic-panel[hidden] {
+      display: none;
+    }
+
+    .synthetic-panel select {
+      max-width: 260px;
+    }
+
+    .synthetic-panel button {
+      padding: 4px 10px;
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    /* Live widget width and text direction (G-130-R3-01, G-130-R3-02).
+       The direction toggle is shaped like the theme toggle. */
+    .dir-toggle {
+      display: flex;
+      gap: 4px;
+      background: var(--bg-tertiary);
+      border-radius: 6px;
+      padding: 2px;
+    }
+
+    .dir-toggle button {
+      padding: 4px 10px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      cursor: pointer;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+
+    .dir-toggle button.active {
+      background: var(--bg-primary);
+      color: var(--text-primary);
     }
 
     /* DevTools Panel */
@@ -971,6 +1050,29 @@
       display: block;
     }
 
+    /* Model Context Tab */
+    .model-context-updated {
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+    }
+
+    .model-context-text {
+      font-size: 12px;
+      padding: 4px 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .model-context-structured {
+      font-size: 11px;
+      padding: 6px;
+      background: var(--bg-secondary);
+      border-radius: 3px;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
     /* Protocol Tab */
     .protocol-checks {
       font-size: 12px;
@@ -1206,6 +1308,10 @@
     <section class="preview-area">
       <div class="preview-container">
         <div class="widget-frame-container" id="widget-container">
+          <div class="fullscreen-bar" id="fullscreen-bar">
+            <span>Full screen</span>
+            <button type="button" id="fullscreen-exit" title="Exit full screen (Esc)">Exit full screen</button>
+          </div>
           <div class="widget-placeholder" id="widget-placeholder">
             Select a tool and click Execute to render the widget
           </div>
@@ -1213,6 +1319,11 @@
         </div>
       </div>
       <div class="env-controls">
+        <div class="env-control synthetic-panel" id="synthetic-panel" hidden>
+          <label for="synthetic-select">Synthetic result</label>
+          <select id="synthetic-select" title="Synthetic tool results from the --scenarios files: one per server-less ui_open step, labelled by step name"></select>
+          <button type="button" id="synthetic-deliver" title="Render the chosen synthetic result in its widget, as a scenario run does">Deliver</button>
+        </div>
         <div class="env-control">
           <label>Display Mode</label>
           <select id="display-mode">
@@ -1231,7 +1342,29 @@
             <option value="de-DE">German</option>
             <option value="ja-JP">Japanese</option>
             <option value="zh-CN">Chinese</option>
+            <option value="he-IL">Hebrew (right to left)</option>
+            <option value="ar-SA">Arabic (right to left)</option>
+            <option value="fa-IR">Persian (right to left)</option>
+            <option value="ur-PK">Urdu (right to left)</option>
           </select>
+        </div>
+        <div class="env-control">
+          <label for="frame-width">Width</label>
+          <select id="frame-width" title="Width of the widget frame in CSS pixels. The presets are provisional: the widths claude.ai and ChatGPT give a widget are unmeasured. A frame wider than the preview area scrolls inside it.">
+            <option value="full" selected>Full (fill the preview)</option>
+            <option value="320">320 px (narrow phone, provisional)</option>
+            <option value="390">390 px (wide phone, provisional)</option>
+            <option value="700">700 px (chat column, provisional)</option>
+            <option value="custom">Custom</option>
+          </select>
+          <input type="number" id="frame-width-custom" value="500" min="100" max="4096" step="10" hidden title="Custom frame width, 100 to 4096 CSS pixels">
+        </div>
+        <div class="env-control">
+          <label>Direction</label>
+          <div class="dir-toggle">
+            <button type="button" data-dir="ltr" title="Left to right">LTR</button>
+            <button type="button" data-dir="rtl" title="Right to left">RTL</button>
+          </div>
         </div>
         <div class="env-control">
           <label>Max Height</label>
@@ -1256,6 +1389,7 @@
         <button class="devtools-tab" data-tab="events">Events</button>
         <button class="devtools-tab" data-tab="protocol">Protocol</button>
         <button class="devtools-tab" data-tab="bridge">Bridge</button>
+        <button class="devtools-tab" data-tab="model-context">Model Context</button>
         <button class="devtools-clear-all" id="clear-all-btn" title="Clear all tabs">Clear All</button>
       </div>
       <div class="devtools-content">
@@ -1321,6 +1455,15 @@
             </div>
           </div>
         </div>
+        <div class="devtools-section" id="tab-model-context">
+          <div class="devtools-btn-group">
+            <button class="copy-btn" data-copy="model-context">Copy</button>
+            <button class="clear-btn" data-clear="model-context">Clear</button>
+          </div>
+          <div id="model-context-log" class="model-context-log">
+            <div class="empty-state">The context the widget gives the model will appear here</div>
+          </div>
+        </div>
       </div>
     </aside>
   </main>
@@ -1329,11 +1472,80 @@
     // Import AppBridge from the shared widget-runtime library
     import { AppBridge } from '/assets/widget-runtime.mjs';
 
-    // Bridge Diagnostics: captures postMessage traffic between host and widget
+    // Sender authentication. The host posts to the sandboxed widget with
+    // target origin '*', so the sending window is the only proof of who a
+    // message came from: accept widget traffic only from the current widget
+    // frame's window.
+    function fromWidget(event) {
+      const frame = document.getElementById('widget-frame');
+      return !!frame && !!event && event.source != null && event.source === frame.contentWindow;
+    }
+
+    // The _meta key the widget wrapper stamps on its preview/document-start,
+    // the first message every widget document posts, with the epoch of the
+    // document it was built for. The handshake gate opens only after the
+    // stamp of the document deliverToolResult loaded (130-27, 130-31).
+    const DOC_EPOCH_META = 'pmcp-preview/document-epoch';
+
+    // How long a widget load waits for the previous widget document to
+    // answer the teardown flush before it replaces the frame anyway (130-39,
+    // owner addendum to G-130-R5-02). A document that answers costs only its
+    // reply; a crashed or blank one costs at most this.
+    const TEARDOWN_FLUSH_MS = 250;
+
+    // Bridge log capacity. The display list keeps the latest entries for the
+    // Bridge tab; the automation log keeps far more for drivers, and counts
+    // what it evicts so an overflow is reported instead of silent.
+    const MAX_LOG_ENTRIES = 500;
+    const AUTOMATION_LOG_CAP = 20000;
+
+    /** A span whose text is set with textContent, never parsed as HTML. */
+    function textSpan(className, text) {
+      const el = document.createElement('span');
+      el.className = className;
+      el.textContent = text;
+      return el;
+    }
+
+    /** JSON-RPC shape of a bridge message: request, response or notification. */
+    function messageKind(msg) {
+      const hasId = msg.id !== undefined && msg.id !== null;
+      const hasMethod = typeof msg.method === 'string';
+      if (hasMethod && hasId) return 'request';
+      if (hasMethod) return 'notification';
+      if (hasId) return 'response';
+      return typeof msg.type === 'string' ? 'notification' : null;
+    }
+
+    /** Protocol method a message names itself (`type` for legacy globals messages). */
+    function ownMethod(msg) {
+      if (typeof msg.method === 'string') return msg.method;
+      return typeof msg.type === 'string' ? msg.type : null;
+    }
+
+    /** Wall-clock HH:MM:SS.mmm for the Bridge tab. */
+    function clockTime(t) {
+      const d = new Date(t);
+      return d.toTimeString().split(' ')[0] + '.' + String(d.getMilliseconds()).padStart(3, '0');
+    }
+
+    // Bridge Diagnostics: captures postMessage traffic between host and widget.
+    // Every entry uses the shared bridge-log schema: seq, t, epoch, incoming,
+    // kind, id, method (protocol method; a response carries its request's
+    // method), label (display only) and raw.
     class BridgeDiagnostics {
       constructor(runtime) {
         this.runtime = runtime;
         this.log = [];
+        this.seq = 0;
+        this.automationLog = [];
+        this.automationDropped = 0;
+        this.automationDroppedThrough = 0;
+        // Request methods awaiting their response, FIFO per epoch and id:
+        // widget requests (answered by the host) and host requests (answered
+        // by the widget).
+        this.widgetRequests = new Map();
+        this.hostRequests = new Map();
         this.handshakeState = {
           widgetLoaded: false,
           initRequest: false,
@@ -1344,25 +1556,21 @@
       }
 
       startCapture() {
-        // Capture ALL incoming messages from widget iframe
+        // Capture every message the widget frame sends to the host
         window.addEventListener('message', (event) => {
+          if (!fromWidget(event)) return;
           const msg = event.data;
           if (!msg || typeof msg !== 'object') return;
-          // Filter out non-jsonrpc messages (e.g., globals updates) unless they
-          // have a recognizable type field
-          const method = msg.method || msg.type || null;
-          if (!method) return;
-          // Skip globals updates from host (these are outgoing, not incoming)
+          // Globals updates travel host to widget only
           if (msg.type === 'openai/setGlobals') return;
+          if (!messageKind(msg)) return;
 
-          this.logIncoming(method, msg.params || msg, msg);
+          this.logIncoming(msg);
 
           // Track handshake steps from incoming messages
+          const method = ownMethod(msg);
           if (method === 'ui/initialize') {
             this.markStep('initRequest');
-            // AppBridge auto-responds with hostContext; mark after short delay
-            // to reflect the response ordering in the trace
-            setTimeout(() => this.markStep('hostResponse'), 0);
           } else if (method === 'ui/notifications/initialized') {
             this.markStep('initialized');
           }
@@ -1382,21 +1590,89 @@
         }
       }
 
-      logIncoming(method, params, raw) {
-        this.addEntry('incoming', method, params, raw);
+      /** Remember a request's method until its response is logged. */
+      rememberRequest(table, epoch, id, method) {
+        const key = `${epoch}|${JSON.stringify(id)}`;
+        const queue = table.get(key) || [];
+        queue.push(method);
+        table.set(key, queue);
       }
 
-      logOutgoing(method, params) {
-        this.addEntry('outgoing', method, params, { jsonrpc: '2.0', method, params });
+      /** The method of the oldest open request with this id in this epoch, or null. */
+      answerRequest(table, epoch, id) {
+        const key = `${epoch}|${JSON.stringify(id)}`;
+        const queue = table.get(key);
+        if (!queue || queue.length === 0) return null;
+        const method = queue.shift();
+        if (queue.length === 0) table.delete(key);
+        return method;
       }
 
-      addEntry(direction, method, params, raw) {
-        const MAX_LOG_ENTRIES = 500;
-        const now = new Date();
-        const timestamp = now.toTimeString().split(' ')[0] + '.' +
-          String(now.getMilliseconds()).padStart(3, '0');
-        this.log.push({ timestamp, direction, method, params, raw });
-        // Prune oldest entries to prevent unbounded growth
+      /** Drop open-request bookkeeping from earlier widget documents. */
+      beginEpoch(epoch) {
+        for (const table of [this.widgetRequests, this.hostRequests]) {
+          for (const key of [...table.keys()]) {
+            if (!key.startsWith(`${epoch}|`)) table.delete(key);
+          }
+        }
+      }
+
+      logIncoming(msg) {
+        const epoch = this.runtime.widgetEpoch;
+        const kind = messageKind(msg);
+        const id = msg.id === undefined ? null : msg.id;
+        let method = ownMethod(msg);
+        if (kind === 'request') {
+          this.rememberRequest(this.widgetRequests, epoch, id, method);
+        } else if (kind === 'response') {
+          method = this.answerRequest(this.hostRequests, epoch, id);
+        }
+        const label = kind === 'response' ? (msg.error ? 'error' : 'response') : method;
+        this.addEntry({ epoch, incoming: true, kind, id, method, label, raw: msg });
+      }
+
+      /**
+       * Log a message the host posts to the widget. The AppBridge calls this
+       * through its onSend hook with the epoch it was created under, so a
+       * late send from an old bridge is never attributed to the new document.
+       */
+      logOutgoingRaw(msg, epoch = this.runtime.widgetEpoch) {
+        if (!msg || typeof msg !== 'object') return;
+        const kind = messageKind(msg) || 'notification';
+        const id = msg.id === undefined ? null : msg.id;
+        let method = ownMethod(msg);
+        if (kind === 'request') {
+          this.rememberRequest(this.hostRequests, epoch, id, method);
+        } else if (kind === 'response') {
+          method = this.answerRequest(this.widgetRequests, epoch, id);
+        }
+        const label = kind === 'response' ? (msg.error ? 'error' : 'response') : method;
+        this.addEntry({ epoch, incoming: false, kind, id, method, label, raw: msg });
+        if (kind === 'response' && method === 'ui/initialize') {
+          this.markStep('hostResponse');
+        }
+      }
+
+      addEntry(entry) {
+        const record = {
+          seq: ++this.seq,
+          t: Date.now(),
+          epoch: entry.epoch,
+          incoming: entry.incoming,
+          kind: entry.kind,
+          id: entry.id,
+          method: entry.method,
+          label: entry.label,
+          raw: entry.raw,
+        };
+        this.automationLog.push(record);
+        if (this.automationLog.length > AUTOMATION_LOG_CAP) {
+          const evicted = this.automationLog.shift();
+          this.automationDropped++;
+          this.automationDroppedThrough = evicted.seq;
+        }
+        this.log.push(record);
+        // Prune the display list only; the automation log keeps its own cap
         if (this.log.length > MAX_LOG_ENTRIES) {
           this.log.shift();
           const container = document.getElementById('bridge-traffic-log');
@@ -1406,6 +1682,53 @@
           }
         }
         this.render();
+      }
+
+      /**
+       * Entries with seq greater than `seq`, how many such entries the cap
+       * evicted, and the seq the next entry will carry.
+       */
+      since(seq, withRaw) {
+        const from = Number(seq) || 0;
+        const entries = [];
+        for (const e of this.automationLog) {
+          if (e.seq <= from) continue;
+          const copy = { ...e };
+          if (!withRaw) delete copy.raw;
+          entries.push(copy);
+        }
+        const dropped = Math.max(0, this.automationDroppedThrough - from);
+        return { entries, dropped, next_seq: this.seq + 1 };
+      }
+
+      /**
+       * Widget requests in `epoch` that no host response answers yet, paired
+       * FIFO per id in seq order (ids compared as JSON, so "1" and 1 differ).
+       * Display and debugging only; drivers decide with their own rule.
+       */
+      pending(epoch) {
+        const queues = new Map();
+        for (const e of this.automationLog) {
+          if (e.epoch !== epoch || e.id === null) continue;
+          const key = JSON.stringify(e.id);
+          if (e.incoming && e.kind === 'request' && e.method) {
+            const queue = queues.get(key) || [];
+            queue.push({ seq: e.seq, id: e.id, method: e.method });
+            queues.set(key, queue);
+          } else if (!e.incoming && e.kind === 'response' && queues.has(key)) {
+            queues.get(key).shift();
+          }
+        }
+        return [...queues.values()].flat().sort((a, b) => a.seq - b.seq);
+      }
+
+      /** Latest entry time in `epoch`, or 0 when it has none. */
+      lastT(epoch) {
+        let last = 0;
+        for (const e of this.automationLog) {
+          if (e.epoch === epoch && e.t > last) last = e.t;
+        }
+        return last;
       }
 
       markStep(step) {
@@ -1424,6 +1747,7 @@
         this.renderHandshake();
       }
 
+      /** Clear the Bridge tab. The automation log is never cleared. */
       clear() {
         this.log = [];
         this.resetHandshake();
@@ -1443,31 +1767,44 @@
         }
       }
 
+      /** What the Bridge tab previews for an entry: params, or a response's result/error. */
+      previewOf(entry) {
+        const raw = entry.raw || {};
+        if (entry.kind === 'response') return raw.error !== undefined ? raw.error : raw.result;
+        if (raw.params !== undefined) return raw.params;
+        return raw.globals !== undefined ? raw.globals : raw;
+      }
+
       render() {
         const container = document.getElementById('bridge-traffic-log');
         if (!container) return;
 
         // Only render the latest entry (append) for performance
         if (container.querySelector('.empty-state')) {
-          container.innerHTML = '';
+          container.replaceChildren();
         }
 
         const entry = this.log[this.log.length - 1];
         if (!entry) return;
 
-        const dirClass = entry.direction === 'outgoing' ? 'outgoing' : 'incoming';
-        const dirArrow = entry.direction === 'outgoing' ? '\u2192' : '\u2190';
-        const preview = JSON.stringify(entry.params || {});
+        // Every value here can come from the widget frame, so each one is
+        // set with textContent and never parsed as HTML.
+        const dirClass = entry.incoming ? 'incoming' : 'outgoing';
+        const dirArrow = entry.incoming ? '\u2190' : '\u2192';
+        const preview = JSON.stringify(this.previewOf(entry) ?? {}) || '';
         const truncated = preview.length > 120 ? preview.substring(0, 120) + '...' : preview;
+        const name = entry.kind === 'response' && entry.method
+          ? String(entry.label) + ' (' + entry.method + ')'
+          : String(entry.label ?? entry.kind);
 
         const entryDiv = document.createElement('div');
         entryDiv.className = 'bridge-traffic-entry';
-        entryDiv.innerHTML = `
-          <span class="bridge-traffic-time">${entry.timestamp}</span>
-          <span class="bridge-traffic-dir ${dirClass}">${dirArrow}</span>
-          <span class="bridge-traffic-method">${entry.method}</span>
-          <span class="bridge-traffic-preview">${this.escapeHtml(truncated)}</span>
-        `;
+        entryDiv.append(
+          textSpan('bridge-traffic-time', clockTime(entry.t)),
+          textSpan(`bridge-traffic-dir ${dirClass}`, dirArrow),
+          textSpan('bridge-traffic-method', name),
+          textSpan('bridge-traffic-preview', truncated),
+        );
 
         const expandDiv = document.createElement('div');
         expandDiv.className = 'bridge-traffic-expanded';
@@ -1475,7 +1812,7 @@
         entryDiv.addEventListener('click', () => {
           // Lazy: compute full JSON only on first expand
           if (!expandDiv.textContent) {
-            expandDiv.textContent = JSON.stringify(entry.raw || entry.params, null, 2);
+            expandDiv.textContent = JSON.stringify(entry.raw, null, 2);
           }
           entryDiv.classList.toggle('expanded');
         });
@@ -1486,10 +1823,6 @@
         if (container.offsetParent !== null) {
           container.scrollTop = container.scrollHeight;
         }
-      }
-
-      escapeHtml(str) {
-        return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
       }
     }
 
@@ -1648,8 +1981,12 @@
         this.oauthState = null;
         this.oauthConfig = null;
         this.popup = null;
-        this._boundCallback = (e) => this._handleCallback(e);
-        window.addEventListener('message', this._boundCallback);
+        // Only the login popup this manager opened may deliver the callback.
+        const fromPopup = (event) => this.popup !== null && event.source === this.popup;
+        window.addEventListener('message', this._boundCallback = (event) => {
+          if (!fromPopup(event)) return;
+          this._handleCallback(event);
+        });
       }
 
       /** Store OAuth config from /api/config response */
@@ -1682,6 +2019,21 @@
       async startLogin() {
         if (!this.oauthConfig) return;
 
+        // The endpoint can come from the MCP server's own discovery document,
+        // so only an absolute http(s) URL is ever opened (review-2 CR-01): a
+        // javascript: URL would run in a popup with this page's origin.
+        let authUrl;
+        try {
+          authUrl = new URL(this.oauthConfig.authorization_endpoint);
+        } catch (e) {
+          this.runtime.logEvent('authError', { error: 'Refusing authorization endpoint that is not an absolute URL' });
+          return;
+        }
+        if (authUrl.protocol !== 'https:' && authUrl.protocol !== 'http:') {
+          this.runtime.logEvent('authError', { error: 'Refusing non-http(s) authorization endpoint (' + authUrl.protocol + ')' });
+          return;
+        }
+
         this.codeVerifier = this._generateCodeVerifier();
         const codeChallenge = await this._generateCodeChallenge(this.codeVerifier);
         this.oauthState = this._generateCodeVerifier();
@@ -1697,13 +2049,14 @@
           state: state,
         });
 
-        const authUrl = this.oauthConfig.authorization_endpoint + '?' + params.toString();
+        // Merged into the endpoint's own query, so e.g. ?tenant=t1 is kept.
+        params.forEach((value, key) => authUrl.searchParams.set(key, value));
 
         const width = 600, height = 700;
         const left = Math.round((screen.width - width) / 2);
         const top = Math.round((screen.height - height) / 2);
         this.popup = window.open(
-          authUrl, 'oauth-popup',
+          authUrl.href, 'oauth-popup',
           'width=' + width + ',height=' + height + ',left=' + left + ',top=' + top
         );
 
@@ -1782,10 +2135,12 @@
               '<div class="oauth-modal-card">' +
                 '<h3>Authentication Required</h3>' +
                 '<p>The MCP server requires OAuth authentication.</p>' +
-                '<p class="oauth-modal-server">' + (this.runtime.mcpUrl || '') + '</p>' +
+                '<p class="oauth-modal-server"></p>' +
                 '<button id="oauth-sign-in-btn" class="oauth-sign-in-btn">Sign In</button>' +
               '</div>' +
             '</div>';
+          // The server URL is set as text, never parsed as HTML (CR-02).
+          modal.querySelector('.oauth-modal-server').textContent = this.runtime.mcpUrl || '';
           document.body.appendChild(modal);
           document.getElementById('oauth-sign-in-btn').addEventListener('click', () => {
             this.startLogin();
@@ -1857,6 +2212,12 @@
     class PreviewRuntime {
       constructor() {
         this.tools = [];
+        // Synthetic results listed for delivery (G-130-R3-03), from the
+        // config's `synthetic`; empty hides the panel.
+        this.syntheticEntries = [];
+        // True when the preview has no MCP server (an empty mcp_url:
+        // `cargo pmcp preview --widgets-dir/--scenarios` without a URL).
+        this.serverless = false;
         this.selectedTool = null;
         this.toolInput = {};
         this.toolOutput = null;
@@ -1884,6 +2245,27 @@
         this.invocationKeys = [];
         this.protocolResults = [];
 
+        // ChatGPT mode: CSP to enforce on the widget iframe (from the
+        // server's resources/read report), and violations already reported.
+        this.widgetCsp = null;
+        this.cspViolations = new Set();
+        this.originReported = false;
+
+        // Widget document generation: incremented on every srcdoc load
+        this.widgetEpoch = 0;
+        // Widget loads started (a load that waited on a teardown flush and
+        // was overtaken by a later load stops), and the record of the last
+        // teardown flush: { epoch, answered, waitedMs } (130-39).
+        this.loadSeq = 0;
+        this.lastTeardownFlush = null;
+
+        // Host tool runs finished (success, error or early return): a driver
+        // reads it to know the host has finished a tool call
+        this.hostCallsDone = 0;
+
+        // Latest ui/update-model-context from the widget: { params, t } or null
+        this.modelContextState = null;
+
         // Bridge diagnostics
         this.bridgeDiagnostics = new BridgeDiagnostics(this);
 
@@ -1898,8 +2280,43 @@
         this.maxHeight = 600;
         this.safeArea = { top: 0, bottom: 0, left: 0, right: 0 };
         this.view = 'default';
+        // Host environment set by a scenario (G-130-R3-01, G-130-R3-02):
+        // the widget frame's size in CSS pixels and the text direction.
+        // null = unset: the frame fills its container, and the widget
+        // document carries no dir unless the locale implies one.
+        this.frameWidth = null;
+        this.frameHeight = null;
+        this.dir = null;
 
-        this.init();
+        // The supported read surface for automated drivers (D-04). since()
+        // is the one a driver reads; pending() is for display and debugging.
+        const diag = this.bridgeDiagnostics;
+        const runtime = this;
+        this.automation = Object.freeze({
+          since(seq) { return diag.since(seq, true); },
+          entries(seq) { return diag.since(seq, false); },
+          pending() { return diag.pending(runtime.widgetEpoch); },
+          lastT() { return diag.lastT(runtime.widgetEpoch); },
+          lastSeq() { return diag.seq; },
+          epoch() { return runtime.widgetEpoch; },
+          hostCallsDone() { return runtime.hostCallsDone; },
+          now() { return Date.now(); },
+          modelContext() { return runtime.modelContextState; },
+          // A widget with a synthetic tool result and no tool call
+          // (G-130-R3-03); counted in hostCallsDone() like a tool run.
+          renderSynthetic(spec) { return runtime.renderSynthetic(spec); },
+          // The host environment (G-130-R3-01, G-130-R3-02): apply
+          // {width, height, theme?, dir?} and answer with environment().
+          async setEnvironment(env) {
+            await runtime.initDone;
+            runtime.applyEnvironment(env || {});
+            return runtime.environment();
+          },
+          environment() { return runtime.environment(); },
+        });
+
+        // Kept so a synthetic render can wait for the session to be set up.
+        this.initDone = this.init().catch((e) => console.error('preview init failed:', e));
       }
 
       apiFetch(url, opts = {}) {
@@ -1907,10 +2324,12 @@
       }
 
       async init() {
+        this.setupWidgetMessages();
         this.setupThemeToggle();
         this.setupBridgeToggle();
         this.setupDevToolsTabs();
         this.setupEnvironmentControls();
+        this.setupSyntheticPanel();
         this.setupExecuteButton();
         this.setupReconnectButton();
         await this.loadConfig();
@@ -1929,7 +2348,20 @@
           document.querySelectorAll('.theme-toggle button').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.theme === this.theme);
           });
-          document.getElementById('locale').value = this.locale;
+          this.showLocale(this.locale);
+
+          // A configured width or direction (`cargo pmcp preview --width
+          // --dir`, G-130-R3-01/02) goes through the same path as a
+          // scenario's. Only the keys the config carries are passed, so an
+          // absent one leaves the default (fill the container; direction
+          // from the locale).
+          const env = {};
+          if (config.frame_width != null) env.width = config.frame_width;
+          if (config.dir != null) env.dir = config.dir;
+          if (Object.keys(env).length) this.applyEnvironment(env);
+          else this.syncEnvironmentControls();
+
+          this.showSyntheticEntries(config.synthetic);
 
           if (config.initial_tool) {
             this.initialTool = config.initial_tool;
@@ -1937,6 +2369,9 @@
           if (config.mcp_url) {
             this.mcpUrl = config.mcp_url;
           }
+          // No MCP server at all (G-130-R3-03): initSession skips the tool
+          // list and says so, instead of reporting a connection error.
+          this.serverless = config.mcp_url === '';
 
           // Mode and protocol keys
           this.mode = config.mode || 'standard';
@@ -1970,7 +2405,58 @@
         }
       }
 
+      // List the config's synthetic results (`cargo pmcp preview --scenarios`,
+      // G-130-R3-03) in #synthetic-select and show the panel; with none the
+      // panel stays hidden. A label is scenario-file text, so each option is
+      // built with textContent, never markup (CR-02, T-130-111).
+      showSyntheticEntries(entries) {
+        this.syntheticEntries = Array.isArray(entries) ? entries : [];
+        if (this.syntheticEntries.length === 0) return;
+        const options = this.syntheticEntries.map((entry, i) => {
+          const option = document.createElement('option');
+          option.value = String(i);
+          option.textContent = String(entry && entry.label);
+          return option;
+        });
+        document.getElementById('synthetic-select').replaceChildren(...options);
+        document.getElementById('synthetic-panel').hidden = false;
+      }
+
+      // Deliver the chosen synthetic result through automation.renderSynthetic,
+      // the one path a CI run uses (130-23), so a state looks the same by hand
+      // and in CI. The label reaches the event log as text.
+      setupSyntheticPanel() {
+        document.getElementById('synthetic-deliver').addEventListener('click', () => {
+          const index = Number(document.getElementById('synthetic-select').value);
+          const entry = this.syntheticEntries[index];
+          if (!entry) return;
+          this.logEvent('syntheticDelivered', { label: String(entry.label) });
+          this.automation.renderSynthetic(entry.spec).catch((e) => {
+            this.logEvent('error', { message: `synthetic delivery failed: ${e && e.message}` });
+          });
+        });
+      }
+
+      // Show `locale` in the #locale control, adding an option for it when the
+      // control has none (a configured `--locale he`, say). The option is
+      // built as text, never markup: the locale is free CLI text (CR-02).
+      showLocale(locale) {
+        const select = document.getElementById('locale');
+        const known = Array.from(select.options).some((o) => o.value === locale);
+        if (!known) {
+          const option = document.createElement('option');
+          option.value = locale;
+          option.textContent = locale;
+          select.appendChild(option);
+        }
+        select.value = locale;
+      }
+
       async initSession() {
+        if (this.serverless) {
+          await this.initServerlessSession();
+          return;
+        }
         try {
           const [toolsResponse, resourcesResponse] = await Promise.all([
             this.apiFetch('/api/tools'),
@@ -1990,8 +2476,11 @@
           // Handle tools
           if (toolsData.error) {
             this.setStatus(false, `Error: ${toolsData.error}`);
-            document.getElementById('tool-list').innerHTML =
-              `<div class="empty-state">Error: ${toolsData.error}</div>`;
+            // The error text comes from the MCP server: text only (CR-02).
+            const errorRow = document.createElement('div');
+            errorRow.className = 'empty-state';
+            errorRow.textContent = `Error: ${toolsData.error}`;
+            document.getElementById('tool-list').replaceChildren(errorRow);
           } else {
             this.tools = toolsData.tools;
             this.renderToolList();
@@ -2032,14 +2521,7 @@
             }
           }
 
-          this.renderResourcePicker();
-
-          // Auto-load first resource widget
-          if (this.uiResources.length > 0) {
-            await this.loadResourceWidget(this.uiResources[0].uri);
-          } else {
-            this.showWidgetPlaceholder('No UI resources found. Your MCP server needs to expose HTML resources via resources/list.');
-          }
+          await this.showResources('No UI resources found. Your MCP server needs to expose HTML resources via resources/list.');
 
           this.setStatus(true, `Connected (${this.tools.length} tools, ${this.uiResources.length} resources)`);
 
@@ -2050,6 +2532,40 @@
           this.showWidgetError('Failed to connect to MCP server. Check that the server is running.');
           document.getElementById('tool-list').innerHTML =
             `<div class="empty-state">Failed to connect to MCP server</div>`;
+        }
+      }
+
+      // Show this.uiResources: fill the resource picker, then auto-load the
+      // first widget, or show `emptyMessage` when there is none. Shared by
+      // both session starts.
+      async showResources(emptyMessage) {
+        this.renderResourcePicker();
+        if (this.uiResources.length > 0) {
+          await this.loadResourceWidget(this.uiResources[0].uri);
+        } else {
+          this.showWidgetPlaceholder(emptyMessage);
+        }
+      }
+
+      // The session start of a preview with no MCP server (G-130-R3-03,
+      // T-130-112): no tools/list (the proxy would refuse it), a status that
+      // says plainly there is no server, and the disk widgets from
+      // --widgets-dir, the first loaded as usual. Text only (CR-02).
+      async initServerlessSession() {
+        const note = 'No MCP server: widgets from --widgets-dir and synthetic results only';
+        this.tools = [];
+        const row = document.createElement('div');
+        row.className = 'empty-state';
+        row.textContent = note;
+        document.getElementById('tool-list').replaceChildren(row);
+        try {
+          const resourcesData = await (await this.apiFetch('/api/resources')).json();
+          this.uiResources = Array.isArray(resourcesData.resources) ? resourcesData.resources : [];
+          await this.showResources('No widgets in --widgets-dir: deliver a synthetic result to render one.');
+          this.setStatus(true, note);
+        } catch (e) {
+          this.setStatus(false, 'Preview server unreachable');
+          this.showWidgetError('Could not read the widgets from the preview server.');
         }
       }
 
@@ -2088,19 +2604,28 @@
         // Multiple resources: show clickable list
         label.style.display = 'none';
         list.style.display = 'block';
-        list.innerHTML = this.uiResources.map(res => `
-          <div class="resource-entry${this.activeResourceUri === res.uri ? ' active' : ''}" data-uri="${res.uri}">
-            <div class="resource-name">${res.name || res.uri}</div>
-            ${res.description ? `<div class="resource-desc">${res.description}</div>` : ''}
-          </div>
-        `).join('');
-
-        // Add click handlers
-        list.querySelectorAll('.resource-entry').forEach(entry => {
+        // Resource URIs, names and descriptions come from the MCP server, so
+        // they are set as text and through dataset, never as markup (CR-02).
+        list.replaceChildren(...this.uiResources.map(res => {
+          const entry = document.createElement('div');
+          entry.className = 'resource-entry';
+          if (this.activeResourceUri === res.uri) entry.classList.add('active');
+          entry.dataset.uri = res.uri;
+          const name = document.createElement('div');
+          name.className = 'resource-name';
+          name.textContent = res.name || res.uri;
+          entry.appendChild(name);
+          if (res.description) {
+            const desc = document.createElement('div');
+            desc.className = 'resource-desc';
+            desc.textContent = res.description;
+            entry.appendChild(desc);
+          }
           entry.addEventListener('click', () => {
             this.loadResourceWidget(entry.dataset.uri);
           });
-        });
+          return entry;
+        }));
       }
 
       async loadResourceWidget(uri) {
@@ -2128,24 +2653,30 @@
           //   - text/html+skybridge        (ChatGPT-only legacy)
           // Invalid: text/html+mcp (not recognized by Claude Desktop)
           const VALID_WIDGET_MIMES = ['text/html;profile=mcp-app', 'text/html+skybridge'];
-          if (this.descriptorKeys.length > 0) {
-            for (const item of contents) {
-              const extras = {};
-              extras['mimeType'] = {
-                pass: VALID_WIDGET_MIMES.includes(item.mimeType),
-                detail: item.mimeType ? `"${item.mimeType}"` : 'MISSING'
-              };
-              this.validateProtocol(
-                `resources/read [${uri}]`,
-                item._meta || item.meta,
-                this.descriptorKeys,
-                extras
-              );
-            }
+          // The tool descriptor keys (outputTemplate, ...) belong on tools/list,
+          // not on the contents, so no keys are expected here. In ChatGPT mode
+          // the server-side report below checks the widget domain and CSP,
+          // which DO belong on the contents.
+          for (const item of contents) {
+            this.validateProtocol(
+              `resources/read [${uri}]`,
+              item._meta || item.meta,
+              [],
+              {
+                mimeType: {
+                  pass: VALID_WIDGET_MIMES.includes(item.mimeType),
+                  detail: item.mimeType ? `"${item.mimeType}"` : 'MISSING'
+                }
+              }
+            );
+          }
+          this.widgetCsp = null;
+          if (this.mode === 'chatgpt' && data.chatgpt) {
+            this.applyChatGptReport(uri, data.chatgpt);
           }
 
           if (htmlContent && htmlContent.text) {
-            this.loadWidget(htmlContent.text);
+            await this.loadWidget(htmlContent.text);
           } else {
             this.showWidgetError('Resource does not contain HTML content');
           }
@@ -2168,15 +2699,20 @@
         const errorDiv = document.createElement('div');
         errorDiv.id = 'widget-error';
         errorDiv.className = 'widget-error';
-        errorDiv.innerHTML = `
-          <div class="widget-error-message">${message}</div>
-          <button class="widget-error-retry" id="retry-btn">Retry</button>
-        `;
+        // The message can carry server error text: text only (CR-02).
+        const messageDiv = document.createElement('div');
+        messageDiv.className = 'widget-error-message';
+        messageDiv.textContent = message;
+        const retry = document.createElement('button');
+        retry.className = 'widget-error-retry';
+        retry.id = 'retry-btn';
+        retry.textContent = 'Retry';
+        errorDiv.append(messageDiv, retry);
 
         const container = document.getElementById('widget-container');
         container.appendChild(errorDiv);
 
-        document.getElementById('retry-btn').addEventListener('click', () => {
+        retry.addEventListener('click', () => {
           errorDiv.remove();
           if (this.activeResourceUri) {
             this.loadResourceWidget(this.activeResourceUri);
@@ -2244,20 +2780,32 @@
           return;
         }
 
-        container.innerHTML = this.tools.map(tool => `
-          <div class="tool-item" data-name="${tool.name}">
-            <div class="tool-name">${tool.name}</div>
-            ${tool.description ? `<div class="tool-description">${tool.description}</div>` : ''}
-          </div>
-        `).join('');
-
-        // Add click handlers
-        container.querySelectorAll('.tool-item').forEach(item => {
+        // Tool names and descriptions come from the MCP server: text and
+        // dataset only (CR-02). The visual driver finds a `.tool-item` by
+        // `dataset.name`.
+        container.replaceChildren(...this.tools.map(tool => {
+          const item = document.createElement('div');
+          item.className = 'tool-item';
+          item.dataset.name = tool.name;
+          if (this.selectedTool && this.selectedTool.name === tool.name) {
+            item.classList.add('selected');
+          }
+          const name = document.createElement('div');
+          name.className = 'tool-name';
+          name.textContent = tool.name;
+          item.appendChild(name);
+          if (tool.description) {
+            const desc = document.createElement('div');
+            desc.className = 'tool-description';
+            desc.textContent = tool.description;
+            item.appendChild(desc);
+          }
           item.addEventListener('click', () => {
-            const tool = this.tools.find(t => t.name === item.dataset.name);
-            if (tool) this.selectTool(tool);
+            const selected = this.tools.find(t => t.name === item.dataset.name);
+            if (selected) this.selectTool(selected);
           });
-        });
+          return item;
+        }));
       }
 
       selectTool(tool) {
@@ -2314,6 +2862,150 @@
         this.logEvent('themeChange', { theme });
       }
 
+      // The host context a widget receives on ui/initialize and on every
+      // host-context change. containerDimensions is the MCP Apps field for
+      // the size a host gives the widget; it is sent only when a host
+      // environment sized the frame, so an unsized preview sends exactly the
+      // keys it always did. The sizes are provisional: what claude.ai and
+      // ChatGPT really send is unmeasured (130-UAT test 2).
+      hostContext() {
+        const ctx = {
+          theme: this.theme,
+          locale: this.locale,
+          displayMode: this.displayMode,
+          styles: {
+            variables: THEME_PALETTES[this.theme] || THEME_PALETTES.light,
+          },
+        };
+        if (this.frameWidth || this.frameHeight) {
+          const dims = {};
+          if (this.frameWidth) dims.width = this.frameWidth;
+          if (this.frameHeight) dims.height = this.frameHeight;
+          ctx.containerDimensions = dims;
+        }
+        return ctx;
+      }
+
+      // Size the widget frame the way a host constrains its iframe: the
+      // frame element gets a CSS size, the host page is not resized.
+      applyFrameSize() {
+        const frame = document.getElementById('widget-frame');
+        const container = document.getElementById('widget-container');
+        frame.style.width = this.frameWidth ? this.frameWidth + 'px' : '';
+        frame.style.height = this.frameHeight ? this.frameHeight + 'px' : '';
+        container.classList.toggle('sized-frame', !!(this.frameWidth || this.frameHeight));
+      }
+
+      // Apply a host environment {width?, height?, theme?, dir?}. A size is
+      // null (fill the container) or an integer 100..4096; a theme is light
+      // or dark. Any other value is logged and ignored. An absent key leaves
+      // the current value as it is.
+      applyEnvironment(env) {
+        const has = (key) => !!env && typeof env === 'object'
+          && Object.prototype.hasOwnProperty.call(env, key);
+        for (const key of ['width', 'height']) {
+          if (!has(key)) continue;
+          const v = env[key];
+          if (v === null || (Number.isInteger(v) && v >= 100 && v <= 4096)) {
+            if (key === 'width') this.frameWidth = v;
+            else this.frameHeight = v;
+          } else {
+            this.logEvent('error', { message: `environment ${key} ignored: not null or 100..4096` });
+          }
+        }
+        this.applyFrameSize();
+        if (has('theme')) {
+          if (env.theme === 'light' || env.theme === 'dark') {
+            this.setTheme(env.theme);
+          } else {
+            this.logEvent('error', { message: 'environment theme ignored: not light or dark' });
+          }
+        }
+        if (has('dir')) {
+          if (env.dir === 'ltr' || env.dir === 'rtl') {
+            this.dir = env.dir;
+            this.sendDir();
+          } else {
+            this.logEvent('error', { message: 'environment dir ignored: not ltr or rtl' });
+          }
+        }
+        this.syncEnvironmentControls();
+        // An open widget learns the new containerDimensions.
+        this.emitGlobalsUpdate();
+      }
+
+      // Show the applied environment in the page's live controls: the width
+      // selector picks the matching preset, `custom` for any other width, or
+      // `full` when unsized; the direction toggle highlights the effective
+      // direction (neither button when the document has no dir).
+      syncEnvironmentControls() {
+        const select = document.getElementById('frame-width');
+        const custom = document.getElementById('frame-width-custom');
+        const width = this.frameWidth;
+        const presets = Array.from(select.options).map((o) => o.value);
+        if (width == null) {
+          select.value = 'full';
+        } else if (presets.includes(String(width))) {
+          select.value = String(width);
+        } else {
+          select.value = 'custom';
+          custom.value = String(width);
+        }
+        custom.hidden = select.value !== 'custom';
+        const dir = this.effectiveDir();
+        document.querySelectorAll('.dir-toggle button').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.dir === dir);
+        });
+      }
+
+      // The live width selector and direction toggle. Every change goes
+      // through applyEnvironment, which validates it and updates the open
+      // widget in place (no reload).
+      setupWidthAndDirControls() {
+        const select = document.getElementById('frame-width');
+        const custom = document.getElementById('frame-width-custom');
+        const customWidth = () => this.applyEnvironment({ width: Number(custom.value) });
+        select.addEventListener('change', () => {
+          if (select.value === 'full') this.applyEnvironment({ width: null });
+          else if (select.value === 'custom') customWidth();
+          else this.applyEnvironment({ width: Number(select.value) });
+        });
+        custom.addEventListener('change', customWidth);
+        document.querySelectorAll('.dir-toggle button').forEach((btn) => {
+          btn.addEventListener('click', () => this.applyEnvironment({ dir: btn.dataset.dir }));
+        });
+      }
+
+      // 'rtl' when the locale's language subtag is written right to left
+      // (he, ar, fa, ur), else null.
+      impliedDir(locale) {
+        const language = String(locale || '').split('-')[0].toLowerCase();
+        return ['he', 'ar', 'fa', 'ur'].includes(language) ? 'rtl' : null;
+      }
+
+      // The widget document's direction: an explicit one, else the one the
+      // locale implies, else null (no dir attribute, as hosts leave it).
+      effectiveDir() {
+        return this.dir || this.impliedDir(this.locale);
+      }
+
+      // Hosts set the widget document's dir. The frame is sandboxed, so the
+      // wrapper applies it on receipt; no host-context key carries it.
+      sendDir() {
+        this.postToWidget('preview/set-dir', { dir: this.effectiveDir() });
+      }
+
+      // The host environment as applied.
+      environment() {
+        return {
+          width: this.frameWidth,
+          height: this.frameHeight,
+          theme: this.theme,
+          dir: this.effectiveDir(),
+          locale: this.locale,
+        };
+      }
+
       setupDevToolsTabs() {
         document.querySelectorAll('.devtools-tab').forEach(tab => {
           tab.addEventListener('click', () => {
@@ -2348,6 +3040,9 @@
                 '<div class="protocol-empty">Run a tool call to see protocol validation results</div>';
             } else if (target === 'bridge') {
               this.bridgeDiagnostics.clear();
+            } else if (target === 'model-context') {
+              // Clears the panel only; automation.modelContext() keeps the latest
+              this.renderModelContextEmpty();
             }
           });
         });
@@ -2452,14 +3147,88 @@
         }, 1500);
       }
 
-      // Send a notification to the widget iframe using both short and long method forms
-      sendWidgetNotification(shortMethod, longMethod, params) {
+      /**
+       * Store the widget's latest ui/update-model-context params (D-12),
+       * replacing the previous context, and show them in the Model Context
+       * tab. Every value comes from the widget, so it is set as text.
+       */
+      setModelContext(params) {
+        const p = (params && typeof params === 'object') ? params : {};
+        this.modelContextState = { params: p, t: Date.now() };
+        const log = document.getElementById('model-context-log');
+        if (!log) return;
+        log.replaceChildren();
+        const updated = document.createElement('div');
+        updated.className = 'model-context-updated';
+        updated.textContent = 'updated at ' + clockTime(this.modelContextState.t);
+        log.appendChild(updated);
+        const blocks = Array.isArray(p.content) ? p.content : [];
+        for (const block of blocks) {
+          if (!block || block.type !== 'text') continue;
+          const text = document.createElement('div');
+          text.className = 'model-context-text';
+          text.textContent = String(block.text ?? '');
+          log.appendChild(text);
+        }
+        if (p.structuredContent !== undefined) {
+          const pre = document.createElement('pre');
+          pre.className = 'model-context-structured';
+          pre.textContent = JSON.stringify(p.structuredContent, null, 2);
+          log.appendChild(pre);
+        }
+      }
+
+      renderModelContextEmpty() {
+        const log = document.getElementById('model-context-log');
+        if (!log) return;
+        const empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.textContent = 'The context the widget gives the model will appear here';
+        log.replaceChildren(empty);
+      }
+
+      // Post one JSON-RPC notification to the widget frame and log it.
+      postToWidget(method, params) {
         const fr = document.getElementById('widget-frame');
         if (!fr || !fr.contentWindow) return;
-        fr.contentWindow.postMessage({ jsonrpc: '2.0', method: shortMethod, params }, '*');
-        this.bridgeDiagnostics.logOutgoing(shortMethod, params);
-        fr.contentWindow.postMessage({ jsonrpc: '2.0', method: longMethod, params }, '*');
-        this.bridgeDiagnostics.logOutgoing(longMethod, params);
+        const msg = { jsonrpc: '2.0', method, params };
+        fr.contentWindow.postMessage(msg, '*');
+        this.bridgeDiagnostics.logOutgoingRaw(msg);
+      }
+
+      // Messages the widget frame sends to the host: CSP violations and its
+      // App's ui/notifications/initialized, the end of the handshake, logged
+      // as widgetReady. Accepted only from the current widget frame.
+      setupWidgetMessages() {
+        window.addEventListener('message', (event) => {
+          if (!fromWidget(event)) return;
+          const msg = event.data;
+          if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return;
+          if (msg.method === 'preview/csp-violation') {
+            const p = (msg.params && typeof msg.params === 'object') ? msg.params : {};
+            this.reportCspViolation({
+              directive: String(p.directive ?? ''),
+              blocked: String(p.blocked ?? ''),
+            });
+          } else if (msg.method === 'ui/notifications/initialized') {
+            this.logEvent('widgetReady', {});
+          } else if (msg.method === 'preview/escape-key') {
+            // An Escape the widget did not handle (G-130-R5-08): it can only
+            // leave full screen, the state a user can always leave; no
+            // params are read.
+            if (this.displayMode === 'fullscreen') this.setDisplayMode('inline');
+          }
+        });
+      }
+
+      // Send one tool-data notification to the widget frame under its MCP
+      // Apps spec name only, as claude.ai and ChatGPT do (G-130-R5-01). The
+      // preview no longer also sends the short legacy names: the bundled App
+      // maps both names to one handler, so sending both ran a widget's
+      // ontoolinput and ontoolresult twice per delivery. The bundled App
+      // still accepts the legacy names from other hosts.
+      sendWidgetNotification(method, params) {
+        this.postToWidget(method, params);
       }
 
       collectTabContent(tab) {
@@ -2468,9 +3237,9 @@
           const diag = this.bridgeDiagnostics;
           if (!diag || diag.log.length === 0) return '';
           const lines = diag.log.map(e => {
-            const dir = e.direction === 'outgoing' ? '->' : '<-';
-            const payload = JSON.stringify(e.raw || e.params, null, 2);
-            return `[${e.timestamp}] ${dir} ${e.method}\n${payload}`;
+            const dir = e.incoming ? '<-' : '->';
+            const payload = JSON.stringify(e.raw, null, 2);
+            return `[${clockTime(e.t)}] #${e.seq} ${dir} ${e.label} (epoch ${e.epoch})\n${payload}`;
           });
           // Prepend handshake state
           const hs = Object.entries(diag.handshakeState)
@@ -2503,6 +3272,11 @@
 
         if (tab === 'events') return this.collectDomLog('#events-log', 'event-entry', 'Events Log');
 
+        if (tab === 'model-context') {
+          if (!this.modelContextState) return '';
+          return `Model Context (updated ${new Date(this.modelContextState.t).toISOString()}):\n${JSON.stringify(this.modelContextState.params, null, 2)}`;
+        }
+
         if (tab === 'protocol') {
           if (!this.protocolResults || this.protocolResults.length === 0) return '';
           const lines = this.protocolResults.map(r => {
@@ -2533,14 +3307,29 @@
 
       setupEnvironmentControls() {
         document.getElementById('display-mode').addEventListener('change', (e) => {
-          this.displayMode = e.target.value;
-          this.updateDisplayMode();
-          this.emitGlobalsUpdate();
-          this.logEvent('displayModeChange', { mode: this.displayMode });
+          this.setDisplayMode(e.target.value);
+        });
+
+        // The ways out of full screen (G-130-R5-08): the exit control above
+        // the frame, and Escape with focus in the host page. Escape inside
+        // the widget arrives as preview/escape-key (setupWidgetMessages).
+        document.getElementById('fullscreen-exit').addEventListener('click', () => {
+          this.setDisplayMode('inline');
+        });
+        document.addEventListener('keydown', (e) => {
+          if (e.key !== 'Escape' || this.displayMode !== 'fullscreen') return;
+          e.preventDefault();
+          this.setDisplayMode('inline');
         });
 
         document.getElementById('locale').addEventListener('change', (e) => {
           this.locale = e.target.value;
+          // Mirror to the widget document's lang, as hosts do. The frame is
+          // sandboxed, so the wrapper applies it on receipt.
+          this.postToWidget('preview/set-locale', { locale: this.locale });
+          // An RTL locale implies rtl unless a direction was set.
+          this.sendDir();
+          this.syncEnvironmentControls();
           this.emitGlobalsUpdate();
           this.logEvent('localeChange', { locale: this.locale });
         });
@@ -2554,6 +3343,21 @@
           this.view = e.target.value;
           this.emitGlobalsUpdate();
         });
+
+        this.setupWidthAndDirControls();
+      }
+
+      // The ONE display-mode setter (G-130-R5-08): the select, the exit
+      // control, host Escape and the widget's forwarded Escape all go
+      // through it, so the widget is told the same thing (openai/setGlobals
+      // and the host-context change) and one displayModeChange is logged
+      // whichever way the mode changed.
+      setDisplayMode(mode) {
+        this.displayMode = mode;
+        document.getElementById('display-mode').value = mode;
+        this.updateDisplayMode();
+        this.emitGlobalsUpdate();
+        this.logEvent('displayModeChange', { mode: this.displayMode });
       }
 
       updateDisplayMode() {
@@ -2567,7 +3371,17 @@
         });
       }
 
+      // Every finished run is counted, including the early returns, so an
+      // automated driver learns the host is done without watching the bridge.
       async executeTool() {
+        try {
+          await this.runSelectedTool();
+        } finally {
+          this.hostCallsDone += 1;
+        }
+      }
+
+      async runSelectedTool() {
         if (!this.selectedTool) return;
 
         const argsText = document.getElementById('args-editor').value;
@@ -2647,53 +3461,14 @@
                        || toolDefMeta['ui/resourceUri']
                        || toolDefMeta['ui']?.['resourceUri'];
         if (widgetUri) {
-          // Store pending tool context so the AppBridge includes it in
-          // hostContext when the widget sends ui/initialize.
-          this.pendingToolContext = {
+          await this.deliverToolResult({
+            uri: widgetUri,
             toolInput: this.toolInput || {},
-            toolOutput: result.structuredContent || null,
-            toolResponseMetadata: responseMeta,
-          };
-
-          // Always (re)load the widget so the ext-apps SDK receives tool
-          // context during the ui/initialize handshake. Some ext-apps
-          // widgets only read tool data from hostContext at init time and
-          // do not handle post-init notifications.
-          const readyPromise = new Promise((resolve) => {
-            const handler = (event) => {
-              const msg = event.data;
-              if (msg && msg.jsonrpc === '2.0' && msg.method === 'ui/notifications/initialized') {
-                window.removeEventListener('message', handler);
-                resolve();
-              }
-            };
-            window.addEventListener('message', handler);
-            setTimeout(() => {
-              window.removeEventListener('message', handler);
-              resolve();
-            }, 3000);
+            toolOutput: result.structuredContent ?? null,
+            responseMeta,
+            resultParams: this.toolResultParams(result, responseMeta),
+            label: this.selectedTool.name,
           });
-          await this.loadResourceWidget(widgetUri);
-          await readyPromise;
-
-          // Also send post-init notifications for widgets that listen for them
-          const toolInputParams = this.toolInput || {};
-          this.sendWidgetNotification('ui/toolInput', 'ui/notifications/tool-input', toolInputParams);
-
-          const toolResultParams = { structuredContent: result.structuredContent, content: result.content, _meta: responseMeta };
-          this.sendWidgetNotification('ui/toolResult', 'ui/notifications/tool-result', toolResultParams);
-
-          if (this.mode === 'chatgpt') {
-            try {
-              const fr = document.getElementById('widget-frame');
-              if (fr?.contentWindow?.openai) {
-                fr.contentWindow.openai.toolOutput = result.structuredContent;
-                fr.contentWindow.openai.toolInput = this.toolInput || null;
-              }
-            } catch(e) { /* srcdoc cross-origin guard */ }
-          }
-
-          this.logEvent('toolResponse', { tool: this.selectedTool.name, widget: widgetUri });
           return;
         }
 
@@ -2705,11 +3480,161 @@
         );
 
         if (widgetContent && widgetContent.text) {
-          this.loadWidget(widgetContent.text);
+          // Inline legacy widgets have no resources/read contents to declare a CSP.
+          this.widgetCsp = null;
+          await this.loadWidget(widgetContent.text);
         }
         // Non-widget text content is rendered in the preview area; no separate DevTools logging needed.
 
         this.logEvent('toolResponse', { tool: this.selectedTool.name });
+      }
+
+      // The tool-result notification params for a tool result's parts: the
+      // ONE rule for a host-run result and a synthetic one (G-130-R3-03).
+      toolResultParams(result, responseMeta) {
+        const params = { structuredContent: result.structuredContent, content: result.content, _meta: responseMeta };
+        // A host-run error result is flagged like a widget-run one (gap 7,
+        // WR-07); the key is omitted when false, as the proxy does.
+        if (result.isError) params.isError = true;
+        return params;
+      }
+
+      // The handshake gate (G-130-R4-01, T-130-114, T-130-115). Resolves once
+      // the widget document of epoch docEpoch has finished its MCP Apps
+      // handshake: on the first ui/notifications/initialized from the widget
+      // frame after that document's preview/document-start stamp. The stamp is
+      // the document's first message and messages from one source arrive in
+      // order, so an initialized after it belongs to that document. A stamp of
+      // any other epoch closes the gate again. A widget whose App never
+      // handshakes is released after one 3000 ms deadline from the load, with
+      // a handshakeTimeout event: delivered late, never lost. Called only by
+      // deliverToolResult.
+      waitForWidgetHandshake(docEpoch) {
+        return new Promise((resolve) => {
+          let started = false;
+          let timer = null;
+          let handler = null;
+          const finish = () => {
+            window.removeEventListener('message', handler);
+            clearTimeout(timer);
+            resolve();
+          };
+          window.addEventListener('message', handler = (event) => {
+            if (!fromWidget(event)) return;
+            const msg = event.data;
+            if (!msg || msg.jsonrpc !== '2.0') return;
+            if (msg.method === 'preview/document-start') {
+              started = !!(msg.params && msg.params._meta)
+                && msg.params._meta[DOC_EPOCH_META] === docEpoch;
+            } else if (started && msg.method === 'ui/notifications/initialized') {
+              finish();
+            }
+          });
+          timer = setTimeout(() => {
+            this.logEvent('handshakeTimeout', { epoch: docEpoch });
+            finish();
+          }, 3000);
+        });
+      }
+
+      // Load a widget and hand it a tool input and (unless resultParams is
+      // null) a tool result: the ONE delivery path for a host-run tool
+      // result and a synthetic one (G-130-R3-03). `uri` is read through
+      // loadResourceWidget; without it `html` is loaded as is.
+      async deliverToolResult({ uri, html, toolInput, toolOutput, responseMeta, resultParams, label }) {
+        // Store pending tool context so the AppBridge includes it in
+        // hostContext when the widget sends ui/initialize.
+        this.pendingToolContext = {
+          toolInput,
+          toolOutput,
+          toolResponseMetadata: responseMeta,
+        };
+
+        // Always (re)load the widget so the ext-apps SDK receives tool
+        // context during the ui/initialize handshake. Some ext-apps
+        // widgets only read tool data from hostContext at init time and
+        // do not handle post-init notifications.
+        if (uri) {
+          await this.loadResourceWidget(uri);
+        } else {
+          // Inline HTML has no resources/read contents to declare a CSP.
+          this.widgetCsp = null;
+          await this.loadWidget(html);
+        }
+        // Wait for the NEW document's handshake, listening only after its
+        // srcdoc is set: the frame's contentWindow survives srcdoc
+        // navigations, so a listener added before the load would also accept
+        // the previous document's messages (130-23: a render right after the
+        // page loaded its first widget sent the result into the old one).
+        // The new document cannot post before this runs: its scripts need a
+        // task, and this continuation is a microtask.
+        //
+        // Listening late is not enough on its own (130-27): the previous
+        // document's messages can still be queued, posted but not yet
+        // dispatched, when the listener is added. So the handshake gate opens
+        // only on an App's initialized that follows the loaded document's own
+        // preview/document-start stamp (G-130-R4-01). Real hosts deliver the
+        // tool input and result after the widget's App has answered its
+        // ui/initialize handshake, never before.
+        const docEpoch = this.widgetEpoch;
+        await this.waitForWidgetHandshake(docEpoch);
+
+        // Also send post-init notifications for widgets that listen for
+        // them: one each, under the spec names only (G-130-R5-01).
+        this.sendWidgetNotification('ui/notifications/tool-input', toolInput);
+
+        // A loading state delivers the input and withholds the result.
+        if (resultParams !== null) {
+          this.sendWidgetNotification('ui/notifications/tool-result', resultParams);
+        }
+
+        if (this.mode === 'chatgpt') {
+          // The ChatGPT stub inside the frame assigns these on receipt.
+          this.postToWidget('preview/openai-tool-output', {
+            toolOutput,
+            toolInput: toolInput || null,
+          });
+        }
+
+        this.logEvent('toolResponse', { tool: label, widget: uri || 'inline html' });
+      }
+
+      // Render a widget with a synthetic tool result and NO tool call
+      // (G-130-R3-03), through deliverToolResult. spec: { source: { uri } |
+      // { html }, arguments, delivery: 'result' | 'malformed' | 'loading',
+      // result (the parts a server returns), raw (sent verbatim) }. Counted in
+      // hostCallsDone like a tool run, so a driver knows it finished. Spec
+      // strings reach the page only through the widget frame and logEvent's
+      // text rendering (CR-02).
+      async renderSynthetic(spec) {
+        await this.initDone;
+        try {
+          const source = spec && typeof spec === 'object' ? spec.source : null;
+          const uri = source && typeof source.uri === 'string' ? source.uri : null;
+          const html = source && typeof source.html === 'string' ? source.html : null;
+          const delivery = spec ? spec.delivery : null;
+          if ((uri === null && html === null) || !['result', 'malformed', 'loading'].includes(delivery)) {
+            this.logEvent('error', { message: 'renderSynthetic: invalid spec' });
+            return;
+          }
+          const isResult = delivery === 'result';
+          const result = isResult && spec.result && typeof spec.result === 'object' ? spec.result : {};
+          const responseMeta = result._meta || {};
+          let resultParams = null;
+          if (isResult) resultParams = this.toolResultParams(result, responseMeta);
+          if (delivery === 'malformed') resultParams = spec.raw;
+          await this.deliverToolResult({
+            uri,
+            html,
+            toolInput: spec.arguments || {},
+            toolOutput: isResult ? (result.structuredContent ?? null) : null,
+            responseMeta,
+            resultParams,
+            label: 'synthetic result',
+          });
+        } finally {
+          this.hostCallsDone += 1;
+        }
       }
 
       /**
@@ -2728,15 +3653,16 @@
 
           try {
             if (runtime.bridgeMode === 'wasm' && runtime._wasmClient) {
-              // WASM mode: direct tool call via WASM MCP client
+              // WASM mode: direct tool call via WASM MCP client. A tool-level
+              // error (isError) is a result for the widget, not a throw.
               const mcpResult = await runtime._wasmClient.call_tool(name, args || {});
               success = !mcpResult.isError;
               rawResult = mcpResult;
-              if (!success) {
-                throw new Error('Tool call failed');
-              }
-              // Normalize WASM result to CallToolResult shape
-              return { content: mcpResult.content || [], isError: false };
+              return {
+                content: mcpResult.content || [],
+                structuredContent: mcpResult.structuredContent,
+                isError: !!mcpResult.isError,
+              };
             } else {
               // Proxy mode: HTTP request to preview server
               const response = await runtime.apiFetch('/api/tools/call', {
@@ -2749,7 +3675,12 @@
                 throw new Error(`API error ${response.status}: ${text}`);
               }
               rawResult = await response.json();
-              success = !!rawResult.success;
+              if (!rawResult.success) {
+                // Transport or JSON-RPC failure: the error text is the server's
+                success = false;
+                throw new Error(rawResult.error || 'Tool call failed');
+              }
+              success = !rawResult.isError;
 
               if (success && rawResult.content) {
                 // Handle widget re-render if HTML is returned
@@ -2759,14 +3690,15 @@
                   c.mimeType.includes('html')
                 );
                 if (widgetContent && widgetContent.text) {
-                  runtime.loadWidget(widgetContent.text);
+                  await runtime.loadWidget(widgetContent.text);
                 }
               }
-              if (!success) {
-                throw new Error(rawResult.error || 'Tool call failed');
-              }
-              // Return in CallToolResult shape for the compat shim
-              return { content: rawResult.content || [], isError: false };
+              // CallToolResult shape; isError carries the server's flag (gap 7)
+              return {
+                content: rawResult.content || [],
+                structuredContent: rawResult.structuredContent,
+                isError: !!rawResult.isError,
+              };
             }
           } catch (e) {
             rawResult = rawResult || { error: e.message };
@@ -2779,37 +3711,106 @@
         };
       }
 
-      loadWidget(html) {
-        const placeholder = document.getElementById('widget-placeholder');
+      // A new widget frame element: id widget-frame, class widget-frame,
+      // shown, and sandboxed as real hosts do (opaque origin, scripts only)
+      // unless the preview was started with --unsandboxed-widget. With no
+      // config loaded yet, it stays sandboxed. The attribute is set before
+      // the element is attached, so it applies to every navigation it makes.
+      createWidgetFrame() {
+        const frame = document.createElement('iframe');
+        frame.id = 'widget-frame';
+        frame.className = 'widget-frame';
+        frame.style.display = 'block';
+        if (this.config && this.config.widget_sandbox === false) {
+          frame.removeAttribute('sandbox');
+        } else {
+          frame.setAttribute('sandbox', 'allow-scripts');
+        }
+        return frame;
+      }
+
+      // Ask the current widget document to finish its teardown, then resolve
+      // (130-39, owner addendum to G-130-R5-02). Real hosts tear a widget
+      // down before they replace it; replacing the frame at once unloaded
+      // the document before its queued ui/teardown ran. postMessage from one
+      // window is delivered in order, so when the wrapper's answer to
+      // preview/teardown-flush arrives, every ui/teardown listener has run.
+      // Bounded by TEARDOWN_FLUSH_MS. The exchange belongs to the old
+      // document's epoch, which is still current while this waits.
+      flushTeardown() {
         const frame = document.getElementById('widget-frame');
+        const target = frame ? frame.contentWindow : null;
+        const epoch = this.widgetEpoch;
+        const started = Date.now();
+        return new Promise((resolve) => {
+          let timer = null;
+          let handler = null;
+          const finish = (answered) => {
+            window.removeEventListener('message', handler);
+            clearTimeout(timer);
+            this.lastTeardownFlush = { epoch, answered, waitedMs: Date.now() - started };
+            resolve();
+          };
+          window.addEventListener('message', handler = (event) => {
+            if (!fromWidget(event) || event.source !== target) return;
+            const msg = event.data;
+            if (msg && msg.jsonrpc === '2.0' && msg.method === 'preview/teardown-flushed') {
+              finish(true);
+            }
+          });
+          timer = setTimeout(() => finish(false), TEARDOWN_FLUSH_MS);
+          this.postToWidget('preview/teardown-flush');
+        });
+      }
+
+      async loadWidget(html) {
+        const placeholder = document.getElementById('widget-placeholder');
 
         // Clear any error state
         const existing = document.getElementById('widget-error');
         if (existing) existing.remove();
 
         placeholder.style.display = 'none';
-        frame.style.display = 'block';
 
-        // Destroy previous AppBridge if any
+        // Tear the previous widget down, if any, and let its document finish
+        // that before the frame is replaced (ask first, then swap). A later
+        // load that started meanwhile wins: this one then stops.
+        const load = ++this.loadSeq;
         if (this.appBridge) {
           this.appBridge.destroy();
           this.appBridge = null;
+          await this.flushTeardown();
+          if (load !== this.loadSeq) return;
         }
+
+        // A new widget document begins: everything logged from here on, and
+        // every send of the bridge created below, carries this epoch.
+        this.widgetEpoch += 1;
+        const epoch = this.widgetEpoch;
+        this.bridgeDiagnostics.beginEpoch(epoch);
+
+        // Every document gets a FRESH frame element (G-130-R5-02). A reused
+        // element keeps its contentWindow across srcdoc navigations, so the
+        // previous document's late messages (its answer to ui/teardown, its
+        // pagehide) passed fromWidget's source check and were logged, and
+        // acted on, under this document's epoch. Replacing the element
+        // unloads the previous document now (after its teardown flush
+        // above); its window is no longer the
+        // current frame's, so anything it still posts is ignored. The
+        // listeners stay on the host window and re-query #widget-frame on
+        // every message, so they follow the new element.
+        const frame = this.createWidgetFrame();
+        document.getElementById('widget-frame').replaceWith(frame);
+        this.applyFrameSize();
 
         // Set up AppBridge BEFORE setting srcdoc so it's already listening
         // when the widget's bridge script sends ui/initialize and tool calls.
-        // iframe.contentWindow persists across srcdoc navigations.
+        // The new element's contentWindow exists once it is attached, and
+        // its WindowProxy persists across its one srcdoc navigation below.
         //
         // If a tool was just called (pendingToolContext), include the tool
         // data in hostContext so ext-apps widgets receive it at init time.
-        const hostCtx = {
-          theme: this.theme,
-          locale: this.locale,
-          displayMode: this.displayMode,
-          styles: {
-            variables: THEME_PALETTES[this.theme] || THEME_PALETTES.light,
-          },
-        };
+        const hostCtx = this.hostContext();
         if (this.pendingToolContext) {
           hostCtx.toolInput = this.pendingToolContext.toolInput;
           hostCtx.toolOutput = this.pendingToolContext.toolOutput;
@@ -2821,6 +3822,8 @@
           toolCallHandler: this.createToolCallHandler(),
           origin: '*',  // srcdoc iframes have origin "null" — use wildcard
           hostContext: hostCtx,
+          onSend: (m) => this.bridgeDiagnostics.logOutgoingRaw(m, epoch),
+          onModelContext: (p) => this.setModelContext(p),
         });
         this.appBridge.initialize();
 
@@ -2845,16 +3848,63 @@
 
         // In ChatGPT mode, inject window.openai stub BEFORE widget-runtime.mjs
         // so _detectHost() identifies host as "chatgpt"
+        // The stub reaches the host only by postMessage: callTool sends a
+        // JSON-RPC tools/call that the host AppBridge answers, and the host
+        // pushes toolOutput/toolInput with preview/openai-tool-output.
+        const themeLiteral = JSON.stringify(String(this.theme || 'light'));
         const openaiStub = this.mode === 'chatgpt' ? `
   <script>
-    window.openai = {
-      toolOutput: null,
-      toolInput: null,
-      theme: '${this.theme || 'light'}',
-      callTool: async (name, args) => {
-        return window.parent.previewRuntime.handleWidgetToolCall(name, args);
+    (function () {
+      function fromParent(event) { return event.source === window.parent; }
+      function firstText(content) {
+        if (!Array.isArray(content)) return undefined;
+        const block = content.find((c) => c && c.type === 'text' && typeof c.text === 'string');
+        return block ? block.text : undefined;
       }
-    };
+      let seq = 0;
+      const waiting = new Map();
+      window.addEventListener('message', (event) => {
+        if (!fromParent(event)) return;
+        const msg = event.data;
+        if (!msg || msg.jsonrpc !== '2.0') return;
+        if (msg.method === 'preview/openai-tool-output') {
+          const p = msg.params || {};
+          window.openai.toolOutput = p.toolOutput ?? null;
+          window.openai.toolInput = p.toolInput ?? null;
+          return;
+        }
+        if (msg.method !== undefined) return;
+        const key = JSON.stringify(msg.id);
+        const settle = waiting.get(key);
+        if (!settle) return;
+        waiting.delete(key);
+        settle(msg);
+      });
+      window.openai = {
+        toolOutput: null,
+        toolInput: null,
+        theme: ${themeLiteral},
+        callTool: (name, args) => new Promise((resolve, reject) => {
+          const id = 'openai-' + (++seq);
+          waiting.set(JSON.stringify(id), (msg) => {
+            if (msg.error) {
+              reject(new Error(msg.error.message || 'Tool call failed'));
+              return;
+            }
+            const result = msg.result || {};
+            if (result.isError) {
+              reject(new Error(firstText(result.content) || 'Tool call failed'));
+              return;
+            }
+            resolve(result.structuredContent ?? result.content);
+          });
+          window.parent.postMessage(
+            { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args || {} } },
+            '*'
+          );
+        }),
+      };
+    })();
   ${sc}` : '';
 
         // Redirect CDN ext-apps imports to our local widget-runtime.mjs.
@@ -2894,10 +3944,70 @@
     await app.connect();
   ${sc}`;
 
+        // ChatGPT mode: enforce the CSP the widget declared on its
+        // resources/read contents, and report each violation to the
+        // Protocol tab. Must come first so it governs everything after it.
+        const cspAttr = (this.widgetCsp || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+        const cspHead = (this.mode === 'chatgpt' && this.widgetCsp) ? `
+  <meta http-equiv="Content-Security-Policy" content="${cspAttr}">
+  <script>
+    document.addEventListener('securitypolicyviolation', (e) => {
+      window.parent.postMessage({
+        jsonrpc: '2.0',
+        method: 'preview/csp-violation',
+        params: { directive: e.effectiveDirective, blocked: e.blockedURI },
+      }, '*');
+    });
+  ${sc}` : '';
+
+        // Hosts mirror the locale to document.documentElement.lang.
+        const lang = String(this.locale || 'en-US').replace(/[^A-Za-z0-9-]/g, '');
+        // Hosts set the document direction; only ltr or rtl can reach the
+        // attribute, and with neither the document has none.
+        const dir = this.effectiveDir();
+        const dirAttr = (dir === 'ltr' || dir === 'rtl') ? ` dir="${dir}"` : '';
+
         return `<!DOCTYPE html>
-<html>
+<html lang="${lang}"${dirAttr}>
 <head>
-  <meta charset="UTF-8">
+  <meta charset="UTF-8">${cspHead}
+  <script>
+    // The document's first message (G-130-R4-01): a classic script ahead of
+    // the import map and every module script, so it is posted before anything
+    // else this document sends. Messages from one window arrive in order, so
+    // the host's handshake gate knows any later initialized is this
+    // document's. The stamp names the epoch it was built for (130-27).
+    window.parent.postMessage({ jsonrpc: '2.0', method: 'preview/document-start', params: { _meta: { ${JSON.stringify(DOC_EPOCH_META)}: ${Number(this.widgetEpoch)} } } }, '*');
+  ${sc}
+  <script>
+    // Host plumbing in EVERY widget document (own-App, wrapper-App and
+    // ChatGPT mode alike), right after the stamp and before the import map.
+    (function () {
+      function fromParent(event) { return event.source === window.parent; }
+      // Escape inside the widget (G-130-R5-08): an Escape the widget leaves
+      // unhandled asks the host to leave full screen. Decided after the
+      // event's dispatch has finished, so a widget handler on window,
+      // document or an element wins whatever its registration order; only
+      // an Escape nobody prevented is forwarded.
+      window.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        setTimeout(() => {
+          if (event.defaultPrevented) return;
+          window.parent.postMessage({ jsonrpc: '2.0', method: 'preview/escape-key' }, '*');
+        }, 0);
+      });
+      // Teardown flush (130-39): the host posts preview/teardown-flush after
+      // ui/teardown and swaps the frame once this answers. Messages from
+      // the host arrive in order, so every ui/teardown listener has run.
+      window.addEventListener('message', (event) => {
+        if (!fromParent(event)) return;
+        const msg = event.data;
+        if (msg && msg.jsonrpc === '2.0' && msg.method === 'preview/teardown-flush') {
+          window.parent.postMessage({ jsonrpc: '2.0', method: 'preview/teardown-flushed' }, '*');
+        }
+      });
+    })();
+  ${sc}
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   ${importMap}
   <style>
@@ -2906,19 +4016,24 @@
 ${openaiStub}
 ${bridgeScript}
   <script type="module">
-    // Listen for globals updates from host
+    function fromParent(event) { return event.source === window.parent; }
+    // Listen for globals updates and the locale and direction mirrors from the host
     window.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'openai/setGlobals') {
+      if (!fromParent(e)) return;
+      const data = e.data;
+      if (data && data.type === 'openai/setGlobals') {
         window.dispatchEvent(new CustomEvent('openai/setGlobals', {
-          detail: e.data
+          detail: data
         }));
+      } else if (data && data.jsonrpc === '2.0' && data.method === 'preview/set-locale') {
+        const locale = data.params && data.params.locale;
+        if (typeof locale === 'string') document.documentElement.lang = locale;
+      } else if (data && data.jsonrpc === '2.0' && data.method === 'preview/set-dir') {
+        const dir = data.params && data.params.dir;
+        if (dir === 'ltr' || dir === 'rtl') document.documentElement.dir = dir;
+        else document.documentElement.removeAttribute('dir');
       }
     });
-
-    // Signal ready — always sent so the host resolves readyPromise
-    // regardless of whether the wrapper or the widget handled the handshake.
-    window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }, '*');
-    if (window.parent.previewRuntime) window.parent.previewRuntime.logEvent('widgetReady', {});
   ${sc}
 </head>
 <body>
@@ -3029,23 +4144,14 @@ ${html}
             safeArea: this.safeArea,
             view: this.view
           };
-          frame.contentWindow.postMessage({
-            type: 'openai/setGlobals',
-            globals
-          }, '*');
-          this.bridgeDiagnostics.logOutgoing('openai/setGlobals', globals);
+          const msg = { type: 'openai/setGlobals', globals };
+          frame.contentWindow.postMessage(msg, '*');
+          this.bridgeDiagnostics.logOutgoingRaw(msg);
         }
 
         // Also update AppBridge host context if active
         if (this.appBridge) {
-          this.appBridge.sendHostContextChanged({
-            theme: this.theme,
-            locale: this.locale,
-            displayMode: this.displayMode,
-            styles: {
-              variables: THEME_PALETTES[this.theme] || THEME_PALETTES.light,
-            },
-          });
+          this.appBridge.sendHostContextChanged(this.hostContext());
         }
       }
 
@@ -3058,13 +4164,17 @@ ${html}
         const time = new Date().toLocaleTimeString();
         const entry = document.createElement('div');
         entry.className = `network-entry ${success ? 'success' : 'error'}`;
-        entry.innerHTML = `
-          <div class="network-header">
-            <span class="network-method">${type === 'request' ? '→' : '←'} ${method}</span>
-            <span class="network-time">${time}${duration ? ` (${duration}ms)` : ''}</span>
-          </div>
-          <div class="network-body">${JSON.stringify(data, null, 2)}</div>
-        `;
+        // Method names and payloads come from the MCP server: text only (CR-02).
+        const header = document.createElement('div');
+        header.className = 'network-header';
+        header.append(
+          textSpan('network-method', `${type === 'request' ? '→' : '←'} ${method}`),
+          textSpan('network-time', `${time}${duration ? ` (${duration}ms)` : ''}`),
+        );
+        const body = document.createElement('div');
+        body.className = 'network-body';
+        body.textContent = JSON.stringify(data, null, 2);
+        entry.append(header, body);
         container.appendChild(entry);
         container.scrollTop = container.scrollHeight;
       }
@@ -3079,37 +4189,38 @@ ${html}
         const entry = document.createElement('div');
         entry.className = 'event-entry';
 
-        // Special rendering for auth events
+        // Special rendering for auth events. Their messages can carry OAuth
+        // or server error text, so every piece is set as text (CR-02).
+        const authHeader = (color) => {
+          const typeSpan = textSpan('event-type', type);
+          typeSpan.style.color = color;
+          entry.append(textSpan('event-time', time), ' ', typeSpan);
+        };
         if (type === 'authExpired' && data.action === 'relogin') {
-          entry.innerHTML = `
-            <span class="event-time">${time}</span>
-            <span class="event-type" style="color: var(--error-color)">${type}</span>
-            - ${data.error || 'Session expired'}
-            <button class="relogin-btn" style="margin-left: 8px">Re-login</button>
-          `;
+          authHeader('var(--error-color)');
+          entry.append(` - ${data.error || 'Session expired'} `);
+          const btn = document.createElement('button');
+          btn.className = 'relogin-btn';
+          btn.style.marginLeft = '8px';
+          btn.textContent = 'Re-login';
+          btn.addEventListener('click', () => this.oauth.showLoginModal());
+          entry.appendChild(btn);
           container.appendChild(entry);
-          const btn = entry.querySelector('.relogin-btn');
-          if (btn) btn.addEventListener('click', () => this.oauth.showLoginModal());
         } else if (type === 'authSuccess') {
-          entry.innerHTML = `
-            <span class="event-time">${time}</span>
-            <span class="event-type" style="color: var(--success-color)">${type}</span>
-            ${data.message ? ' - ' + data.message : ''}
-          `;
+          authHeader('var(--success-color)');
+          if (data.message) entry.append(` - ${data.message}`);
           container.appendChild(entry);
         } else if (type === 'authError') {
-          entry.innerHTML = `
-            <span class="event-time">${time}</span>
-            <span class="event-type" style="color: var(--error-color)">${type}</span>
-            ${data.error ? ' - ' + data.error : ''}
-          `;
+          authHeader('var(--error-color)');
+          if (data.error) entry.append(` - ${data.error}`);
           container.appendChild(entry);
         } else {
-          entry.innerHTML = `
-            <span class="event-time">${time}</span>
-            <span class="event-type">${type}</span>
-            ${Object.keys(data).length > 0 ? ` - ${JSON.stringify(data)}` : ''}
-          `;
+          // Event data can carry widget-supplied values (tool names and
+          // arguments, CSP violations), so it is set as text.
+          entry.append(textSpan('event-time', time), ' ', textSpan('event-type', type));
+          if (Object.keys(data).length > 0) {
+            entry.append(` - ${JSON.stringify(data)}`);
+          }
           container.appendChild(entry);
         }
 
@@ -3122,23 +4233,29 @@ ${html}
           container.innerHTML = '';
         }
 
+        // The tool name and arguments come from the widget: text only.
         const entry = document.createElement('div');
         entry.className = `network-entry ${success ? 'success' : 'error'}`;
-        entry.innerHTML = `
-          <details>
-            <summary>
-              <span class="network-entry-tool">${toolName}</span>
-              <span class="network-entry-duration">${duration}ms</span>
-              <span class="network-entry-status ${success ? 'success' : 'error'}"></span>
-            </summary>
-            <div class="network-entry-body">
-              <div class="network-entry-label">Arguments</div>
-              <pre class="network-entry-pre">${JSON.stringify(args, null, 2)}</pre>
-              <div class="network-entry-label">Response</div>
-              <pre class="network-entry-pre">${JSON.stringify(result, null, 2)}</pre>
-            </div>
-          </details>
-        `;
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.append(
+          textSpan('network-entry-tool', String(toolName)),
+          textSpan('network-entry-duration', `${duration}ms`),
+          textSpan(`network-entry-status ${success ? 'success' : 'error'}`, ''),
+        );
+        const body = document.createElement('div');
+        body.className = 'network-entry-body';
+        for (const [label, value] of [['Arguments', args], ['Response', result]]) {
+          const heading = document.createElement('div');
+          heading.className = 'network-entry-label';
+          heading.textContent = label;
+          const pre = document.createElement('pre');
+          pre.className = 'network-entry-pre';
+          pre.textContent = JSON.stringify(value, null, 2);
+          body.append(heading, pre);
+        }
+        details.append(summary, body);
+        entry.appendChild(details);
         container.appendChild(entry);
         container.scrollTop = container.scrollHeight;
 
@@ -3148,32 +4265,62 @@ ${html}
       }
 
       // =========================================================================
-      // ChatGPT Mode: widget-to-host tool call bridge
+      // Protocol Validation (warn-only, never blocks)
       // =========================================================================
 
-      async handleWidgetToolCall(name, args) {
-        this.logEvent('chatgptCallTool', { name, args });
-
-        try {
-          const response = await this.apiFetch('/api/tools/call', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, arguments: args || {} })
-          });
-          const result = await response.json();
-          if (result.success) {
-            return result.structuredContent || result.content;
-          }
-          throw new Error(result.error || 'Tool call failed');
-        } catch (e) {
-          this.logEvent('chatgptCallToolError', { message: e.message });
-          throw e;
+      /**
+       * Record the server's ChatGPT report for one widget's resources/read
+       * contents: the domain and CSP checks, the CSP to enforce on the
+       * iframe, and (once per session) the widget origin for this URL.
+       */
+      applyChatGptReport(uri, report) {
+        for (const check of report.checks || []) {
+          this.pushProtocolResult(`ChatGPT ${check.name} [${uri}]`, !!check.pass, check.detail);
+        }
+        this.widgetCsp = report.csp || null;
+        this.cspViolations = new Set();
+        if (!this.originReported && report.widgetOrigin) {
+          this.originReported = true;
+          this.pushProtocolResult(
+            'ChatGPT widget origin for this URL',
+            true,
+            `${report.widgetOrigin} (valid only if ${this.mcpUrl} is the exact URL registered with ChatGPT; an API the widget calls with CORS must allow this origin)`
+          );
         }
       }
 
-      // =========================================================================
-      // Protocol Validation (warn-only, never blocks)
-      // =========================================================================
+      /**
+       * Called for each preview/csp-violation message the widget frame posts
+       * under the enforced ChatGPT sandbox policy. Reported once per directive and
+       * blocked URI per widget load.
+       */
+      reportCspViolation(v) {
+        const key = `${v.directive} ${v.blocked}`;
+        if (this.cspViolations.has(key)) return;
+        this.cspViolations.add(key);
+        const list = /^(connect-src)/.test(v.directive) ? 'connect_domains'
+          : /^frame-src/.test(v.directive) ? 'frame_domains'
+          : 'resource_domains';
+        this.pushProtocolResult(
+          `ChatGPT CSP blocked ${v.directive}`,
+          false,
+          `${v.blocked || '(inline)'} is not declared. Add its origin to openai/widgetCSP.${list} (or ui.csp) on the resources/read contents.`
+        );
+        this.logEvent('cspViolation', v);
+      }
+
+      /**
+       * Push a single pass/fail row with a detail line. The raw text is stored:
+       * renderProtocolTab sets it with textContent, so escaping here would show
+       * entities like &lt; to the developer.
+       */
+      pushProtocolResult(checkName, pass, detail) {
+        this.protocolResults.push({
+          checkName, pass, actual: [], expected: [], extra: [], missing: [],
+          extras: { detail: { pass, detail } },
+        });
+        this.renderProtocolTab();
+      }
 
       validateProtocol(checkName, meta, expectedKeys, extras) {
         const actual = meta ? Object.keys(meta) : [];
@@ -3195,43 +4342,11 @@ ${html}
           return;
         }
 
-        container.innerHTML = this.protocolResults.map((r, i) => {
-          const modeClass = this.mode === 'chatgpt' ? 'chatgpt-mode' : 'standard-mode';
-          const statusIcon = r.pass ? 'PASS' : 'FAIL';
-          const statusClass = r.pass ? 'pass' : 'fail';
-
-          let detailsHtml = '';
-          if (r.expected.length > 0 || r.actual.length > 0) {
-            detailsHtml += `<div class="protocol-diff-label">Expected keys</div>`;
-            detailsHtml += `<div class="protocol-keys-list">${r.expected.length > 0 ? r.expected.join(', ') : '(none)'}</div>`;
-            detailsHtml += `<div class="protocol-diff-label">Actual keys</div>`;
-            detailsHtml += `<div class="protocol-keys-list">${r.actual.length > 0 ? r.actual.join(', ') : '(none)'}</div>`;
-          }
-          if (r.missing.length > 0) {
-            detailsHtml += `<div class="protocol-diff"><span class="protocol-diff-missing">Missing: ${r.missing.join(', ')}</span></div>`;
-          }
-          if (r.extra.length > 0) {
-            detailsHtml += `<div class="protocol-diff"><span class="protocol-diff-extra">Extra: ${r.extra.join(', ')}</span></div>`;
-          }
-
-          // Extras (e.g., structuredContent check, mimeType check)
-          if (r.extras) {
-            for (const [label, value] of Object.entries(r.extras)) {
-              const extraPass = value.pass;
-              detailsHtml += `<div class="protocol-diff"><span class="${extraPass ? 'protocol-diff-extra' : 'protocol-diff-missing'}">${label}: ${value.detail}</span></div>`;
-            }
-          }
-
-          return `
-            <div class="protocol-check ${statusClass} ${r.pass ? '' : modeClass}" data-index="${i}">
-              <div class="protocol-check-header">
-                <span class="protocol-check-name">${r.checkName}</span>
-                <span class="protocol-check-status ${statusClass}">${statusIcon}</span>
-              </div>
-              <div class="protocol-check-details">${detailsHtml}</div>
-            </div>
-          `;
-        }).join('');
+        // Check names, key lists, mimeTypes and details come from the MCP
+        // server or the widget, so every dynamic piece is set as text (CR-02).
+        const modeClass = this.mode === 'chatgpt' ? 'chatgpt-mode' : 'standard-mode';
+        container.replaceChildren(...this.protocolResults.map((r, i) =>
+          this.protocolCheckRow(r, i, modeClass)));
 
         // Add click-to-expand handlers
         container.querySelectorAll('.protocol-check-header').forEach(header => {
@@ -3239,6 +4354,60 @@ ${html}
             header.parentElement.classList.toggle('expanded');
           });
         });
+      }
+
+      /** One Protocol-tab row, built with the DOM: no value is parsed as HTML. */
+      protocolCheckRow(r, i, modeClass) {
+        const statusClass = r.pass ? 'pass' : 'fail';
+        const row = document.createElement('div');
+        row.className = `protocol-check ${statusClass}`;
+        if (!r.pass) row.classList.add(modeClass);
+        row.dataset.index = String(i);
+
+        const header = document.createElement('div');
+        header.className = 'protocol-check-header';
+        header.append(
+          textSpan('protocol-check-name', String(r.checkName)),
+          textSpan(`protocol-check-status ${statusClass}`, r.pass ? 'PASS' : 'FAIL'),
+        );
+
+        const details = document.createElement('div');
+        details.className = 'protocol-check-details';
+        const textDiv = (className, text) => {
+          const el = document.createElement('div');
+          el.className = className;
+          el.textContent = text;
+          return el;
+        };
+        const diff = (spanClass, text) => {
+          const el = document.createElement('div');
+          el.className = 'protocol-diff';
+          el.appendChild(textSpan(spanClass, text));
+          return el;
+        };
+        const keys = (list) => (list.length > 0 ? list.join(', ') : '(none)');
+        if (r.expected.length > 0 || r.actual.length > 0) {
+          details.append(
+            textDiv('protocol-diff-label', 'Expected keys'),
+            textDiv('protocol-keys-list', keys(r.expected)),
+            textDiv('protocol-diff-label', 'Actual keys'),
+            textDiv('protocol-keys-list', keys(r.actual)),
+          );
+        }
+        if (r.missing.length > 0) {
+          details.appendChild(diff('protocol-diff-missing', `Missing: ${r.missing.join(', ')}`));
+        }
+        if (r.extra.length > 0) {
+          details.appendChild(diff('protocol-diff-extra', `Extra: ${r.extra.join(', ')}`));
+        }
+        // Extras (e.g., structuredContent check, mimeType check)
+        for (const [label, value] of Object.entries(r.extras || {})) {
+          const cls = value.pass ? 'protocol-diff-extra' : 'protocol-diff-missing';
+          details.appendChild(diff(cls, `${label}: ${value.detail}`));
+        }
+
+        row.append(header, details);
+        return row;
       }
 
       updateNetworkBadge() {

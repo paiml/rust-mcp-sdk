@@ -8,6 +8,228 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [2.25.0] - 2026-12-14
+
+### Added — opt-in OAuth issuer-mismatch policy (client)
+
+OAuth discovery can now, by explicit opt-in, complete against an OAuth proxy
+that serves its endpoints on the MCP server's own host but declares its
+upstream identity provider's issuer. pmcp.run in front of Amazon Cognito is
+the measured case: Cognito signs tokens with the user pool as `iss`, and MCP
+hosts require `token.iss == metadata.issuer`, so the proxy cannot change the
+issuer it declares.
+
+- `pmcp::client::auth::IssuerMismatchPolicy` (`#[non_exhaustive]`):
+  `Strict` is the default and behaves exactly as before (RFC 8414 section 3.3:
+  a mismatched `issuer` is refused, terminally). `AcceptDeclared` is the
+  opt-in.
+- `OidcDiscoveryClient::with_issuer_mismatch_policy` and
+  `OAuthHelper::with_issuer_mismatch_policy` select it. Neither touches
+  `OAuthConfig`, so struct literals keep compiling.
+- Under `AcceptDeclared`, a document whose `issuer` differs from the anchor is
+  accepted only when its `authorization_endpoint`, `token_endpoint`, and (when
+  present) `registration_endpoint` and `device_authorization_endpoint` are all
+  on the origin the document was fetched from, and only when the declared
+  issuer is itself a valid issuer identifier (`https`, or loopback `http`; no
+  userinfo, query or fragment). Anything else is refused terminally, with no
+  fallback to a later discovery candidate. Every other discovery check stays
+  strict. Endpoints the client never calls (`jwks_uri`, `userinfo_endpoint`,
+  `revocation_endpoint`, `end_session_endpoint`) are not guarded.
+- Each acceptance logs a `tracing` warning naming the fetch URL, the expected
+  issuer and the declared issuer, which is truncated at 256 characters.
+- The declared issuer is returned as `metadata.issuer`. It therefore anchors
+  RFC 9207 `iss` validation and keys stored credentials.
+- A document whose issuer matches is handled the same way under both policies.
+- New example: `c12_oauth_issuer_mismatch_policy` runs offline and shows the
+  default refusal, the opt-in acceptance and the off-origin refusal.
+
+Semver: additive only (a new `#[non_exhaustive]` enum and two builder
+methods), so it is minor-compatible. This change does not bump any crate
+version.
+
+### Added — visual testing for MCP Apps (Phase 130)
+
+A scenario file can now drive a real MCP App widget: open it in mcp-preview,
+tap it in Chrome, and check what it shows and what it sent to the host, with
+no model in the loop. `pmcp` itself is unchanged; the work is in the tooling
+crates (see each crate's own changelog):
+
+- `mcp-preview` 0.4.0 (breaking): widgets load in a `sandbox="allow-scripts"`
+  iframe by default and are reached only by `postMessage`;
+  `PreviewConfig.widget_sandbox` and `--unsandboxed-widget` restore the old
+  behaviour. CORS is limited to `/assets` and `/wasm`; `/api/*` answers only
+  requests addressed to the preview's own loopback address and port, and
+  cross-origin requests get a 403; server-supplied strings render as text in
+  the host page; `ui/openLink` opens http(s) only; the OAuth sign-in opens
+  only an http(s) authorization endpoint. The bridge log is readable
+  through a frozen `previewRuntime.automation` API, a Model Context tab shows the widget's
+  latest context, and `isError` results reach the widget.
+- `mcp-tester` 0.9.0 (breaking): nine UI operations (including `ui_layout`)
+  in the scenario format, the `visual` feature with a Chrome DevTools Protocol
+  driver, `execute_reported` and a per-step report with typed statuses.
+  Scenarios without UI steps keep their 0.8.x semantics; the default binary
+  refuses a visual scenario before step 1.
+- `cargo-pmcp` 0.31.0: `cargo pmcp test run` runs visual scenarios end to end
+  (`--format json`, `--headed`, `--artifacts`, `--widgets-dir`, `--strict`,
+  exit codes 0/1/2, with 2 when nothing ran, on both the visual and the
+  legacy route), `cargo pmcp preview` gains `--width`, `--dir` and
+  `--scenarios`, with the URL optional,
+  `cargo pmcp test generate --visual` writes a scenario skeleton, `app new`
+  emits test hooks and an `AGENTS.md`, and `test upload` skips visual
+  scenarios.
+- Synthetic results without a server: a `ui_open` can name a widget (a
+  `ui://` URI or an `.html` file) and hand it a result, a malformed result or
+  a loading state with no tool call, and `cargo pmcp test run --widgets-dir`
+  runs such scenarios with no MCP server at all.
+- Host environments: a scenario can set `viewport`, `theme` and `dir`, and
+  `cargo pmcp preview` takes `--width` and `--dir` with live controls in the
+  page. The 320, 390 and 700 px presets are provisional; the widths real hosts
+  give a widget are unmeasured.
+- Layout testing: the `ui_layout` step checks root overflow, clipped or
+  off-frame controls, tap-target size, line clamps and accessible names
+  (an approximation), with thresholds stated per step; `cargo pmcp test run
+  --strict` turns its findings into failures.
+- Preview replay: `cargo pmcp preview --widgets-dir ... --scenarios ...`
+  starts with no server, lists a scenario's synthetic results and delivers
+  the chosen one the way a test run does.
+- `pmcp-server` 0.2.6: moves its `mcp-tester` requirement to 0.9.0. No
+  behaviour change.
+- A required CI job, `visual-scenarios`, runs four legs in real Chrome on
+  every PR: the shortlist fixture's visual scenario with its server, the
+  Podcast Coach episode states with no server, and the fixed and broken
+  layout cards under `--strict` (the broken one must fail).
+- Fixes from the first adopter's scenarios:
+  - `mcp-preview` 0.4.0 delivers tool input and the tool result only after
+    the widget's `ui/initialize` is answered and its App sends
+    `ui/notifications/initialized`, on every path, as real hosts do; a
+    widget that never completes the handshake gets its data after 3 s with a
+    `handshakeTimeout` event. The bundled widget runtime now sends
+    `ui/notifications/initialized`.
+  - `mcp-tester` 0.9.0 captures a `ui_layout` step's evidence at the step's
+    own viewport, and a frame wider than the preview's widget area whole.
+  - `cargo-pmcp` 0.31.0: the keys of the `test run --format json` report
+    (`scenario_name`, `step_results`, `step_name`, ...) are documented and
+    stable. The MCP Apps guide and the book also say which `malformed_result`
+    shapes reach a widget and which the ext-apps `App` stops (`onerror`), and
+    describe the handshake order and the layout evidence.
+- Round 5 of the Phase 130 fixes (G-130-R5-01..10), crate by crate:
+  - `mcp-preview` 0.4.0 (breaking, G-130-R5-01): tool input and tool results
+    are sent under the spec names `ui/notifications/tool-input` and
+    `ui/notifications/tool-result` only, once each per delivery; a widget that
+    listens only for the short legacy names receives nothing, as on a real
+    host. Fixed: each widget load gets a fresh frame, and the old widget
+    processes `ui/teardown` before the swap (G-130-R5-02); a falsy
+    `structuredContent` reaches `window.openai.toolOutput` (G-130-R5-07);
+    full screen can be left by an exit control or Escape (G-130-R5-08); the
+    README's command lines name `cargo pmcp preview` (G-130-R5-10).
+  - `cargo-pmcp` 0.31.0: `preview --scenarios` takes one file per flag and
+    repeats, and a URL after it is the URL (G-130-R5-06); a no-URL `test run`
+    goes server-less only for a scenario with a UI step (G-130-R5-05); the
+    report's `run_dir` is absolute and its artifact paths resolve
+    (G-130-R5-03).
+  - `mcp-tester` 0.9.0: artifact paths stay run-relative for a relative run
+    directory (G-130-R5-03), and the frame restore after a layout error or
+    timeout is tested (G-130-R5-04).
+  - Three test files over 2000 lines (one in `mcp-tester`, two in
+    `cargo-pmcp`) were split by topic, with no test renamed, added or dropped
+    (G-130-R5-09).
+
+### Changed — release order
+
+- `.github/workflows/release.yml` now publishes `mcp-tester` after `pmcp` and
+  its leaf crates, ahead of `pmcp-server-toolkit`, `pmcp-sql-server`,
+  `pmcp-openapi-server` and `pmcp-workbook-server`, whose `mcp-tester`
+  dev-dependency carries a version and so must resolve on crates.io when they
+  publish. A new step waits until the crates.io index shows the new
+  `mcp-tester` version. `scripts/check-release-coverage.sh` enforces both (its
+  PHASE-130 region).
+
+
+## [2.24.1] - 2026-12-08
+
+A packaging release: no `pmcp` code change since 2.24.0. It publishes the
+crates 2.24.0 skipped or that changed since, and the binaries and registry
+entry 2.24.0 failed to produce.
+
+- `mcp-tester` 0.8.1, `mcp-preview` 0.3.2 and `cargo-pmcp` 0.30.0: ChatGPT
+  widget-contents checks in `cargo pmcp test apps --mode chatgpt` and
+  `cargo pmcp preview --mode chatgpt`, with CSP enforcement in the preview
+  (#456; see the crates' own changelogs).
+- `pmcp` 2.24.1 itself only versions the release; its one change is the
+  MCP Apps guide's new "ChatGPT checks" section.
+
+### Fixed — ship the rusqlite 0.41 move; release workflow repairs
+
+- `pmcp-server-toolkit` 0.4.2 and `pmcp-sql-server` 0.4.2. pmcp 2.24.0 moved
+  both crates to `rusqlite` 0.41 (`libsqlite3-sys` advisories) but left their
+  versions at 0.4.1, so the release skipped them and crates.io still serves
+  0.4.1 requiring `rusqlite ^0.40`. `pmcp-sql-server` now requires the toolkit
+  at `0.4.2`.
+- `server.json` gains `websiteUrl` (the pmcp book). The MCP Registry now refuses
+  an entry with no package, remote or website ("missing-install-option"), which
+  failed the 2.24.0 registry publish.
+- Release binaries for `aarch64-apple-darwin` build on `macos-15`. The
+  `macos-14` jobs of the 2.24.0 release never got a runner, so that release has
+  no Apple-silicon binaries.
+
+
+## [2.24.0] - 2026-12-08
+
+### Changed — ChatGPT widget domain and CSP reach `resources/read` contents
+
+`OpenAI`'s plugin reference (read 2026-12-07) requires a widget domain on the
+**resource contents** of a published plugin with UI, and places the widget CSP
+there too. `WidgetMeta::domain(..)` and `.csp(..)` now reach that place:
+
+- A tool's `openai/widgetDomain` and `openai/widgetCSP` are merged into the
+  `resources/read` contents of the `ui://` resource it names with
+  `ui.resourceUri`, with or without `.with_host_layer(HostType::ChatGpt)`. A
+  value the resource handler set itself is kept.
+- The same two keys are taken off the `tools/list` entry of a tool that names
+  its widget with `ui.resourceUri`, where they appeared before whenever a tool
+  set them. `OpenAI` places them on the resource only. A tool without
+  `ui.resourceUri` keeps them, since there is no resource to move them to.
+- New `with_widget_meta(WidgetMeta)` on `TypedTool`, `TypedSyncTool` and
+  `TypedToolWithOutput`, so typed tools can set a widget domain and CSP.
+- New `pmcp::types::ui::widget_domain_problem`; `WidgetMeta::domain` logs a
+  warning for a widget domain that is not a bare `https://` origin or is
+  `ChatGPT`'s generated sandbox origin.
+- The widget URI index that carries descriptor keys to `resources/list` and
+  `resources/read` now resolves a URI shared by two tools in tool-name order,
+  the same on every build (it used `HashMap` order, despite documenting
+  "first registered wins").
+- `ChatGptAdapter::transform` keeps the same two keys in its metadata.
+- Not added to `resources/list`, and no change for a server that sets neither.
+  `openai/widgetPrefersBorder` and `openai/widgetDescription` stay excluded.
+- New `pmcp::types::ui::CHATGPT_RESOURCE_CONTENTS_KEYS` and
+  `filter_to_resource_contents_keys`. The list is the single switch: emptying it
+  restores the pmcp 1.16 exclusion.
+- `WidgetMeta::domain` docs corrected: the domain no longer selects the widget's
+  sandbox origin (`ChatGPT` derives that from the MCP server URL), and the
+  example now uses the app's own origin instead of `https://chatgpt.com`.
+
+Confirmed in production on 2026-12-08 by forecast-coach. Its published ChatGPT
+plugin had never read the widget. Once the two keys were on the widget's
+`resources/read` contents, the plugin read the widget and drew the panel, and
+the custom connector and Claude were unaffected. forecast-coach sets the keys
+in its own handler, so the SDK's merge path is covered by the SDK's tests.
+
+Ships `cargo-pmcp` **0.29.1**: the scaffolds pin `pmcp` 2.24 (see
+`cargo-pmcp/CHANGELOG.md`).
+
+### Docs — MCP Apps guide
+
+`src/server/mcp_apps/GUIDE.md`, from running a published plugin:
+
+- The two keys set in your own `ResourceHandler::read`.
+- Keeping previous widget URIs answering after a release, with the full key set
+  on each.
+- A new section 8 on publishing: a custom-connector smoke does not prove the
+  published plugin; refresh the connector after a release; the plugin uses the
+  old input schema until OpenAI rescans.
+- Widget examples check `result.isError` on `callServerTool` results.
+
 ## [pmcp-tasks 0.2.0] - 2026-10-30
 
 A `pmcp-tasks`-only release; no other crate changes. Minor bump for the new public API and the

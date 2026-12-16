@@ -229,11 +229,7 @@ fn bind_params(
 /// Drain a raw-queried statement into one JSON object per row, keyed by column
 /// name (lifted from spike `main.rs:302-315`).
 fn collect_rows(stmt: &mut rusqlite::Statement<'_>) -> Result<Vec<Value>, ConnectorError> {
-    let cols: Vec<String> = stmt
-        .column_names()
-        .iter()
-        .map(|c| (*c).to_string())
-        .collect();
+    let cols: Vec<String> = stmt.column_names().map(str::to_string).collect();
     let mut rows = stmt.raw_query();
     let mut out = Vec::new();
     while let Some(row) = rows

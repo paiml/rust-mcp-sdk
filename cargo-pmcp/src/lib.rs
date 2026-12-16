@@ -260,3 +260,17 @@ pub mod package_pull_pipeline;
 #[doc(hidden)]
 #[path = "deployment/targets/pmcp_run/graphql_contract.rs"]
 pub mod pmcp_run_graphql;
+
+// VIS-20 (Phase 130-08, D-20): expose the visual scenario runner behind
+// `cargo pmcp test run` to the lib target (mirrors the `agent_run` `#[path]`
+// convention). `visual_run.rs` is a LEAF: it reaches only std, `anyhow`,
+// `serde_json`, `chrono`, `cargo_metadata`, `tokio`, `mcp_tester` and
+// `mcp_preview` (NO `clap`/`GlobalFlags`/the bin-only `commands::*` tree), so it
+// compiles in the lib target on its own. The `visual_shortlist` example reaches
+// `run_visual` through this seam to run the W6-W8 scenario in-process, NOT the
+// bin-only `commands::test::visual_run` module.
+// `#[doc(hidden)]`: an internal support seam reached by the example, not a
+// stable public API.
+#[doc(hidden)]
+#[path = "commands/test/visual_run.rs"]
+pub mod visual_run;
