@@ -556,6 +556,9 @@ pub struct Server {
     /// and therefore a no-op — on any server that never served a v2 listen
     /// request, which is every v1 server.
     listen_registry: Arc<subscriptions::ListenRegistry>,
+    /// Set once by [`Server::close_session_streams`]; every open `GET` session
+    /// stream watches it. On `Server` because the caller holds no transport state.
+    session_streams_closed: tokio::sync::watch::Sender<bool>,
     /// Elicitation manager for user input requests
     elicitation_manager: Option<Arc<elicitation::ElicitationManager>>,
     /// Outbound server-to-client request dispatcher with response correlation.
@@ -985,6 +988,50 @@ impl Server {
     /// ```
     pub fn close_subscription_streams(&self) {
         self.listen_registry.close_all();
+    }
+
+    /// End every `GET` SSE session stream, so a graceful shutdown can finish.
+    ///
+    /// Axum's graceful shutdown waits for open responses, and a session stream
+    /// stays open for as long as its client listens. Call this when shutdown
+    /// starts. It is permanent: a session stream opened afterwards ends at once.
+    /// Messages still queued on a stream may not be delivered.
+    ///
+    /// This covers the MCP 2025-11-25 streams of the streamable HTTP transport.
+    /// For 2026-07-28 `subscriptions/listen` streams, also call
+    /// [`close_subscription_streams`](Self::close_subscription_streams).
+    ///
+    /// # Examples
+    ///
+    /// ```rust,no_run
+    /// # #[cfg(feature = "streamable-http")]
+    /// # async fn example(
+    /// #     server: std::sync::Arc<pmcp::Server>,
+    /// #     listener: tokio::net::TcpListener,
+    /// #     stop: tokio::sync::oneshot::Receiver<()>,
+    /// # ) -> std::io::Result<()> {
+    /// let app = pmcp::server::axum_router::concurrent_router(server.clone());
+    /// axum::serve(listener, app)
+    ///     .with_graceful_shutdown(async move {
+    ///         let _ = stop.await;
+    ///         server.close_session_streams();
+    ///         server.close_subscription_streams();
+    ///     })
+    ///     .await
+    /// # }
+    /// ```
+    pub fn close_session_streams(&self) {
+        self.session_streams_closed.send_replace(true);
+    }
+
+    /// A receiver that turns `true` once session streams must end.
+    #[cfg(all(
+        feature = "streamable-http",
+        feature = "v1-compat",
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn session_streams_closed(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.session_streams_closed.subscribe()
     }
 
     /// The v2 `subscriptions/listen` registry this server fans notifications out
@@ -2427,6 +2474,143 @@ impl Server {
         })?)
     }
 
+    /// Resolve the caller's auth context and check it may call `tool_name`.
+    async fn authorize_tool_call(
+        &self,
+        auth_context: Option<auth::AuthContext>,
+        tool_name: &str,
+    ) -> Result<Option<auth::AuthContext>> {
+        // Auth context now comes from the transport layer
+        // Validate authentication if auth provider is configured
+        let validated_auth_context = if let Some(auth_provider) = &self.auth_provider {
+            // If auth_context was provided by transport, use it; otherwise validate
+            if auth_context.is_some() {
+                auth_context
+            } else {
+                // Fallback: try to validate without headers (for backward compatibility)
+                auth_provider.validate_request(None).await?
+            }
+        } else {
+            auth_context // No auth provider, just use what was provided
+        };
+
+        // Check tool authorization if tool authorizer is configured
+        if let (Some(auth_ctx), Some(authorizer)) = (&validated_auth_context, &self.tool_authorizer)
+        {
+            if !authorizer.can_access_tool(auth_ctx, tool_name).await? {
+                return Err(Error::protocol(
+                    crate::error::ErrorCode::AUTHENTICATION_REQUIRED,
+                    format!("Access denied for tool '{}'", tool_name),
+                ));
+            }
+        }
+
+        Ok(validated_auth_context)
+    }
+
+    /// Run the handler between the request and response tool middleware.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn run_tool_with_middleware(
+        &self,
+        handler: &Arc<dyn ToolHandler>,
+        tool_name: &str,
+        request_id: &str,
+        mut args: Value,
+        mut extra: crate::server::cancellation::RequestHandlerExtra,
+    ) -> Result<task_dispatch::DispatchOutput> {
+        // Create tool context for middleware
+        let context = tool_middleware::ToolContext::new(tool_name, request_id);
+
+        // Process request through tool middleware chain.
+        // Middleware rejection short-circuits tool execution. REQUEST
+        // middleware runs BEFORE the handler for EVERY tool, regardless of the
+        // ToolOutput variant it will return (kept here so it fires on both the
+        // Payload and the verbatim Result path).
+        self.tool_middleware_chain
+            .read()
+            .await
+            .process_request(tool_name, &mut args, &mut extra, &context)
+            .await?;
+
+        // Execute the tool. `handle_output` returns `Result<ToolOutput>`; the
+        // SHARED `resolve_tool_output` (D-05) is the SINGLE place that decides
+        // Payload-vs-Result and encodes the response-middleware-bypass rule, so
+        // this dispatcher and `ServerCore` can never drift on it.
+        let output = handler.handle_output(args, extra).await;
+        let mut resolved = task_dispatch::resolve_tool_output(output);
+
+        // Why: `ToolOutput::Result` deliberately BYPASSES RESPONSE middleware
+        // (D-04 + D-04a — USER-APPROVED and LOCKED: "keep the bypass, harden
+        // it"). The handler owns the full envelope, including its own
+        // redaction/sanitization, at the same trust level as returning a raw
+        // Value today. RESPONSE middleware (redaction/sanitization/audit) +
+        // `handle_tool_error` therefore run ONLY for the Payload/error arm
+        // below; REQUEST middleware already fired above for EVERY tool, and a
+        // handler `Err(_)` still routes through `handle_tool_error` via this
+        // arm (the bypass is scoped to the successful `Verbatim` arm only).
+        if let task_dispatch::DispatchOutput::Middleware(ref mut result) = resolved {
+            // Process response through tool middleware chain
+            if let Err(e) = self
+                .tool_middleware_chain
+                .read()
+                .await
+                .process_response(tool_name, result, &context)
+                .await
+            {
+                // Log error but continue with original result
+                tracing::warn!("Tool response middleware processing failed: {}", e);
+            }
+
+            // If tool execution failed, call handle_tool_error
+            if let Err(ref e) = result {
+                self.tool_middleware_chain
+                    .read()
+                    .await
+                    .handle_tool_error(tool_name, e, &context)
+                    .await;
+            }
+        }
+
+        Ok(resolved)
+    }
+
+    /// Wrap a tool's value as a `CallToolResult`, with its structured content.
+    fn build_call_tool_result(
+        &self,
+        tool_name: &str,
+        result: Value,
+        validation_era: Option<crate::types::protocol::version::Era>,
+    ) -> CallToolResult {
+        // Build CallToolResult, adding structured_content for widget tools and
+        // for tools with a declared outputSchema (MCP spec: a tool that
+        // declares an outputSchema SHOULD return structuredContent conforming
+        // to it). The text voice always carries the serialized value so
+        // text-only clients keep working.
+        let text = result.to_string();
+        let mut call_result = CallToolResult::new(vec![crate::types::Content::text(text)]);
+
+        if let Some(info) = self.tool_infos.get(tool_name) {
+            // A declared outputSchema means structuredContent is emitted below
+            // (via widget enrichment or the schema bridge) — validate the value
+            // against it regardless of which branch does the emitting.
+            if let Some(schema) = &info.output_schema {
+                output_validation::warn_on_schema_mismatch(
+                    tool_name,
+                    schema,
+                    &result,
+                    validation_era,
+                );
+            }
+            if info.widget_meta().is_some() {
+                call_result = call_result.with_widget_enrichment(info, result);
+            } else if info.output_schema.is_some() {
+                call_result = call_result.with_structured_content(result);
+            }
+        }
+
+        call_result
+    }
+
     async fn handle_call_tool(
         &self,
         request_id: RequestId,
@@ -2471,30 +2655,7 @@ impl Server {
             .create_token(request_id_str.clone())
             .await;
 
-        // Auth context now comes from the transport layer
-        // Validate authentication if auth provider is configured
-        let validated_auth_context = if let Some(auth_provider) = &self.auth_provider {
-            // If auth_context was provided by transport, use it; otherwise validate
-            if auth_context.is_some() {
-                auth_context
-            } else {
-                // Fallback: try to validate without headers (for backward compatibility)
-                auth_provider.validate_request(None).await?
-            }
-        } else {
-            auth_context // No auth provider, just use what was provided
-        };
-
-        // Check tool authorization if tool authorizer is configured
-        if let (Some(auth_ctx), Some(authorizer)) = (&validated_auth_context, &self.tool_authorizer)
-        {
-            if !authorizer.can_access_tool(auth_ctx, &req.name).await? {
-                return Err(Error::protocol(
-                    crate::error::ErrorCode::AUTHENTICATION_REQUIRED,
-                    format!("Access denied for tool '{}'", req.name),
-                ));
-            }
-        }
+        let validated_auth_context = self.authorize_tool_call(auth_context, &req.name).await?;
 
         // The request-scoped progress reporter — the channel
         // `extra.report_progress(..)` actually reads. Resolved BEFORE
@@ -2569,65 +2730,9 @@ impl Server {
 
         // Execute tool with middleware (native-only)
         #[cfg(not(target_arch = "wasm32"))]
-        let dispatch_output = {
-            // Create tool context for middleware
-            let context = tool_middleware::ToolContext::new(&req.name, &request_id_str);
-
-            // Clone arguments for middleware processing
-            let mut args = req.arguments;
-
-            // Process request through tool middleware chain.
-            // Middleware rejection short-circuits tool execution. REQUEST
-            // middleware runs BEFORE the handler for EVERY tool, regardless of the
-            // ToolOutput variant it will return (kept here so it fires on both the
-            // Payload and the verbatim Result path).
-            self.tool_middleware_chain
-                .read()
-                .await
-                .process_request(&req.name, &mut args, &mut extra, &context)
-                .await?;
-
-            // Execute the tool. `handle_output` returns `Result<ToolOutput>`; the
-            // SHARED `resolve_tool_output` (D-05) is the SINGLE place that decides
-            // Payload-vs-Result and encodes the response-middleware-bypass rule, so
-            // this dispatcher and `ServerCore` can never drift on it.
-            let output = handler.handle_output(args, extra).await;
-            let mut resolved = task_dispatch::resolve_tool_output(output);
-
-            // Why: `ToolOutput::Result` deliberately BYPASSES RESPONSE middleware
-            // (D-04 + D-04a — USER-APPROVED and LOCKED: "keep the bypass, harden
-            // it"). The handler owns the full envelope, including its own
-            // redaction/sanitization, at the same trust level as returning a raw
-            // Value today. RESPONSE middleware (redaction/sanitization/audit) +
-            // `handle_tool_error` therefore run ONLY for the Payload/error arm
-            // below; REQUEST middleware already fired above for EVERY tool, and a
-            // handler `Err(_)` still routes through `handle_tool_error` via this
-            // arm (the bypass is scoped to the successful `Verbatim` arm only).
-            if let task_dispatch::DispatchOutput::Middleware(ref mut result) = resolved {
-                // Process response through tool middleware chain
-                if let Err(e) = self
-                    .tool_middleware_chain
-                    .read()
-                    .await
-                    .process_response(&req.name, result, &context)
-                    .await
-                {
-                    // Log error but continue with original result
-                    tracing::warn!("Tool response middleware processing failed: {}", e);
-                }
-
-                // If tool execution failed, call handle_tool_error
-                if let Err(ref e) = result {
-                    self.tool_middleware_chain
-                        .read()
-                        .await
-                        .handle_tool_error(&req.name, e, &context)
-                        .await;
-                }
-            }
-
-            resolved
-        };
+        let dispatch_output = self
+            .run_tool_with_middleware(handler, &req.name, &request_id_str, req.arguments, extra)
+            .await?;
 
         // On WASM, execute tool directly without middleware
         #[cfg(target_arch = "wasm32")]
@@ -2751,32 +2856,8 @@ impl Server {
             self.suppress_double_wrap.contains(req.name.as_str()),
         );
 
-        // Build CallToolResult, adding structured_content for widget tools and
-        // for tools with a declared outputSchema (MCP spec: a tool that
-        // declares an outputSchema SHOULD return structuredContent conforming
-        // to it). The text voice always carries the serialized value so
-        // text-only clients keep working.
-        let text = result.to_string();
-        let mut call_result = CallToolResult::new(vec![crate::types::Content::text(text)]);
-
-        if let Some(info) = self.tool_infos.get(&req.name) {
-            // A declared outputSchema means structuredContent is emitted below
-            // (via widget enrichment or the schema bridge) — validate the value
-            // against it regardless of which branch does the emitting.
-            if let Some(schema) = &info.output_schema {
-                output_validation::warn_on_schema_mismatch(
-                    &req.name,
-                    schema,
-                    &result,
-                    validation_era,
-                );
-            }
-            if info.widget_meta().is_some() {
-                call_result = call_result.with_widget_enrichment(info, result);
-            } else if info.output_schema.is_some() {
-                call_result = call_result.with_structured_content(result);
-            }
-        }
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut call_result = self.build_call_tool_result(&req.name, result, validation_era);
 
         // D-03.3: drain any handler-set result `_meta` (via extra.set_result_meta)
         // and merge it onto the Payload-built envelope with handler-key-wins
@@ -5858,6 +5939,7 @@ impl ServerBuilder {
             roots_manager: Arc::new(RwLock::new(self.roots_manager)),
             subscription_manager: Arc::new(RwLock::new(subscriptions::SubscriptionManager::new())),
             listen_registry: Arc::new(subscriptions::ListenRegistry::new()),
+            session_streams_closed: tokio::sync::watch::Sender::new(false),
             elicitation_manager: None,
             server_request_dispatcher: None,
             peer_handle: None,

@@ -6,7 +6,7 @@
     "url": "https://github.com/paiml/rust-mcp-sdk",
     "source": "github"
   },
-  "version": "2.25.0",
+  "version": "2.26.0",
   "websiteUrl": "https://paiml.github.io/rust-mcp-sdk/book/",
   "installInstructions": "Install via Cargo: cargo install pmcp",
   "homepage": "https://github.com/paiml/rust-mcp-sdk",
