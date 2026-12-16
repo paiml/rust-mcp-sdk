@@ -1,6 +1,6 @@
 [package]
 name = "pmcp"
-version = "2.25.0"
+version = "2.26.0"
 edition = "2021"
 authors = ["PAIML Team"]
 description = "High-quality Rust SDK for Model Context Protocol (MCP) with full TypeScript SDK compatibility"
@@ -907,6 +907,11 @@ required-features = ["streamable-http", "testing"]
 [[example]]
 name = "s55_handler_logging"
 path = "examples/s55_handler_logging.rs"
+
+[[example]]
+name = "s56_graceful_shutdown"
+path = "examples/s56_graceful_shutdown.rs"
+required-features = ["full"]
 
 [[bench]]
 name = "comprehensive_benchmarks"

@@ -969,6 +969,28 @@ fn attach_sse_response_headers(response: &mut Response, session_id: &str) {
 // compiled, and only these bodies are gated. Plan 117-13.
 // ---------------------------------------------------------------------------
 
+/// Resolves once [`Server::close_session_streams`](crate::server::Server::close_session_streams)
+/// has been called.
+///
+/// The server is borrowed in a spawned task, never by the stream. With a
+/// `Mutex<Server>` a running tool call holds the lock, and that call may need this
+/// very stream, so opening it must not wait. Nor may the stream itself queue for
+/// the lock: a stalled client stops polling it, and it would then hold a granted
+/// lock forever.
+fn session_streams_closed(state: &ServerState) -> impl std::future::Future<Output = ()> + Send {
+    let server = state.server.clone();
+    let receiver = tokio::spawn(async move { server.get().await.session_streams_closed() });
+    async move {
+        match receiver.await {
+            Ok(mut closed) => {
+                let _ = closed.wait_for(|closed| *closed).await;
+            },
+            // The lookup task died, so there is no signal to wait for.
+            Err(_) => std::future::pending().await,
+        }
+    }
+}
+
 /// Everything a `GET /` does once the v2 405 rejection has declined to fire.
 ///
 /// Verbatim the post-rejection half of the shipped `handle_get_sse`, including
@@ -1012,7 +1034,7 @@ pub(crate) async fn handle_get_sse_body(state: &ServerState, headers: &HeaderMap
 
     replay_sse_events_from_header(headers, &tx, resumability.as_ref()).await;
 
-    let stream = UnboundedReceiverStream::new(rx);
+    let stream = UnboundedReceiverStream::new(rx).take_until(session_streams_closed(state));
     let session_id_for_stream = session_id.clone();
     let event_store = resumability;
 

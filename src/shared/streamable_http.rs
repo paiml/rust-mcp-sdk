@@ -1627,11 +1627,17 @@ impl StreamableHttpTransport {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
 
+        // The process default: ring from above, or whichever provider the
+        // application installed first.
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .expect("a default crypto provider was installed above")
+            .clone();
+
         // Create HTTPS connector that supports both HTTP and HTTPS
         let https = if enable_http2 {
             tracing::debug!("Creating HTTPS connector with HTTP/1.1 and HTTP/2 support");
             hyper_rustls::HttpsConnectorBuilder::new()
-                .with_native_roots()
+                .with_provider_and_native_roots(provider)
                 .expect("Failed to load native root certificates")
                 .https_or_http()
                 .enable_http1()
@@ -1640,7 +1646,7 @@ impl StreamableHttpTransport {
         } else {
             tracing::debug!("Creating HTTPS connector with HTTP/1.1 only");
             hyper_rustls::HttpsConnectorBuilder::new()
-                .with_native_roots()
+                .with_provider_and_native_roots(provider)
                 .expect("Failed to load native root certificates")
                 .https_or_http()
                 .enable_http1()
@@ -2945,6 +2951,186 @@ impl StreamableHttpTransport {
         Ok(response)
     }
 
+    /// The non-2xx arm of [`Self::post_body`].
+    async fn handle_failed_post(
+        &self,
+        response: HyperResponse<hyper::body::Incoming>,
+    ) -> Result<()> {
+        // D-113-E: on v2 a STRUCTURED JSON-RPC error rides a 4xx.
+        //
+        // Phase-113 plan 04 maps the v2 error codes onto HTTP statuses
+        // (`-32601` at 404; `-32020`/`-32021`/`-32022`/`-32602` at 400), so
+        // erroring on the status alone discards the very `error.code` the
+        // caller has to dispatch on — an MRTR retry loop cannot tell an
+        // expired-token `-32602` from a transport fault, and plan 09's
+        // `-32021 MissingRequiredClientCapability` becomes unactionable.
+        // When the body IS a JSON-RPC error envelope, feed it through the
+        // normal response channel so it surfaces as `Error::Protocol`.
+        //
+        // v2 ONLY: v1's behavior is byte-identical to every prior release.
+        if self.is_v2() {
+            let status = response.status();
+            match Self::jsonrpc_error_envelope(response, self.max_collected_body_bytes).await {
+                Some(message) => {
+                    tracing::debug!(
+                        %status,
+                        "v2 non-2xx carried a JSON-RPC error envelope — surfacing it structurally"
+                    );
+                    // A CALLER-task send: non-blocking, loud on a full queue.
+                    // See `Self::queue_from_caller`.
+                    self.queue_from_caller(message)?;
+                    return Ok(());
+                },
+                None => {
+                    return Err(Error::Transport(TransportError::Request(format!(
+                        "Request failed with status: {}",
+                        status
+                    ))));
+                },
+            }
+        }
+
+        Err(Error::Transport(TransportError::Request(format!(
+            "Request failed with status: {}",
+            response.status()
+        ))))
+    }
+
+    /// Run the response middleware chain, if any, over a collected POST body.
+    async fn run_response_body_middleware(
+        &self,
+        status_code: StatusCode,
+        body_bytes: &[u8],
+    ) -> Result<Vec<u8>> {
+        // Fast path: Check if middleware exists before creating temp response.
+        // The URL is read from the SAME acquisition rather than eagerly at entry:
+        // `post_once` already owns the request build, so the no-middleware path
+        // (the common one) pays no config lock and no `Url` clone here.
+        let middleware_url = {
+            let config = self.config.read();
+            config
+                .http_middleware_chain
+                .is_some()
+                .then(|| config.url.clone())
+        };
+        if let Some(url) = middleware_url {
+            // Run response middleware (create a minimal response for middleware processing)
+            let temp_response = HyperResponse::builder()
+                .status(status_code)
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            self.apply_response_middleware(
+                "POST",
+                url.as_str(),
+                &temp_response,
+                body_bytes.to_vec(),
+            )
+            .await
+        } else {
+            // No middleware - use body directly (fast path)
+            Ok(body_bytes.to_vec())
+        }
+    }
+
+    /// An empty body declared as JSON: valid on a 202, an error otherwise.
+    fn accept_empty_json_body(status_code: StatusCode, content_type: &str) -> Result<()> {
+        if status_code == StatusCode::ACCEPTED {
+            // 202 Accepted with empty body is valid (notification acknowledged)
+            tracing::debug!(
+                status = %status_code,
+                "Notification acknowledged with 202 Accepted"
+            );
+            return Ok(());
+        }
+
+        // For other 2xx statuses, empty body with application/json is an error
+        tracing::warn!(
+            status = %status_code,
+            content_type = %content_type,
+            "Server returned empty body with application/json content type"
+        );
+        Err(Error::Transport(TransportError::Request(
+            "Server returned empty response body with Content-Type: application/json. \
+                     This may indicate a server error or network issue."
+                .to_string(),
+        )))
+    }
+
+    /// A 200 whose length is declared zero or whose type is missing.
+    fn accept_empty_or_untyped_body(&self, content_type: &str, modified_body: &[u8]) -> Result<()> {
+        if modified_body.is_empty() {
+            // Empty 200 response (e.g., for notifications) - just return Ok
+            return Ok(());
+        }
+
+        // If there was a body but no content-type, that's an error
+        if content_type.is_empty() {
+            return Err(Error::Transport(TransportError::Request(
+                "Response has body but no Content-Type header".to_string(),
+            )));
+        }
+
+        // We have a body with content, parse it as JSON
+        self.queue_response_body(modified_body)
+    }
+
+    /// Dispatch a collected 2xx POST body on its status and content type.
+    fn accept_response_body(
+        &self,
+        status_code: StatusCode,
+        content_type: &str,
+        content_length: Option<usize>,
+        modified_body: &[u8],
+    ) -> Result<()> {
+        // If it's a 200 response with Content-Length: 0 or no Content-Type
+        if status_code == StatusCode::OK && (content_length == Some(0) || content_type.is_empty()) {
+            return self.accept_empty_or_untyped_body(content_type, modified_body);
+        }
+
+        if content_type.contains(APPLICATION_JSON) {
+            // Check for empty body with JSON content type
+            // Note: 202 Accepted with empty body is valid for notification acknowledgments
+            if modified_body.is_empty() {
+                return Self::accept_empty_json_body(status_code, content_type);
+            }
+
+            // JSON response (single or batch)
+            return self.queue_response_body(modified_body);
+        }
+
+        if status_code == StatusCode::ACCEPTED {
+            // 202 Accepted with no body is valid
+            return Ok(());
+        }
+
+        Err(Error::Transport(TransportError::Request(format!(
+            "Unsupported content type: {}",
+            content_type
+        ))))
+    }
+
+    /// Parse a JSON-RPC response body (single or batch) and queue its messages.
+    fn queue_response_body(&self, body: &[u8]) -> Result<()> {
+        // Try to parse as array first (batch response - JSON-RPC 2.0)
+        if let Ok(batch) = serde_json::from_slice::<Vec<serde_json::Value>>(body) {
+            for json_msg in batch {
+                let json_str = serde_json::to_string(&json_msg).map_err(|e| {
+                    Error::Transport(TransportError::Deserialization(e.to_string()))
+                })?;
+                // Use JSON-RPC compatibility layer
+                let msg = crate::shared::StdioTransport::parse_message(json_str.as_bytes())?;
+                // A CALLER-task send. See `Self::queue_from_caller`.
+                self.queue_from_caller(msg)?;
+            }
+        } else {
+            // Single message - use JSON-RPC compatibility layer
+            let msg_parsed = crate::shared::StdioTransport::parse_message(body)?;
+            // A CALLER-task send. See `Self::queue_from_caller`.
+            self.queue_from_caller(msg_parsed)?;
+        }
+        Ok(())
+    }
+
     /// POST an ALREADY-SERIALIZED JSON-RPC frame.
     ///
     /// The shared tail of [`Self::send_with_options`] and
@@ -3007,44 +3193,7 @@ impl StreamableHttpTransport {
 
         // Handle non-success responses
         if !response.status().is_success() {
-            // D-113-E: on v2 a STRUCTURED JSON-RPC error rides a 4xx.
-            //
-            // Phase-113 plan 04 maps the v2 error codes onto HTTP statuses
-            // (`-32601` at 404; `-32020`/`-32021`/`-32022`/`-32602` at 400), so
-            // erroring on the status alone discards the very `error.code` the
-            // caller has to dispatch on — an MRTR retry loop cannot tell an
-            // expired-token `-32602` from a transport fault, and plan 09's
-            // `-32021 MissingRequiredClientCapability` becomes unactionable.
-            // When the body IS a JSON-RPC error envelope, feed it through the
-            // normal response channel so it surfaces as `Error::Protocol`.
-            //
-            // v2 ONLY: v1's behavior is byte-identical to every prior release.
-            if self.is_v2() {
-                let status = response.status();
-                match Self::jsonrpc_error_envelope(response, self.max_collected_body_bytes).await {
-                    Some(message) => {
-                        tracing::debug!(
-                            %status,
-                            "v2 non-2xx carried a JSON-RPC error envelope — surfacing it structurally"
-                        );
-                        // A CALLER-task send: non-blocking, loud on a full queue.
-                        // See `Self::queue_from_caller`.
-                        self.queue_from_caller(message)?;
-                        return Ok(());
-                    },
-                    None => {
-                        return Err(Error::Transport(TransportError::Request(format!(
-                            "Request failed with status: {}",
-                            status
-                        ))));
-                    },
-                }
-            }
-
-            return Err(Error::Transport(TransportError::Request(format!(
-                "Request failed with status: {}",
-                response.status()
-            ))));
+            return self.handle_failed_post(response).await;
         }
 
         // Get response metadata before consuming the response
@@ -3097,125 +3246,11 @@ impl StreamableHttpTransport {
             "HTTP response received"
         );
 
-        // Fast path: Check if middleware exists before creating temp response.
-        // The URL is read from the SAME acquisition rather than eagerly at entry:
-        // `post_once` already owns the request build, so the no-middleware path
-        // (the common one) pays no config lock and no `Url` clone here.
-        let middleware_url = {
-            let config = self.config.read();
-            config
-                .http_middleware_chain
-                .is_some()
-                .then(|| config.url.clone())
-        };
-        let modified_body = if let Some(url) = middleware_url {
-            // Run response middleware (create a minimal response for middleware processing)
-            let temp_response = HyperResponse::builder()
-                .status(status_code)
-                .body(Full::new(Bytes::new()))
-                .unwrap();
-            self.apply_response_middleware(
-                "POST",
-                url.as_str(),
-                &temp_response,
-                body_bytes.to_vec(),
-            )
-            .await?
-        } else {
-            // No middleware - use body directly (fast path)
-            body_bytes.to_vec()
-        };
+        let modified_body = self
+            .run_response_body_middleware(status_code, &body_bytes)
+            .await?;
 
-        // If it's a 200 response with Content-Length: 0 or no Content-Type
-        if status_code == StatusCode::OK && (content_length == Some(0) || content_type.is_empty()) {
-            if modified_body.is_empty() {
-                // Empty 200 response (e.g., for notifications) - just return Ok
-                return Ok(());
-            }
-
-            // If there was a body but no content-type, that's an error
-            if content_type.is_empty() {
-                return Err(Error::Transport(TransportError::Request(
-                    "Response has body but no Content-Type header".to_string(),
-                )));
-            }
-
-            // We have a body with content, parse it as JSON
-            // Try to parse as array first (batch response - JSON-RPC 2.0)
-            if let Ok(batch) = serde_json::from_slice::<Vec<serde_json::Value>>(&modified_body) {
-                for json_msg in batch {
-                    let json_str = serde_json::to_string(&json_msg).map_err(|e| {
-                        Error::Transport(TransportError::Deserialization(e.to_string()))
-                    })?;
-                    // Use JSON-RPC compatibility layer
-                    let msg = crate::shared::StdioTransport::parse_message(json_str.as_bytes())?;
-                    // A CALLER-task send. See `Self::queue_from_caller`.
-                    self.queue_from_caller(msg)?;
-                }
-            } else {
-                // Single message - use JSON-RPC compatibility layer
-                let msg_parsed = crate::shared::StdioTransport::parse_message(&modified_body)?;
-                // A CALLER-task send. See `Self::queue_from_caller`.
-                self.queue_from_caller(msg_parsed)?;
-            }
-            return Ok(());
-        }
-
-        if content_type.contains(APPLICATION_JSON) {
-            // Check for empty body with JSON content type
-            // Note: 202 Accepted with empty body is valid for notification acknowledgments
-            if modified_body.is_empty() {
-                if status_code == StatusCode::ACCEPTED {
-                    // 202 Accepted with empty body is valid (notification acknowledged)
-                    tracing::debug!(
-                        status = %status_code,
-                        "Notification acknowledged with 202 Accepted"
-                    );
-                    return Ok(());
-                }
-
-                // For other 2xx statuses, empty body with application/json is an error
-                tracing::warn!(
-                    status = %status_code,
-                    content_type = %content_type,
-                    "Server returned empty body with application/json content type"
-                );
-                return Err(Error::Transport(TransportError::Request(
-                    "Server returned empty response body with Content-Type: application/json. \
-                     This may indicate a server error or network issue."
-                        .to_string(),
-                )));
-            }
-
-            // JSON response (single or batch)
-            // Try to parse as array first (batch response - JSON-RPC 2.0)
-            if let Ok(batch) = serde_json::from_slice::<Vec<serde_json::Value>>(&modified_body) {
-                for json_msg in batch {
-                    let json_str = serde_json::to_string(&json_msg).map_err(|e| {
-                        Error::Transport(TransportError::Deserialization(e.to_string()))
-                    })?;
-                    // Use JSON-RPC compatibility layer
-                    let msg = crate::shared::StdioTransport::parse_message(json_str.as_bytes())?;
-                    // A CALLER-task send. See `Self::queue_from_caller`.
-                    self.queue_from_caller(msg)?;
-                }
-            } else {
-                // Single message - use JSON-RPC compatibility layer
-                let msg_parsed = crate::shared::StdioTransport::parse_message(&modified_body)?;
-                // A CALLER-task send. See `Self::queue_from_caller`.
-                self.queue_from_caller(msg_parsed)?;
-            }
-        } else if status_code == StatusCode::ACCEPTED {
-            // 202 Accepted with no body is valid
-            return Ok(());
-        } else {
-            return Err(Error::Transport(TransportError::Request(format!(
-                "Unsupported content type: {}",
-                content_type
-            ))));
-        }
-
-        Ok(())
+        self.accept_response_body(status_code, &content_type, content_length, &modified_body)
     }
 }
 
@@ -4231,6 +4266,35 @@ impl SseReaderContext {
         Ok(Some(response.into_body()))
     }
 
+    /// Sleep before a reconnect. `false` means nobody is listening any more,
+    /// checked both before and after the sleep.
+    async fn wait_to_reconnect(&self, delay: Duration) -> bool {
+        if self.delivery.is_closed() {
+            return false;
+        }
+        tokio::time::sleep(delay).await;
+        !self.delivery.is_closed()
+    }
+
+    /// Re-open the stream, or latch the terminal reason and answer `None`.
+    async fn reopen_or_latch(
+        &self,
+        cursor: Option<String>,
+        attempt: u32,
+    ) -> Option<hyper::body::Incoming> {
+        match self.open_sse_once(cursor).await {
+            Ok(Some(reopened)) => Some(reopened),
+            Ok(None) => {
+                latch_terminal_reason(&self.delivery, &reconnect_stream_gone(attempt));
+                None
+            },
+            Err(error) => {
+                latch_terminal_reason(&self.delivery, &reconnect_open_failed(attempt, &error));
+                None
+            },
+        }
+    }
+
     /// Read the session stream, RE-OPENING it under a bounded budget whenever it
     /// is dropped (Phase 118.2, D-03).
     ///
@@ -4322,11 +4386,10 @@ impl SseReaderContext {
                 return;
             }
 
-            if self.delivery.is_closed() {
-                return;
-            }
-            tokio::time::sleep(next_reconnect_delay(attempt, retry)).await;
-            if self.delivery.is_closed() {
+            if !self
+                .wait_to_reconnect(next_reconnect_delay(attempt, retry))
+                .await
+            {
                 return;
             }
             attempt += 1;
@@ -4335,20 +4398,11 @@ impl SseReaderContext {
             // accessor whose `full-v2` twin answers the constant `None`. What it
             // is handed is THIS STREAM's own cursor, never the transport-wide
             // `last_event_id` a streaming POST also writes (WR-02).
-            match self
-                .open_sse_once(reconnect_cursor(cursor.as_deref()))
-                .await
-            {
-                Ok(Some(reopened)) => body = reopened,
-                Ok(None) => {
-                    latch_terminal_reason(&self.delivery, &reconnect_stream_gone(attempt));
-                    return;
-                },
-                Err(error) => {
-                    latch_terminal_reason(&self.delivery, &reconnect_open_failed(attempt, &error));
-                    return;
-                },
-            }
+            let resume_from = reconnect_cursor(cursor.as_deref());
+            let Some(reopened) = self.reopen_or_latch(resume_from, attempt).await else {
+                return;
+            };
+            body = reopened;
         }
     }
 }
