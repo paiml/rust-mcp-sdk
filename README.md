@@ -132,12 +132,13 @@ DNS rebinding protection, CORS and security headers.
 An HTTP server authenticates callers with an `AuthProvider`, set with
 `ServerBuilder::auth_provider`. With one configured:
 
-- `POST`, `GET` and `DELETE` all authenticate the caller before anything else
-  happens. A provider whose `is_required()` returns `true` (the default) answers
-  `401` to a request that carries no identity. Return `false` if anonymous
-  callers are allowed.
+- `POST`, `GET` and `DELETE` all authenticate the caller before they touch a
+  session or a tool. A provider whose `is_required()` returns `true` (the
+  default) answers `401` to a request that carries no identity. Return `false`
+  if anonymous callers are allowed.
 - A session belongs to the caller who opened it. Every other caller gets `404`
-  for it, and `Last-Event-ID` replays only the caller's own events.
+  for it, and `Last-Event-ID` replays only events of that session. Anonymous
+  callers, where allowed, share one identity: each can use the others' sessions.
 - A `ToolAuthorizer`, set with `ServerBuilder::tool_authorizer`, is asked before
   every tool call: direct, task-augmented and as a workflow step. A caller with
   no identity is refused.

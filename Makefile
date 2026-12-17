@@ -3018,7 +3018,8 @@ readme-contract:
 	sed -n '/^shapes:/,$$p' contracts/readme-v1.yaml > "$$dir/shapes.yaml"; \
 	features=$$(scripts/readme-evidence.sh --features README.md); \
 	$(CARGO) test --doc --features "schema-generation,$$features" -- ReadmeDoctests > "$$dir/doctests.log" 2>&1 || true; \
-	scripts/readme-evidence.sh README.md "$$dir/doctests.log" | sort -u > "$$dir/evidence.nt"; \
+	scripts/readme-evidence.sh README.md "$$dir/doctests.log" > "$$dir/raw.nt"; \
+	sort -u "$$dir/raw.nt" > "$$dir/evidence.nt"; \
 	judge() { pv shape-validate --shapes "$$dir/shapes.yaml" "$$1"; }; \
 	judge "$$dir/evidence.nt" || { grep -E 'ReadmeDoctests|^error' "$$dir/doctests.log" | head -n 20; exit 1; }; \
 	grep -v 'section/authentication' "$$dir/evidence.nt" > "$$dir/gap.nt"; \
