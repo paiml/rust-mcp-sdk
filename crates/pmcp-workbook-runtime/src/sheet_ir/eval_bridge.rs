@@ -1,13 +1,13 @@
 //! The eval bridge (D-03/D-04): the cell-keyed evaluation environment + the
 //! value-boundary mapping + the D-04 error preflight, plus [`eval_leaf`] which
-//! now delegates to the PURE-RUST [`super::scalar_eval::eval_scalar`] (Phase 11,
+//! now delegates to the PURE-RUST `super::scalar_eval::eval_scalar` (Phase 11,
 //! Plan 05) instead of the `pmcp-code-mode` (SWC/JS) kernel.
 //!
 //! # eval-owns vs semantics-owns — the explicit boundary (review finding #3)
 //!
 //! - **the scalar evaluator OWNS** the supported LEAF ops on NON-error SCALAR
 //!   operands: `+ - * /`, the comparisons `= <> < > <= >=`, and `&` concat.
-//!   [`eval_leaf`] delegates to [`super::scalar_eval::eval_scalar`]. It is the
+//!   [`eval_leaf`] delegates to `super::scalar_eval::eval_scalar`. It is the
 //!   ONE arithmetic tree-walker.
 //! - **the semantics layer OWNS** the PREFLIGHT [`CellValue::Error`] walk
 //!   ([`preflight_error`], short-circuit BEFORE the evaluator), the unsupported
@@ -132,7 +132,7 @@ pub fn percent(x: f64) -> f64 {
 
 /// Evaluate a SCALAR leaf [`Expr`] over `env`, with an explicit `errors` map for
 /// the D-04 preflight short-circuit. Delegates to the PURE-RUST
-/// [`super::scalar_eval::eval_scalar`] (Phase 11, Plan 05) — no kernel, no SWC.
+/// `super::scalar_eval::eval_scalar` (Phase 11, Plan 05) — no kernel, no SWC.
 ///
 /// A node that does not lower (a `^`/`%` op, a range/name/call) yields
 /// [`ExcelError::Value`] — those are the SEMANTICS layer's job, not the bridge's.

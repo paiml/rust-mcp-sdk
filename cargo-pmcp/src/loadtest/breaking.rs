@@ -106,7 +106,7 @@ impl BreakingPointDetector {
         }
     }
 
-    /// Creates a detector with [`DEFAULT_WINDOW_SIZE`] (10 samples).
+    /// Creates a detector with `DEFAULT_WINDOW_SIZE` (10 samples).
     pub fn with_default_window() -> Self {
         Self::new(DEFAULT_WINDOW_SIZE)
     }

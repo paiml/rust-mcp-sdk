@@ -273,13 +273,13 @@ use pmcp_workbook_runtime::sheet_ir::{Cell, CellExpr};
 ///
 /// This is the GENERIC driver that replaces the lighthouse's hardcoded
 /// reference-manifest builder (the one surviving §5 gap — WBCO-02): the manifest
-/// comes SOLELY from [`manifest::synthesize`] → [`manifest::ratify`], never from a
+/// comes SOLELY from [`manifest::synthesize`] → [`manifest::ratify()`], never from a
 /// hand-built customer-specific literal, and there is NO hardcoded
 /// reference-workbook-path / workflow-name const — `workflow` is a parameter.
 ///
 /// The wired pipeline: read ORIGINAL bytes (provenance anchor) → [`ingest::ingest`]
 /// (umya) → [`stage1::run_stage1`] (lint + synth + freshness, collect-all) →
-/// [`manifest::ratify`] → parse formulas + [`dag::build_dag`] → run the SHARED
+/// [`manifest::ratify()`] → parse formulas + [`dag::build_dag`] → run the SHARED
 /// runtime executor → [`reconcile::reconcile`] (named-out = ERROR, helper =
 /// WARNING) → emit the seven-member bundle into `{workflow}@{version}/`.
 ///
@@ -516,16 +516,16 @@ pub struct ToolSurfaceProjection {
 /// any compile gate (H1) — the production projection the `workbook explain` preview
 /// drives so it cannot lie about what the served binary registers.
 ///
-/// Runs the EXACT pre-emit pipeline [`compile_workbook_inner`] uses, then STOPS
+/// Runs the EXACT pre-emit pipeline `compile_workbook_inner` uses, then STOPS
 /// before ratify/reconcile/emit: [`ingest::ingest`] → [`stage1::run_stage1`] (synth)
-/// → [`promote_named_outputs`] → [`name_named_inputs`] → [`promote_harvested_tables`]
-/// → [`build_ir_and_dag`] → [`output_tables_from_harvest`] → [`build_tools`]. The
+/// → `promote_named_outputs` → `name_named_inputs` → `promote_harvested_tables`
+/// → `build_ir_and_dag` → `output_tables_from_harvest` → [`build_tools`]. The
 /// per-tool inputs come from `build_tools`' DAG-derived `input_keys`
 /// ([`upstream_input_leaves`](pmcp_workbook_runtime::upstream_input_leaves)); the
 /// per-tool input/output keys are the stripped served keys
-/// ([`json_key_for_role`](pmcp_workbook_runtime::json_key_for_role)); the tool names
+/// ([`json_key_for_role`]); the tool names
 /// are the raw output-Table names (the caller sanitizes via
-/// [`sanitize_tool_name`](pmcp_workbook_runtime::sanitize_tool_name)).
+/// [`sanitize_tool_name`]).
 ///
 /// Uses [`FreshnessPolicy::Preview`] so a workbook whose cached oracle values are
 /// flagged stale (`fullCalcOnLoad`) is still previewable: the preview is read-only —
@@ -1500,7 +1500,7 @@ fn reserved_tool_name_finding(table: &OutputTable, sanitized: &str) -> LintFindi
 /// from here. The `computed` named-output map is what the gate corpus grades.
 #[derive(Debug)]
 pub struct Candidate {
-    /// The compiled IR (`{cell_key -> Cell}`), built via [`build_ir_and_dag`] —
+    /// The compiled IR (`{cell_key -> Cell}`), built via `build_ir_and_dag` —
     /// the same shape `compile_workbook` emits, ready for `PromoteInputs::ir`.
     pub ir: HashMap<String, Cell>,
     /// The dependency [`Dag`] reconstructed from the parsed references — the CLI
@@ -1535,7 +1535,7 @@ pub struct Candidate {
 /// This MIRRORS [`compile_workbook`]'s pipeline up to BUT NOT INCLUDING the
 /// `promote` step: read the ORIGINAL bytes → [`ingest::ingest`] →
 /// [`stage1::run_stage1`] (with [`FreshnessPolicy::Enforce`] — `prepare` relaxes NO
-/// gate) → [`promote_named_outputs`] → [`build_ir_and_dag`] → [`seed_from_inputs`] +
+/// gate) → `promote_named_outputs` → `build_ir_and_dag` → `seed_from_inputs` +
 /// [`sheet_ir::eval`] → project the `Role::Output` computed values → build the
 /// layout → read the declared version. It STOPS here: the CLI (94-03) decides
 /// block-vs-promote, so `prepare` writes nothing (gate-before-write).

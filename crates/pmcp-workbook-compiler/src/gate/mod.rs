@@ -2,12 +2,12 @@
 //!
 //! The build-time governance dir (reviewable on disk, never served): a
 //! candidate fingerprint binds prev-hash + candidate-hash + region deltas
-//! ([`corpus::candidate_fingerprint`]), an [`corpus::ApprovalRecord`] /
-//! [`corpus::ApprovalCase`] corpus replays both versions over an AUTO-DERIVED case
+//! (`corpus::candidate_fingerprint`), an `corpus::ApprovalRecord` /
+//! `corpus::ApprovalCase` corpus replays both versions over an AUTO-DERIVED case
 //! grid (D-09: manifest defaults + enum domains + numeric boundaries, capped at
-//! [`corpus::MAX_CORPUS_CASES`] — replaces the lighthouse's BA-curated
-//! checked-in case file), and [`accept::accept`] re-baselines + records a fingerprint-bound
-//! approval, and the CR-02 promote ([`promote`]) writes into a NEW
+//! `corpus::MAX_CORPUS_CASES` — replaces the lighthouse's BA-curated
+//! checked-in case file), and `accept::accept` re-baselines + records a fingerprint-bound
+//! approval, and the CR-02 promote (`promote`) writes into a NEW
 //! `{bundle_id}@{version}/` dir without overwriting the baseline. First version is
 //! a no-op baseline (D-12).
 

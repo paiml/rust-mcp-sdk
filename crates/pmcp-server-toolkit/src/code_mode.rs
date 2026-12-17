@@ -123,7 +123,7 @@ impl ValidationFlavor {
 /// `assemble.rs::request_executor` (WR-01 — the binary helper had NO runtime
 /// callers because the handlers, which live in THIS crate, could not reach it
 /// across the crate boundary). Both [`crate::tools`]'s `ScriptToolHandler` and
-/// the OpenAPI [`tool_handlers::ExecuteCodeHandler`] call this from inside their
+/// the OpenAPI `tool_handlers::ExecuteCodeHandler` call this from inside their
 /// `handle` methods so the per-request `oauth_passthrough` token actually reaches
 /// the outbound request at runtime.
 ///
@@ -292,7 +292,7 @@ pub fn code_mode_tools_from_executor(
 /// that helper takes a FIXED type-erased `Arc<dyn CodeExecutor>` (the SQL path,
 /// whose `SqlCodeExecutor` carries no per-request state), this helper takes the
 /// concrete [`HttpCodeExecutor`] `base` + [`ExecutionConfig`] so the
-/// [`tool_handlers::ExecuteCodeHandler`] can RE-DERIVE a request-scoped
+/// `tool_handlers::ExecuteCodeHandler` can RE-DERIVE a request-scoped
 /// `JsCodeExecutor` per call via [`request_executor_from_extra`] — threading the
 /// captured inbound MCP token so an `oauth_passthrough` backend forwards it to
 /// the real backend.
@@ -305,8 +305,8 @@ pub fn code_mode_tools_from_executor(
 ///
 /// The `validate_code` handler is identical to the
 /// [`code_mode_tools_from_executor`] one; only `execute_code` differs (it carries
-/// the [`tool_handlers::ExecSource::PerRequestHttp`] source instead of
-/// [`tool_handlers::ExecSource::Static`]).
+/// the `tool_handlers::ExecSource::PerRequestHttp` source instead of
+/// `tool_handlers::ExecSource::Static`).
 ///
 /// # Errors
 ///
@@ -1086,13 +1086,13 @@ impl CodeExecutor for SqlCodeExecutor {
 
 /// Low-level HTTP executor bridging the toolkit's outbound
 /// [`HttpAuthProvider`](crate::http::auth::HttpAuthProvider) to pmcp-code-mode's
-/// [`HttpExecutor`](pmcp_code_mode::HttpExecutor) trait.
+/// [`HttpExecutor`] trait.
 ///
 /// This is the OpenAPI analog of [`SqlCodeExecutor`], but at a DIFFERENT layer:
 /// it impls the LOW-LEVEL `pmcp_code_mode::HttpExecutor`
 /// (`execute_request(method, path, body)`), NOT the high-level
 /// [`CodeExecutor`]. It is wrapped by a
-/// [`JsCodeExecutor`](pmcp_code_mode::JsCodeExecutor) for the Code Mode path
+/// [`JsCodeExecutor`] for the Code Mode path
 /// (the `JsCodeExecutor<HttpCodeExecutor>: CodeExecutor` blanket impl) and is
 /// called directly by script tools (Plan 05). The single-call synthesizer
 /// (Plan 03) does NOT use this path — it calls `HttpConnector::execute`
@@ -1101,7 +1101,7 @@ impl CodeExecutor for SqlCodeExecutor {
 /// # Per-request passthrough token (H1)
 ///
 /// The `inbound_token` field carries the per-request MCP client token captured
-/// by the binary (Plan 06) into [`AuthContext`]. It is passed to
+/// by the binary (Plan 06) into `AuthContext`. It is passed to
 /// [`HttpAuthProvider::apply`](crate::http::auth::HttpAuthProvider::apply) so an
 /// [`OAuthPassthroughAuth`](crate::http::auth::OAuthPassthroughAuth) provider
 /// forwards it to the backend; static providers ignore it (proven in Plan 01).
@@ -1112,7 +1112,7 @@ impl CodeExecutor for SqlCodeExecutor {
 /// # Redaction (Pitfall 5 / T-90-04-01)
 ///
 /// Auth/transport failures are mapped to
-/// [`ExecutionError::RuntimeError`](pmcp_code_mode::ExecutionError::RuntimeError)
+/// [`ExecutionError::RuntimeError`]
 /// whose message names the operation / status only — it NEVER echoes the
 /// request URL or the `Authorization` token.
 ///

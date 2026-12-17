@@ -32,7 +32,7 @@ use pmcp::Result;
 /// ```
 ///
 /// # Security note
-/// Token comparison uses [`constant_time_eq`] semantics via byte-wise XOR
+/// Token comparison uses `constant_time_eq` semantics via byte-wise XOR
 /// accumulation to avoid timing-side-channel leaks during dev/test use.
 /// Production callers should use pmcp's OAuth2 + JWT validator pipeline
 /// instead.

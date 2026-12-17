@@ -29,7 +29,7 @@ individual features to keep compile time and binary size under control.
 
 ```toml
 [dependencies]
-pmcp = { version = "2.3", features = ["full"] }
+pmcp = { version = "2.27", features = ["full"] }
 tokio = { version = "1.46", features = ["full"] }
 ```
 
@@ -104,23 +104,28 @@ before turning a flag on.
 
 | Feature | Description | Enables |
 |---------|-------------|---------|
-| `default` | Enabled by default; structured logging via `tracing-subscriber` | `tracing-subscriber` |
-| `full` | Everything below — single switch for prototyping and tests | All individual features listed below |
+| `default` | `logging` and `v1-compat` | `tracing-subscriber` |
+| `full` | Every feature below except `full-v2`, `oauth`, `simd` and `skills` — one switch for prototyping and tests | The features it lists |
+| `full-v2` | `full` without `v1-compat`: a build that speaks only the 2026-07-28 protocol | The features it lists |
+| `v1-compat` | The MCP 2025-11-25 session lifecycle: `initialize`, HTTP sessions, and SSE resumability with `Last-Event-ID` | (no extra deps) |
 | `composition` | Compose multiple MCP servers into one streamable-HTTP endpoint | (via `streamable-http`) |
 | `http` | HTTP transport primitives (Hyper server) | `hyper`, `hyper-util`, `bytes` |
 | `http-client` | Async HTTP client (reqwest, rustls backend) | `reqwest` |
-| `jwt-auth` | JWT-based authentication helpers | `jsonwebtoken` + `http-client` |
+| `jwt-auth` | JWT validation of bearer tokens (RS256, JWKS) | `jsonwebtoken` (aws-lc-rs backend) + `http-client` |
 | `logging` | Structured logging via the `tracing` ecosystem | `tracing-subscriber` |
-| `macros` | Attribute proc macros (`#[mcp_tool]`, `#[mcp_server]`, `#[mcp_prompt]`) | `pmcp-macros`, `schemars` |
-| `mcp-apps` | `ChatGPT` Apps / MCP-UI / SEP-1865 interactive UI types | UI types (code-only, no extra deps) |
+| `macros` | Attribute proc macros (`#[mcp_tool]`, `#[mcp_server]`, `#[mcp_prompt]`) | `pmcp-macros` + `schema-generation` |
+| `mcp-apps` | `ChatGPT` Apps / MCP-UI / SEP-1865 interactive UI types | (no extra deps) |
 | `oauth` | OAuth 2.0 CLI helper for local token flows | `webbrowser`, `dirs`, `rand` + `http-client` |
 | `rayon` | Parallel iterator support for batch operations | `rayon` |
 | `resource-watcher` | File-system watcher for MCP resource notifications | `notify`, `glob-match` |
 | `schema-generation` | Generate JSON Schema from Rust types | `schemars` |
-| `simd` | SIMD-optimized JSON parsing (code-only, uses target-feature detection) | SIMD JSON parsing (no extra deps) |
+| `schema-validation` | JSON Schema validation of tool input and output | `jsonschema` |
+| `simd` | SIMD-optimized JSON parsing (code-only, uses target-feature detection) | (no extra deps) |
+| `skills` | Agent Skills (SEP-2640) served as resources, with a prompt fallback | `serde_yaml` |
 | `sse` | Server-Sent Events streaming transport | `bytes` + `http-client` |
-| `streamable-http` | HTTP streaming transport with SSE and Axum integration | `hyper`, `hyper-util`, `hyper-rustls`, `rustls`, `axum`, `tower`, `tower-http`, `futures-util`, `bytes` |
-| `validation` | JSON Schema and struct-level validation | `jsonschema`, `garde` |
+| `streamable-http` | HTTP streaming transport with SSE and Axum integration | `hyper`, `hyper-util`, `hyper-rustls`, `rustls`, `axum`, `tower`, `tower-http`, `futures-util`, `bytes`, `ring`, `zeroize` |
+| `testing` | Conformance helpers in `pmcp::testing` | (no extra deps) |
+| `validation` | JSON Schema and struct-level validation | `schema-validation` + `garde` |
 | `websocket` | WebSocket transport via `tokio-tungstenite` | `tokio-tungstenite` |
 
 ### Choosing features
@@ -148,10 +153,27 @@ plumbing.
 ### Authentication notes
 
 `jwt-auth` and `oauth` are additive: `jwt-auth` validates incoming bearer
-tokens against a JWKS or static key, and `oauth` ships a desktop CLI flow that
-obtains and refreshes tokens for clients. Both sit on top of `http-client`
-(reqwest) which you can also enable on its own for plain outbound HTTP calls
-from handlers.
+tokens against the RSA keys in the issuer's JWKS, and `oauth` ships a desktop
+CLI flow that obtains and refreshes tokens for clients. Both sit on top of
+`http-client` (reqwest) which you can also enable on its own for plain
+outbound HTTP calls from handlers.
+
+### HTTP authentication and sessions
+
+When a server has an `AuthProvider` (`ServerBuilder::auth_provider`), the
+streamable HTTP server authenticates every request: `POST`, `GET` and
+`DELETE`. A request without credentials gets `401` unless the provider's
+`is_required()` returns `false`. Tool calls follow the same rule on every
+transport, stdio included. A `ToolAuthorizer` (`ServerBuilder::tool_authorizer`)
+decides each tool call from a caller with an identity. While one is set, a
+caller without an identity is refused every tool.
+
+An HTTP session belongs to the caller that opened it. Another caller that sends
+its session ID gets `404`, and a `Last-Event-ID` replays events only from the
+caller's own session. The `X-PMCP-*` identity headers are ignored unless you
+call `ServerBuilder::trust_proxy_identity_headers()`, and a configured
+`AuthProvider` still wins over them. Trust them only behind a proxy that
+authenticates callers and overwrites those headers.
 
 ## Learn More
 

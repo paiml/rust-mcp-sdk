@@ -1,20 +1,20 @@
 //! Manifest synthesis stage — colour/Guide/header heuristics → roles (WBCO-02/06).
 //!
 //! Synthesizes the runtime's owned [`Manifest`] (re-exported from
-//! [`pmcp_workbook_runtime`] via [`model`]; NEVER re-declared) from the ingested
-//! [`WorkbookMap`], applies the BA-string info-flow caps + the DV→enum fork, then
-//! records the BA sign-off ([`ratify`]). This is the §5 generalization heart: the
+//! [`pmcp_workbook_runtime`] via `model`; NEVER re-declared) from the ingested
+//! `WorkbookMap`, applies the BA-string info-flow caps + the DV→enum fork, then
+//! records the BA sign-off (`ratify`). This is the §5 generalization heart: the
 //! manifest is fully workbook-driven (no per-workbook Rust, no hardcoded
 //! reference-manifest builder) and the `workflow` name is a parameter.
 //!
 //! # The WorkbookMap → CellSource wiring seam (93-02 ⋈ 93-03)
 //!
-//! 93-03 introduced the reader-free [`CellSource`] trait (in `crate::dialect`) so
+//! 93-03 introduced the reader-free `CellSource` trait (in `crate::dialect`) so
 //! the linter/parser/DAG could run against a synthetic double while 93-02 produced
-//! the real [`WorkbookMap`] in parallel. HERE — the first plan that consumes BOTH —
-//! [`WorkbookMap`] implements [`CellSource`], so the linter now runs on the REAL
-//! workbook. The owned [`CellRecord`]/[`SheetRecord`]/[`DefinedNameRecord`] convert
-//! to the trait's [`CellView`]/[`SheetView`]/[`DefinedName`] views at this boundary.
+//! the real `WorkbookMap` in parallel. HERE — the first plan that consumes BOTH —
+//! `WorkbookMap` implements `CellSource`, so the linter now runs on the REAL
+//! workbook. The owned `CellRecord`/`SheetRecord`/`DefinedNameRecord` convert
+//! to the trait's `CellView`/`SheetView`/`DefinedName` views at this boundary.
 
 pub mod model;
 pub mod projections;

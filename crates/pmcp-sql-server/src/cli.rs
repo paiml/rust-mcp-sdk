@@ -4,7 +4,7 @@
 //! code-mode-policy TOML, `--schema` is the (DDL) code-mode schema resource
 //! file. `--http` selects the bind address for the streamable-HTTP transport.
 //!
-//! The struct is parsed by [`Args::parse`] in `main.rs` (Plan 05) and is
+//! The struct is parsed by `Args::parse` in `main.rs` (Plan 05) and is
 //! re-exported from the crate root so both the binary and the test suite reach
 //! it via a single path (`pmcp_sql_server::Args`).
 //!

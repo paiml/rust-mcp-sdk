@@ -1,15 +1,15 @@
 //! DAG compile stage (WBCO-03): build the dependency graph + Kahn toposort.
 //!
-//! Builds the runtime's owned [`graph::Dag`] from the parsed [`crate::formula`]
-//! `Expr` references and orders it with [`topo::toposort`] (both re-exported from
+//! Builds the runtime's owned `graph::Dag` from the parsed [`crate::formula`]
+//! `Expr` references and orders it with `topo::toposort` (both re-exported from
 //! `pmcp-workbook-runtime`; NEVER re-declared — no petgraph). The build path
-//! operates over a SYNTHETIC [`topo::ParsedCell`] slice + a synthetic
+//! operates over a SYNTHETIC `topo::ParsedCell` slice + a synthetic
 //! defined-name table (`crate::dialect::DefinedName`) — never 93-02's owned cell
 //! model — so this plan stays parallel with 93-02.
 //!
 //! # Typed errors, NOT lint findings (Codex MEDIUM)
 //!
-//! The DAG build returns a typed [`resolve::DagBuildError`] (range-too-large,
+//! The DAG build returns a typed `resolve::DagBuildError` (range-too-large,
 //! malformed range, unknown name, cycle) — it never pushes a `LintFinding`. The
 //! linter owns the cell-addressed reporting; this layer is a pure IR→graph
 //! transform with a typed failure mode.

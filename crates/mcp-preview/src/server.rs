@@ -118,6 +118,8 @@ pub struct PreviewConfig {
     /// request (hot-reload without file watchers). Widgets are discovered by
     /// scanning this directory for `.html` files and mapping each to a
     /// `ui://app/{stem}` resource URI.
+    /// A requested name that leads outside this directory is refused, and the
+    /// error page escapes the name, path and error it shows.
     pub widgets_dir: Option<PathBuf>,
     /// Preview mode (standard or chatgpt)
     pub mode: PreviewMode,

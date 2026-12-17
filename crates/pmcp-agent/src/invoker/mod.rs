@@ -5,7 +5,7 @@
 //!   `wait_for_related_task` under a hard poll cap, and dispatches batches with
 //!   bounded parallelism (AGNT-08).
 //! - [`ConnectorClient`] / [`ConnectorClientFactory`] are the object-safe seam
-//!   over heterogeneous MCP transports; [`UrlConnectorClientFactory`] (behind
+//!   over heterogeneous MCP transports; `UrlConnectorClientFactory` (behind
 //!   the `url-connector` feature) is the shipped URL/HTTP impl.
 
 mod client;

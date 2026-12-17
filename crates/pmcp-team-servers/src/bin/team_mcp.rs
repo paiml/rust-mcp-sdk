@@ -10,7 +10,7 @@
 //! For each `TeamMember`, the binary resolves its `ComponentRef` → `AgentPackage`
 //! via a [`LocalDirPackageResolver`] (dev impl of the 109-01 `PackageResolver`
 //! seam), resolves the member's MANDATORY llm slot via an
-//! [`EnvVarResolver`](pmcp_agent::EnvVarResolver) `SlotResolver`
+//! [`EnvVarResolver`] `SlotResolver`
 //! ([`resolve_member_factory`] with `None` — real slots resolve; there is no
 //! override in the binary), builds the member `AgentServer`, and wraps it as a
 //! [`MemberHandle`]. This is the SAME member-wiring path `TeamRuntime` (109-06)

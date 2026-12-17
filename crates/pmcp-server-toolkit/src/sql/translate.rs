@@ -6,7 +6,7 @@
 //! list from the caller's `&[(String, serde_json::Value)]`.
 //!
 //! The translation walks the SQL char-by-char with a small state machine
-//! ([`SqlWalker`]) that tracks string literals, line/block comments, and the
+//! (`SqlWalker`) that tracks string literals, line/block comments, and the
 //! placeholder substate so a `:name` inside `'...'`, `"..."`, `-- ...`, or
 //! `/* ... */` is NEVER rewritten. Each helper stays under PMAT cog 25 via the
 //! split-helper form (PATTERNS Pattern G) — no cognitive-complexity allow

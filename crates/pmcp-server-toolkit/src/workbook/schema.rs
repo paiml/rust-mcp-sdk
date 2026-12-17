@@ -1,7 +1,7 @@
 //! Tool schema builders (WBSV-07) — the mandatory non-empty `outputSchema` + the
 //! per-tool input schema, projected ENTIRELY from the embedded
-//! [`Manifest`](pmcp_workbook_runtime::Manifest) +
-//! [`CellMap`](pmcp_workbook_runtime::CellMap).
+//! [`Manifest`] +
+//! [`CellMap`].
 //!
 //! There is NO privileged headline field (S-1): the output schema projects ALL
 //! named outputs uniformly from `cell_map.outputs`, each as a `{ value, unit }`

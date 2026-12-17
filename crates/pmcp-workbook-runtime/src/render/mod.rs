@@ -1,9 +1,9 @@
 //! The serve-side, WRITER-ONLY render module (Phase 12).
 //!
 //! Plan 01 landed the shared, versioned [`LayoutDescriptor`] serde shape
-//! ([`layout`]) — the umya-free, zip-free single definition the offline emitter
+//! (`layout`) — the umya-free, zip-free single definition the offline emitter
 //! and the serve-time writer share. Plan 02 (this code) adds the writer itself:
-//! [`render_xlsx`] replays a [`LayoutDescriptor`] and injects the executor's
+//! `render_xlsx` replays a [`LayoutDescriptor`] and injects the executor's
 //! already-computed values into a "copy of the workbook, filled in," producing
 //! valid, DETERMINISTIC `.xlsx` bytes IN MEMORY (no filesystem — Lambda-safe,
 //! RESEARCH Pitfall 6).

@@ -5,7 +5,7 @@
 //!
 //! Provides `#[derive(CodeMode)]` which generates a `register_code_mode_tools`
 //! method that registers `validate_code` and `execute_code` tools on a
-//! [`pmcp::ServerBuilder`].
+//! `pmcp::ServerBuilder`.
 //!
 //! # Field Name Convention (v0.1.0)
 //!

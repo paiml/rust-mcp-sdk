@@ -969,6 +969,7 @@ features = [
     "resource-watcher",
     "schema-generation",
     "simd",
+    "skills",
     "sse",
     "streamable-http",
     "validation",

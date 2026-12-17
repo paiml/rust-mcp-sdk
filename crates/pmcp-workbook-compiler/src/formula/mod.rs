@@ -9,7 +9,7 @@
 //!
 //! # Parser-error vs lint-finding boundary (Codex MEDIUM)
 //!
-//! [`parser::parse`] returns a typed [`parser::ParseError`] — it NEVER pushes a
+//! `parser::parse` returns a typed `parser::ParseError` — it NEVER pushes a
 //! `LintFinding`. The linter (`crate::dialect::linter`) owns the collect-all,
 //! cell-addressed dialect findings. The two surfaces stay crisp.
 

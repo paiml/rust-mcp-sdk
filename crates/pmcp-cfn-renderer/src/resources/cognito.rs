@@ -11,7 +11,7 @@
 //!   CloudWatch log group: the MCP server function (reuses
 //!   [`crate::resources::lambda::render_function_aws_lambda`] /
 //!   [`crate::resources::iam::render_execution_role_aws_lambda`] /
-//!   [`crate::resources::logs::render_log_group_for`] under the FIXED ids
+//!   `crate::resources::logs::render_log_group_for` under the FIXED ids
 //!   from Task 5 — `logical_ids::for_function`/`for_execution_role`/
 //!   `for_execution_policy`/`for_log_group` — then patches in the two
 //!   Cognito environment variables and the stack-wide `"component":
@@ -53,7 +53,7 @@
 //! `"{server}-users"`), `cognito.resource_server_id` (the
 //! `UserPoolResourceServer`'s `Identifier`/`Name`), and `cognito.domain`
 //! (an optional literal override for the hosted-UI domain prefix — see
-//! [`domain_prefix`]) drive rendered CFN properties. `mfa`,
+//! `domain_prefix`) drive rendered CFN properties. `mfa`,
 //! `access_token_ttl`, `refresh_token_ttl`, and `social_providers` are part
 //! of [`pmcp_package::package::CognitoSection`]'s closed set but are NOT
 //! wired into any CFN property here: the real `cargo pmcp deploy init

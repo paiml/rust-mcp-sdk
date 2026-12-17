@@ -117,8 +117,9 @@ impl WidgetDir {
     ///
     /// Reads from disk on every call (no caching) to enable hot-reload during
     /// development. If the file does not exist or cannot be read, returns a
-    /// styled HTML error page with the filename and error details. A name that
-    /// leads outside the widgets directory gets the same error page.
+    /// styled HTML error page with the filename and error details, HTML-escaped.
+    /// A name that leads outside the widgets directory gets the same error page,
+    /// and nothing outside the directory is read.
     pub fn read_widget(&self, name: &str) -> String {
         let file_path = self.path.join(format!("{}.html", name));
 

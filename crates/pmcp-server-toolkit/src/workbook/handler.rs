@@ -13,7 +13,7 @@
 //! SERVE-time [`pmcp_workbook_runtime::run_executor`] over the pre-built
 //! `bundle.dag` (no compiler, no second evaluator), seeding the `CellEnv` via the
 //! embedded `cell_map`. Each per-Table handler projects ONLY its own Table's
-//! outputs via [`project_tool_outputs`] — one named MCP tool per output Table.
+//! outputs via `project_tool_outputs` — one named MCP tool per output Table.
 
 // Compiler/clippy-enforced panic-freedom on the value path (mirrors the runtime).
 #![cfg_attr(
@@ -674,7 +674,7 @@ impl ToolHandler for RenderWorkbookHandler {
 
 /// The `verify_accuracy` meta-tool (the 6th served tool): re-run the executor at
 /// the workbook's REFERENCE inputs (the manifest tier defaults — verified the
-/// oracle was computed there) and return a per-output [`ReconcileReport`] vs each
+/// oracle was computed there) and return a per-output `ReconcileReport` vs each
 /// `Tool.oracle` within `TOL`.
 ///
 /// This makes the compile-time penny-reconcile RUNTIME-inspectable: a queryable,

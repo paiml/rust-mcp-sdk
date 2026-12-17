@@ -757,6 +757,8 @@ impl PlanCompiler {
     /// Compile JavaScript code to an execution plan.
     ///
     /// This is a convenience method that parses the code and compiles it.
+    /// A script that nests more than 200 deep is refused with
+    /// [`CompileError::UnsupportedExpression`].
     pub fn compile_code(&mut self, code: &str) -> Result<ExecutionPlan, CompileError> {
         // Parse the JavaScript code using SWC
         let cm = SourceMap::default();

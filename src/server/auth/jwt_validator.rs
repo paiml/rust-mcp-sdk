@@ -45,7 +45,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! pmcp = { version = "0.3", features = ["jwt-auth"] }
+//! pmcp = { version = "2.27", features = ["jwt-auth"] }
 //! ```
 
 use super::traits::{AuthContext, ClaimMappings};
@@ -212,6 +212,9 @@ impl JwtValidator {
     /// - `aud` does not contain the configured audience. An AWS Cognito access
     ///   token carries no `aud`; its `client_id` is compared instead
     /// - The configured audience is empty
+    /// - `required_token_use` is set and the token's `token_use` is missing or
+    ///   different
+    /// - The subject claim is missing or empty
     /// - JWKS cannot be fetched
     ///
     /// # Example
@@ -458,19 +461,25 @@ impl JwtValidator {
 /// ```
 #[derive(Debug, Clone)]
 pub struct ValidationConfig {
-    /// Expected issuer (validated against `iss` claim).
+    /// Expected issuer. A token must carry this exact value in `iss`.
     pub issuer: String,
 
     /// JWKS URI for fetching signing keys.
     pub jwks_uri: String,
 
-    /// Expected audience (validated against `aud` claim).
+    /// Expected audience. Must not be empty.
+    ///
+    /// A token must carry this value in `aud` (a string, or one entry of an
+    /// array). A token without `aud` passes only if it is an AWS Cognito access
+    /// token (`token_use` is `"access"`) whose `client_id` is this value.
     pub audience: String,
 
     /// Clock skew tolerance in seconds (default: 60).
     pub leeway_seconds: u64,
 
     /// Required `token_use` claim value (e.g., "access" for Cognito).
+    ///
+    /// When set, a token without `token_use` is rejected too.
     pub required_token_use: Option<String>,
 
     /// Claim mappings for normalizing provider-specific claims.

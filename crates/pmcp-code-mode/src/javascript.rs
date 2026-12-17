@@ -443,6 +443,11 @@ impl JavaScriptValidator {
     }
 
     /// Parse and validate JavaScript code.
+    ///
+    /// A script that nests expressions, patterns or statements more than 200
+    /// deep is refused with [`ValidationError::SecurityError`] and
+    /// [`SecurityIssueType::DeepNesting`] before any other check runs. This
+    /// fixed limit is separate from the configurable `max_depth` check.
     pub fn validate(&self, code: &str) -> Result<JavaScriptCodeInfo, ValidationError> {
         // Parse the code using SWC
         let cm: Lrc<SourceMap> = Default::default();

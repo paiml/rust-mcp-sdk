@@ -10,7 +10,7 @@
 //!
 //! NO `quick_xml`/`zip` type appears in any `pub(crate)` signature in this file
 //! — those crates live ENTIRELY inside `fn` bodies and are converted to the
-//! owned plain [`RawCalcPr`]/[`RawAppProps`] at the boundary (T-93-02-LEAK). The
+//! owned plain `RawCalcPr`/`RawAppProps` at the boundary (T-93-02-LEAK). The
 //! crate `#![deny(clippy::unwrap_used, expect_used, panic)]` gate forbids
 //! `.unwrap()` on every `quick_xml`/`zip` `Result`; each is matched into a
 //! [`ProvenanceError`] or `None`.
@@ -20,12 +20,12 @@
 //! - Reads ONLY the two FIXED part names by name (`archive.by_name`) — never
 //!   iterates entries, never derives a path from zip content (zip-slip guard).
 //! - BOUNDS each decompressed read with an explicit per-entry cap
-//!   ([`MAX_ZIP_ENTRY_BYTES`]) via `Read::take(limit + 1)`; exceeding the cap
+//!   (`MAX_ZIP_ENTRY_BYTES`) via `Read::take(limit + 1)`; exceeding the cap
 //!   returns [`ProvenanceError::PartTooLarge`] WITHOUT inflating the rest
 //!   (zip-bomb guard).
 //! - BOUNDS the cumulative decompressed bytes across the parts read on one
-//!   archive ([`MAX_TOTAL_DECOMPRESSED_BYTES`]) → [`ProvenanceError::DecompressBomb`].
-//! - BOUNDS XML element nesting ([`MAX_XML_DEPTH`]) → [`ProvenanceError::XmlTooDeep`].
+//!   archive (`MAX_TOTAL_DECOMPRESSED_BYTES`) → [`ProvenanceError::DecompressBomb`].
+//! - BOUNDS XML element nesting (`MAX_XML_DEPTH`) → [`ProvenanceError::XmlTooDeep`].
 //! - Does NOT enable quick-xml entity expansion (billion-laughs / XXE guard);
 //!   a malformed part is [`ProvenanceError::UnreadableXml`], never a panic.
 

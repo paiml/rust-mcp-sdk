@@ -5199,6 +5199,11 @@ impl ServerBuilder {
     /// The authorizer determines which tools authenticated users can access
     /// based on their authentication context.
     ///
+    /// The authorizer is asked before every tool run: direct calls,
+    /// task-augmented calls and workflow steps. A caller without an identity
+    /// is refused every tool while an authorizer is set. See
+    /// [`auth::ToolAuthorizer`].
+    ///
     /// # Arguments
     ///
     /// * `authorizer` - The tool authorization implementation

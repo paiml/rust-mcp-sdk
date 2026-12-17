@@ -22,7 +22,7 @@
 //!
 //! # Orthogonality with skills
 //!
-//! `StaticPromptHandler` is independent of [`pmcp::server::skills::Skill`] and
+//! `StaticPromptHandler` is independent of `pmcp::server::skills::Skill` and
 //! `bootstrap_skill_and_prompt`. Downstream consumers can register both
 //! surfaces side-by-side; the toolkit makes no assumption about skill
 //! registration. The dual-surface byte-equality invariant (Phase 80 /
@@ -104,7 +104,7 @@ impl PromptConfig {
 ///
 /// # Orthogonality with skills
 ///
-/// `StaticPromptHandler` is independent of [`pmcp::server::skills::Skill`] and
+/// `StaticPromptHandler` is independent of `pmcp::server::skills::Skill` and
 /// `bootstrap_skill_and_prompt`. Downstream consumers can register both
 /// surfaces side-by-side; the toolkit makes no assumption about skill
 /// registration. The dual-surface byte-equality invariant (Phase 80 /

@@ -2,22 +2,22 @@
 //!
 //! When the executor ([`crate::sheet_ir`], the runtime's pure-Rust SERVE-time
 //! evaluator — NO SWC/JS oracle) computes a cell whose value differs from the
-//! workbook's CACHED `<v>` value, the [`classifier`] decides — from EVIDENCE, never
+//! workbook's CACHED `<v>` value, the `classifier` decides — from EVIDENCE, never
 //! from a blanket gap tolerance — which mismatch class the divergence belongs to, or
 //! refuses (`Unclassified` = HARD FAIL).
 //!
 //! # The D-03 severity split (the keystone)
 //!
 //! [`reconcile`] diffs EVERY comparison cell against its cached target within
-//! [`TOL`] (NEVER exact-float), classifies every out-of-tolerance delta, and grades
-//! it via [`drift::mismatch_severity`]: a **named-output** mismatch is an **ERROR**
+//! `TOL` (NEVER exact-float), classifies every out-of-tolerance delta, and grades
+//! it via `drift::mismatch_severity`: a **named-output** mismatch is an **ERROR**
 //! that blocks emit ([`ReconcileReport::has_errors`]); a **helper-cell** mismatch is
 //! a located **WARNING**. An `Unclassified` delta hard-fails regardless of where it
 //! sits ([`ReconcileReport::is_hard_fail`]).
 //!
 //! # Non-numeric cached cells (Codex MEDIUM)
 //!
-//! [`within_tol`] compares NUMBERS via a penny tolerance and every other shape
+//! `within_tol` compares NUMBERS via a penny tolerance and every other shape
 //! (text/bool/blank/error) STRUCTURALLY — a cached non-numeric value never reaches a
 //! numeric branch, so the reconcile never panics on a non-money cell.
 

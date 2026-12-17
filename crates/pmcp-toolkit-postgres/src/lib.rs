@@ -4,11 +4,11 @@
 //! memory. Uses tokio-postgres 0.7.17 + deadpool-postgres 0.14.1.
 //!
 //! [`PostgresConnector`] implements the toolkit's 3-method
-//! [`SqlConnector`](pmcp_server_toolkit::sql::SqlConnector) trait:
+//! [`SqlConnector`] trait:
 //! [`dialect`](pmcp_server_toolkit::sql::SqlConnector::dialect),
 //! [`execute`](pmcp_server_toolkit::sql::SqlConnector::execute) (canonical
 //! `:name` placeholders translated to `$1`/`$2` via
-//! [`translate_placeholders`](pmcp_server_toolkit::sql::translate_placeholders)),
+//! [`translate_placeholders`]),
 //! and [`schema_text`](pmcp_server_toolkit::sql::SqlConnector::schema_text)
 //! (driven by `information_schema.columns`).
 //!
@@ -25,7 +25,7 @@
 //! # Security
 //!
 //! [`ConnectorError::Connection`] error text NEVER contains the raw URL or its
-//! password — the password segment is redacted via [`sanitize_url`] before the
+//! password — the password segment is redacted via `sanitize_url` before the
 //! error is constructed (T-84-05-02).
 //!
 //! # Example
@@ -113,7 +113,7 @@ impl PostgresConnector {
     ///
     /// Returns [`ConnectorError::Connection`] if the URL cannot be parsed or the
     /// pool cannot be built. The error message redacts the password via
-    /// [`sanitize_url`] — it never echoes the raw secret (T-84-05-02).
+    /// `sanitize_url` — it never echoes the raw secret (T-84-05-02).
     pub async fn connect(url: &str) -> Result<Self, ConnectorError> {
         let pg_config: tokio_postgres::Config =
             url.parse().map_err(|e: tokio_postgres::Error| {

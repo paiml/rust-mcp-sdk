@@ -1,7 +1,7 @@
 //! Stage-1 composed pass — the collect-all lint + synth + freshness + drift pass.
 //!
 //! ONE function ([`run_stage1`]) takes the ORIGINAL on-disk workbook bytes plus
-//! the single ingested [`WorkbookMap`] and runs EVERY early analysis gate
+//! the single ingested `WorkbookMap` and runs EVERY early analysis gate
 //! collect-all (D-01): the dialect linter, manifest synthesis, and the
 //! freshness / provenance gate over the ORIGINAL bytes. It refuses ONCE, on
 //! `Error`-severity findings only — every Error finding from {lint report, the
@@ -19,7 +19,7 @@
 //!
 //! # Generic, never per-workbook
 //!
-//! The candidate manifest comes SOLELY from [`synthesize`] (colour + Guide +
+//! The candidate manifest comes SOLELY from `synthesize` (colour + Guide +
 //! headers → roles), keyed by the `workflow` name the caller supplies — never a
 //! hand-built per-workbook literal (the WBCO-02 generalization invariant). The
 //! synthesized candidate stays UN-ratified: synthesis proposes, ratification is a

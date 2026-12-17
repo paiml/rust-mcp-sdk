@@ -17,7 +17,7 @@
 //! re-opens the source workbook nor reaches across the layering fence.
 //!
 //! Panic-freedom: every fn on the value path is TOTAL — `?`/`get`/`match`, never
-//! `unwrap`/`expect`/`panic` (the crate-level `deny`). [`compare_output`] is a
+//! `unwrap`/`expect`/`panic` (the crate-level `deny`). `compare_output` is a
 //! total comparison over every [`CellValue`] variant (numeric, Text, Bool,
 //! Empty, Error, type-mismatch) and never yields a `NaN`/unspecified delta.
 
@@ -267,7 +267,7 @@ fn reconcile_tool(tool: &Tool, computed: &HashMap<String, CellValue>) -> (ToolRe
 /// Seeds the [`CellEnv`] natively from [`seed_reference_inputs`] (the manifest
 /// tier defaults — NO toolkit dep, no serde round-trip), runs the SHARED executor
 /// ([`crate::sheet_ir::run`] — no second evaluator), then projects per tool via
-/// [`reconcile_tool`]. The report's `all_within_tol` is true iff EVERY compared
+/// `reconcile_tool`. The report's `all_within_tol` is true iff EVERY compared
 /// output is within `tol`; `cells_checked` counts only compared rows (an
 /// empty-oracle tool contributes 0, D-04).
 ///

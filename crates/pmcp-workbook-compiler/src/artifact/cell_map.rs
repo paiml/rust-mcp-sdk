@@ -71,7 +71,7 @@ pub struct OutputTable {
 /// [`upstream_input_leaves`] — the minimal subset of the manifest's `Role::Input`
 /// cells transitively reachable upstream — mapped from cell key to its served
 /// `json_key` via the shared [`json_key_for_role`]. The tool's `outputs` reuse
-/// [`entry`] per output cell; its `oracle` carries each output cell's authored
+/// `entry` per output cell; its `oracle` carries each output cell's authored
 /// expected value, sourced (M6) from `output_oracles` — the orchestrator's authored
 /// cached-`<v>` value-by-CELL-key map (falling back to a role's tier default when the
 /// map is silent). Pass an EMPTY map when no per-tool reconcile is intended (the

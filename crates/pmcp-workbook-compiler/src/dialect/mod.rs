@@ -6,11 +6,11 @@
 //! rather than re-declaring a second copy (a second `WHITELIST` would defeat the
 //! dialect crate's spec-binding drift test).
 //!
-//! # The [`CellSource`] seam
+//! # The `CellSource` seam
 //!
-//! The linter reads a synthetic, reader-free [`CellSource`] abstraction — NOT
+//! The linter reads a synthetic, reader-free `CellSource` abstraction — NOT
 //! 93-02's umya-produced owned cell model — so this plan stays parallel with
-//! 93-02. The real owned model implements [`CellSource`] in the Plan 04 wiring;
+//! 93-02. The real owned model implements `CellSource` in the Plan 04 wiring;
 //! tests here drive a hand-built `TestCells` double.
 
 /// The collect-all, located lint pass over a [`CellSource`] against

@@ -1,9 +1,9 @@
-//! The single shared, fail-closed [`load`] bundle verifier (Phase 92, Plan 01 —
+//! The single shared, fail-closed `load` bundle verifier (Phase 92, Plan 01 —
 //! WBSV-08, threats T-92-01/02/04/22).
 //!
 //! Every [`crate::bundle_source::BundleSource`] (local-dir or embedded) is parsed
 //! and integrity-checked HERE and ONLY here, so no source impl can skip the gate
-//! (the trait returns raw bytes only — threat T-92-03). [`load`]:
+//! (the trait returns raw bytes only — threat T-92-03). `load`:
 //!
 //! 1. enforces a FAIL-CLOSED membership allow-set — any unexpected/extra member
 //!    is rejected with [`BundleLoadError::UnexpectedMember`] BEFORE parsing

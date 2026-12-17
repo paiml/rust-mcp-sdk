@@ -173,7 +173,7 @@ pub fn render_function(d: &DeployDescriptor, p: &RenderParams) -> (String, CfnRe
 /// `MCP_SERVERS_TABLE` discovery table to read, and never calls other
 /// foundation-server Lambdas), and `aws-lambda`-flavored tags (own
 /// `project`, `target = "aws-lambda"`) via
-/// [`crate::resources::aws_lambda_tags`].
+/// `crate::resources::aws_lambda_tags`.
 ///
 /// When `p.runtime_adapter` is `Some` (T8 review fix — Critical finding:
 /// `ServerShape::BuiltIn` artifacts need the AWS Lambda Web Adapter to

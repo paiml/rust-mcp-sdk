@@ -6,23 +6,23 @@
 //! SEVEN members the Phase 92 served loader requires (and ONLY those — the loader
 //! fails closed on any extra member):
 //!
-//! - `executable.ir.json` — the typed IR ([`executable`]); re-parses to an equal IR.
+//! - `executable.ir.json` — the typed IR (`executable`); re-parses to an equal IR.
 //! - `manifest.json` — the (tier-ratified) semantic manifest.
-//! - `cell_map.json` — the manifest-driven I/O map ([`cell_map`]).
-//! - `layout.json` — the FULL captured workbook layout ([`layout`]).
+//! - `cell_map.json` — the manifest-driven I/O map (`cell_map`).
+//! - `layout.json` — the FULL captured workbook layout (`layout`).
 //! - `evidence/changelog.json` — the recorded prev→current [`VersionChangelog`].
-//! - `evidence/parser_equivalence.json` — the D-08 drift-gate record ([`evidence`]).
+//! - `evidence/parser_equivalence.json` — the D-08 drift-gate record (`evidence`).
 //! - `BUNDLE.lock` — per-artifact + combined SHA-256 hash-of-hashes + the
-//!   `workbook_hash` provenance anchor ([`bundle_lock`]); emits `bundle_id` (D-17).
+//!   `workbook_hash` provenance anchor (`bundle_lock`); emits `bundle_id` (D-17).
 //!
 //! # Determinism + the shared hash (the two security properties)
 //!
-//! Every member is written through the deterministic [`serialize`] choke point
+//! Every member is written through the deterministic `serialize` choke point
 //! (stable key order + pretty + no-trailing-newline, matching the Phase 92
 //! golden), so two emits of the same content are byte-identical (threat
 //! T-93-05-NONDET). The `BUNDLE.lock` combined hash and the evidence-dir hash are
 //! computed via the runtime's OWN `build_bundle_lock` / `fold_evidence_hash`
-//! ([`bundle_lock`], [`evidence`]) — NEVER hand-rolled — so the served loader
+//! (`bundle_lock`, `evidence`) — NEVER hand-rolled — so the served loader
 //! recomputes the SAME hashes at boot (threat T-93-05-HASH).
 
 pub mod bundle_lock;
@@ -135,7 +135,7 @@ fn default_variable_tier(role: &CellRole) -> Result<InputTier, EmitError> {
 /// [`BundleLock`].
 ///
 /// Steps:
-/// 0. RATIFY tiers ([`ratify_tiers`]) — untiered `Role::Input` → `Variable`
+/// 0. RATIFY tiers (`ratify_tiers`) — untiered `Role::Input` → `Variable`
 ///    (WR-01: frozen-enum inputs skipped), fail loud otherwise.
 /// 1. `cell_map.json` from the ratified manifest.
 /// 2. `layout.json` — the FULL captured workbook layout.

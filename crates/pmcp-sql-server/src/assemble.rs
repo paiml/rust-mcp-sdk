@@ -25,7 +25,7 @@
 //! handler (so the schema portion of the prompt body reflects the `--schema`
 //! content). The toolkit's `from_configs` is the canonical resolution path; the
 //! prompt body therefore comes from config, not from a standalone generated
-//! body. See [`register_prompts`].
+//! body. See `register_prompts`.
 //!
 //! # Code-mode (REVIEW FIX #4)
 //!
@@ -86,7 +86,7 @@ pub enum AssembleError {
 /// the schema resource's content with the (header-prefixed) `--schema` DDL.
 ///
 /// REVIEW FIX #2: ALL configured resources are preserved. The resource whose URI
-/// ends with [`SCHEMA_URI_SUFFIX`] (e.g. `docs://chinook/schema`) has its
+/// ends with `SCHEMA_URI_SUFFIX` (e.g. `docs://chinook/schema`) has its
 /// `content` replaced with `# Database Schema\n\n` + `schema_ddl`; every other
 /// resource (`docs://chinook/examples`, `code-mode://learnings`) passes through
 /// with its CONFIGURED content intact.

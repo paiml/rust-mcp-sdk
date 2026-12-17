@@ -10,7 +10,7 @@
 //! - [`ConsoleChannel`] (default): prints the ask (question, options, approval
 //!   id, target role) to the server log via `tracing`. No stdin, no TTY, no
 //!   resolution.
-//! - [`WebhookChannel`] (feature `webhook`): issues a single outgoing POST of
+//! - `WebhookChannel` (feature `webhook`): issues a single outgoing POST of
 //!   the ask payload + approval id to an operator-configured URL, with an
 //!   OPTIONAL shared-secret header. Built on a `reqwest::Client` with a BOUNDED
 //!   connect + request timeout so an offline receiver can never hang the server

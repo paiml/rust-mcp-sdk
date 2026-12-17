@@ -117,7 +117,9 @@ pub(crate) mod ingress_auth;
 /// `docs/v1-sunset-policy.md`.
 #[async_trait]
 pub trait EventStore: Send + Sync {
-    /// Store an event for later retrieval
+    /// Store an event for later retrieval.
+    ///
+    /// The streamable HTTP server passes the session ID as `stream_id`.
     async fn store_event(
         &self,
         stream_id: &str,
@@ -134,7 +136,13 @@ pub trait EventStore: Send + Sync {
         last_event_id: &str,
     ) -> Result<Vec<(String, TransportMessage)>>;
 
-    /// Get stream ID for an event ID
+    /// Return the `stream_id` that `event_id` was stored under, or `None` if
+    /// the ID is unknown.
+    ///
+    /// The server calls this before every replay. It replays only when the
+    /// answer is the session that sent the `Last-Event-ID`; for any other
+    /// answer, `None` included, it replays nothing. A custom store that cannot
+    /// answer here never has its events replayed.
     async fn get_stream_for_event(&self, event_id: &str) -> Result<Option<String>>;
 }
 
@@ -333,6 +341,15 @@ assert!(config.on_session_closed.is_some());
 pub struct StreamableHttpServerConfig {
     /// Function to generate session IDs (None for stateless mode).
     ///
+    /// A session belongs to the caller that opened it, identified by the
+    /// issuer, tenant and subject of its [`AuthContext`](crate::server::auth::AuthContext).
+    /// A session opened without an identity belongs to anonymous callers only.
+    /// On `POST`, `GET` and `DELETE`, any other caller gets the same `404` as
+    /// for a session that does not exist, and must initialize again.
+    ///
+    /// With `None` (stateless), a `GET` is answered `405` and a `DELETE`
+    /// closes nothing.
+    ///
     /// v1-ONLY: 2026-07-28 has no session to mint an id for.
     #[cfg(feature = "v1-compat")]
     #[cfg_attr(docsrs, doc(cfg(feature = "v1-compat")))]
@@ -340,6 +357,10 @@ pub struct StreamableHttpServerConfig {
     /// Enable JSON responses instead of SSE
     pub enable_json_response: bool,
     /// Event store for resumability (using concrete type for object safety).
+    ///
+    /// A `GET` that carries `Last-Event-ID` replays the events after that ID,
+    /// and only when the ID belongs to the caller's own session. An unknown ID
+    /// replays nothing.
     ///
     /// v1-ONLY: 2026-07-28 does not support resumable streams via
     /// `Last-Event-ID`, so there is nothing for a store to replay. Its presence
@@ -360,7 +381,10 @@ pub struct StreamableHttpServerConfig {
     #[cfg(feature = "v1-compat")]
     #[cfg_attr(docsrs, doc(cfg(feature = "v1-compat")))]
     pub on_session_closed: Option<SessionCallback>,
-    /// HTTP middleware chain for request/response processing
+    /// HTTP middleware chain for request/response processing.
+    ///
+    /// Request middleware runs for `POST`, `GET` and `DELETE`. On `GET` and
+    /// `DELETE` the request body is empty.
     pub http_middleware: Option<Arc<ServerHttpMiddlewareChain>>,
     /// Allowed origins for CORS responses.
     ///

@@ -17,7 +17,7 @@
 //! reference config.tomls (`tests/fixtures/{open-images,imdb,msr-vtt}-config.toml`,
 //! lifted in Plan 01 Task 4). When a fixture grows a new key, the toolkit grows
 //! a new field — typed if known, `toml::Value` if heterogeneous. The invariant
-//! is enforced empirically by the [`tests/reference_configs.rs`] integration
+//! is enforced empirically by the `tests/reference_configs.rs` integration
 //! test (REF-01 superset, D-13, ROADMAP SC-2).
 //!
 //! **Anti-pattern (RESEARCH §Pitfall 1, PATTERNS §8):** Do NOT loosen
@@ -824,7 +824,7 @@ pub const DECLARED_MAX_LENGTH_ABOVE_PLACEHOLDER_CAP: &str =
 /// `(method, path)` that matches no operation in the supplied OpenAPI document, so
 /// the spec's declared placeholder narrowing is not applied to that tool
 /// (Phase 128, D4(b) / T-128-36a). Emitted by
-/// [`ServerConfig::lint_against_spec`](crate::config::ServerConfig::lint_against_spec).
+/// `ServerConfig::lint_against_spec` (feature `http`).
 pub const CONFIGURED_TEMPLATE_NOT_IN_SPEC: &str = "configured-template-not-in-spec";
 /// Machine-readable [`ConfigWarning::rule`] identifier: schema enforcement off.
 pub const OPT_OUT_ENFORCE_INPUT_SCHEMA: &str = "opt-out-enforce-input-schema";
@@ -1161,7 +1161,7 @@ pub struct ServerSection {
 /// enforced (Phase 128, D3 / D-06 / D-07).
 ///
 /// Every field here is an OPT-OUT knob, and every active opt-out is reported by
-/// [`ServerConfig::lint`] and by [`ServerConfig::validation_report`] so it appears
+/// [`ServerConfig::lint`] and by `ServerConfig::validation_report` so it appears
 /// in the startup log. That is deliberate: a validation rule switched off by a
 /// configuration value must never read as switched on.
 ///
@@ -1881,28 +1881,6 @@ pub enum ConfigSlotKind {
     AuthMode,
 }
 
-/// Single `[[config_slots]]` entry — a config value the TARGET environment must
-/// fill for this server to run.
-///
-/// A Shape A server's whole identity is its config, so "what must the operator
-/// supply?" has to be declarable IN that config rather than discovered by
-/// grepping for `${...}`. This block is that declaration: it names the config
-/// path, the kind of thing it is, and the value exercised when the server was
-/// tested.
-///
-/// Additive per the REF-01 superset invariant — a config omitting the block
-/// parses to an empty [`ServerConfig::config_slots`]. Strict-parse discipline
-/// (D-13) applies: `#[serde(deny_unknown_fields)]` rejects a typo'd inner key.
-///
-/// # Example
-///
-/// ```toml
-/// [[config_slots]]
-/// key = "backend.base_url"
-/// kind = "endpoint"
-/// name = "TFL_BASE_URL"
-/// tested_value = "https://api.tfl.gov.uk"
-/// ```
 /// Who fills a config slot's value.
 ///
 /// Mirrors `pmcp-package`'s `SuppliedBy` **by TOML value name, never by shared
@@ -1928,6 +1906,28 @@ pub enum ConfigSlotSuppliedBy {
     Runtime,
 }
 
+/// Single `[[config_slots]]` entry — a config value the TARGET environment must
+/// fill for this server to run.
+///
+/// A Shape A server's whole identity is its config, so "what must the operator
+/// supply?" has to be declarable IN that config rather than discovered by
+/// grepping for `${...}`. This block is that declaration: it names the config
+/// path, the kind of thing it is, and the value exercised when the server was
+/// tested.
+///
+/// Additive per the REF-01 superset invariant — a config omitting the block
+/// parses to an empty [`ServerConfig::config_slots`]. Strict-parse discipline
+/// (D-13) applies: `#[serde(deny_unknown_fields)]` rejects a typo'd inner key.
+///
+/// # Example
+///
+/// ```toml
+/// [[config_slots]]
+/// key = "backend.base_url"
+/// kind = "endpoint"
+/// name = "TFL_BASE_URL"
+/// tested_value = "https://api.tfl.gov.uk"
+/// ```
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigSlotDecl {

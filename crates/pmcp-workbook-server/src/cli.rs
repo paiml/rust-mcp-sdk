@@ -6,7 +6,7 @@
 //! identity matches what the operator expects, and `--http` selects the
 //! streamable-HTTP bind address (loopback default — D-04).
 //!
-//! The struct is parsed by [`Args::parse`] in `main.rs` and is re-exported from
+//! The struct is parsed by `Args::parse` in `main.rs` and is re-exported from
 //! the crate root so both the binary and the test suite reach it via a single
 //! path (`pmcp_workbook_server::Args`).
 //!

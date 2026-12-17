@@ -14,14 +14,14 @@
 //!
 //! This deliberately does NOT lift the reference pmcp-run server builder. It
 //! assembles via the toolkit's
-//! [`synthesize_from_config_with_http_connector_and_scripts`] (Plans 03/05) +
-//! [`code_mode_tools_from_executor`] (Plan 04), registering the synthesized
+//! `synthesize_from_config_with_http_connector_and_scripts` (Plans 03/05) +
+//! `code_mode_tools_from_executor` (Plan 04), registering the synthesized
 //! handlers via `tool_arc` (the same builder-chain pattern `pmcp-sql-server`'s
 //! `assemble.rs` uses through its `ServerBuilderExt` connector methods).
 //!
 //! # H1 — inbound token capture for `oauth_passthrough`
 //!
-//! A [`TokenCaptureAuthProvider`] (lifted CONCEPT from the reference
+//! A `TokenCaptureAuthProvider` (lifted CONCEPT from the reference
 //! `pmcp_server.rs:37-64`, NOT the whole file — Pitfall 6) is installed on the
 //! builder so the inbound MCP client `Authorization` header lands in the
 //! [`AuthContext`] threaded through `pmcp::RequestHandlerExtra`. The toolkit's
@@ -32,7 +32,7 @@
 //! backend. The per-request derivation now lives in the TOOLKIT (the handlers
 //! live there; the binary cannot be a dependency of the toolkit), so the binary
 //! wires the OpenAPI Code-Mode path via
-//! [`code_mode_http_tools_from_executor`](pmcp_server_toolkit::code_mode::code_mode_http_tools_from_executor)
+//! [`code_mode_http_tools_from_executor`]
 //! — the dead binary `request_executor` (WR-01) was removed.
 //!
 //! # No-spec + Code-Mode behavior (D-03)
@@ -222,36 +222,6 @@ fn register_prompts(
     builder
 }
 
-/// Assemble a [`pmcp::Server`] from config + the dispatched pair + the optional
-/// parsed spec.
-///
-/// Wires, in order:
-/// 1. Single-call `[[tools]]` + admin-authored script tools via
-///    [`synthesize_from_config_with_http_connector_and_scripts`] (Plans 03/05) —
-///    the synthesizer routes `is_script_tool()` to a `ScriptToolHandler` over the
-///    SAME `http_exec`.
-/// 2. Code Mode `validate_code` + `execute_code` via
-///    [`code_mode_http_tools_from_executor`](pmcp_server_toolkit::code_mode::code_mode_http_tools_from_executor)
-///    (Plan 90-10) over the SAME `http_exec` (D-02: one engine), with
-///    [`ValidationFlavor::OpenApi`] (real SWC-backed JS validation). The handler
-///    re-derives a request-scoped `JsCodeExecutor` per call so the captured
-///    inbound `oauth_passthrough` token reaches the backend (OAPI-03/OAPI-05).
-/// 3. The configured resources, with the `api_schema` resource merged from
-///    `spec` when supplied (D-03).
-/// 4. The configured prompts, resolved against the merged resources.
-/// 5. The inbound [`TokenCaptureAuthProvider`] (H1).
-///
-/// # No-spec + Code-Mode behavior (D-03)
-///
-/// When `[code_mode] enabled = true` and `spec.is_none()`, Code Mode RUNS but
-/// without the `api_schema` resource — a `tracing::warn!` is emitted and assembly
-/// proceeds.
-///
-/// # Errors
-///
-/// [`AssembleError::Toolkit`] if a toolkit step fails (e.g. tool synthesis or a
-/// `token_secret` resolution error) or [`AssembleError::Build`] if the final
-/// `pmcp::Server` build fails.
 /// Attach the operator's parsed OpenAPI document to the executor, when there is
 /// one (Phase 128 D4(b)).
 ///
@@ -309,6 +279,36 @@ fn governed_connector(
     }
 }
 
+/// Assemble a [`pmcp::Server`] from config + the dispatched pair + the optional
+/// parsed spec.
+///
+/// Wires, in order:
+/// 1. Single-call `[[tools]]` + admin-authored script tools via
+///    `synthesize_from_config_with_http_connector_and_scripts` (Plans 03/05) —
+///    the synthesizer routes `is_script_tool()` to a `ScriptToolHandler` over the
+///    SAME `http_exec`.
+/// 2. Code Mode `validate_code` + `execute_code` via
+///    [`code_mode_http_tools_from_executor`]
+///    (Plan 90-10) over the SAME `http_exec` (D-02: one engine), with
+///    [`ValidationFlavor::OpenApi`] (real SWC-backed JS validation). The handler
+///    re-derives a request-scoped `JsCodeExecutor` per call so the captured
+///    inbound `oauth_passthrough` token reaches the backend (OAPI-03/OAPI-05).
+/// 3. The configured resources, with the `api_schema` resource merged from
+///    `spec` when supplied (D-03).
+/// 4. The configured prompts, resolved against the merged resources.
+/// 5. The inbound `TokenCaptureAuthProvider` (H1).
+///
+/// # No-spec + Code-Mode behavior (D-03)
+///
+/// When `[code_mode] enabled = true` and `spec.is_none()`, Code Mode RUNS but
+/// without the `api_schema` resource — a `tracing::warn!` is emitted and assembly
+/// proceeds.
+///
+/// # Errors
+///
+/// [`AssembleError::Toolkit`] if a toolkit step fails (e.g. tool synthesis or a
+/// `token_secret` resolution error) or [`AssembleError::Build`] if the final
+/// `pmcp::Server` build fails.
 pub fn build_server(
     cfg: &ServerConfig,
     connector: Arc<dyn HttpConnector>,

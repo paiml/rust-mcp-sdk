@@ -2,7 +2,7 @@
 //! over the range-capable [`EvalValue`] (D-09).
 //!
 //! [`apply`] dispatches on the [`crate::formula::Expr::Call`] `name` (D-02 keeps
-//! `name` a `String`) over the 17-name [`crate::dialect::rules::WHITELIST`] —
+//! `name` a `String`) over the 17-name `crate::dialect::rules::WHITELIST` —
 //! mirroring the small exhaustive `match` + early-return shape of
 //! `dialect::rules::candidate_role`. Each function owns the genuinely-Excel
 //! concerns (1-based indexing, empty-cell-as-0, error propagation, lookup); leaf

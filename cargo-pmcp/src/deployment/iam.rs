@@ -153,7 +153,7 @@ const KNOWN_SERVICE_PREFIXES: &[&str] = &[
 ///   6. empty table or bucket name
 ///
 /// Warning rules:
-///   7. unknown service prefix (not in [`KNOWN_SERVICE_PREFIXES`])
+///   7. unknown service prefix (not in `KNOWN_SERVICE_PREFIXES`)
 ///   8. pinned 12-digit AWS account in an ARN (cross-account advisory)
 ///
 /// # Errors

@@ -60,7 +60,7 @@ impl WidgetsConfig {
 
 /// One `[[widgets]]` block from `.pmcp/deploy.toml`.
 ///
-/// Per `79-CONTEXT.md` "[[widgets]] config" — `embedded_in_crates` is the
+/// Per `79-CONTEXT.md` "`[widgets]` config" — `embedded_in_crates` is the
 /// EXPLICIT source of truth for cache invalidation. Auto-detection via
 /// `grep include_str!` is brittle (concat!/macros/computed paths defeat it)
 /// and is demoted to a `cargo pmcp doctor` HINT only.

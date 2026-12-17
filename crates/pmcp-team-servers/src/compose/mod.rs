@@ -1,7 +1,7 @@
 //! Composition layer: decide which reference servers a captured
 //! [`pmcp_package::TeamPackage`] gets, and wire them into a running stack.
 //!
-//! - [`derive`] — the pure `derive_attachment` rule (team-mcp iff ≥2 AI
+//! - [`derive`](mod@derive) — the pure `derive_attachment` rule (team-mcp iff ≥2 AI
 //!   agents, approval-mcp iff ≥1 human role, team-fs/mem-mcp only when
 //!   explicitly listed). Implemented atomically in this plan (109-01).
 //! - [`resolver`] — the `PackageResolver` seam (`ComponentRef` →

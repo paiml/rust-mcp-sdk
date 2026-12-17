@@ -705,6 +705,8 @@ impl ServerCoreBuilder {
     /// Set the tool authorizer.
     ///
     /// The tool authorizer provides fine-grained access control for tools.
+    /// It is asked before every tool call. A caller without an identity is
+    /// refused every tool while an authorizer is set.
     pub fn tool_authorizer(mut self, authorizer: impl ToolAuthorizer + 'static) -> Self {
         self.tool_authorizer = Some(Arc::new(authorizer) as Arc<dyn ToolAuthorizer>);
         self

@@ -43,6 +43,19 @@
 //! - Okta ([`ClaimMappings::okta`], [`ValidationConfig::okta`])
 //! - Auth0 ([`ClaimMappings::auth0`], [`ValidationConfig::auth0`])
 //! - Generic OIDC (custom [`ClaimMappings`])
+//!
+//! # Enforcement
+//!
+//! With an [`AuthProvider`] configured, the streamable HTTP server authenticates
+//! every request: `POST`, `GET` and `DELETE`. When [`AuthProvider::is_required`]
+//! is true (the default) and the provider finds no identity, the HTTP server
+//! answers `401` and tool calls are refused on any transport. A
+//! [`ToolAuthorizer`] decides each tool call from a caller with an identity;
+//! while one is set, a caller without an identity is refused every tool.
+//!
+//! These checks emit `tracing` events with target `mcp.auth`. Refusals are
+//! logged at `info`, and identity and tool grants at `debug`. Events carry the
+//! tool name but never credentials, session IDs or subjects.
 
 pub mod config;
 #[cfg(feature = "http-client")]

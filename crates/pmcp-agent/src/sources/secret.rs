@@ -18,7 +18,7 @@ const REDACTION: &str = "SecretString(***)";
 /// value.
 ///
 /// `SecretString` is deliberately **not** `#[derive(Debug)]`: both formatter
-/// impls are hand-written to emit [`REDACTION`]. Read the raw value only via
+/// impls are hand-written to emit `"SecretString(***)"`. Read the raw value only via
 /// [`SecretString::expose`].
 ///
 /// # Examples

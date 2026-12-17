@@ -1,7 +1,7 @@
 //! Kahn topo-sort + cycle detection + the [`build_dag`] entry point (WBCO-03,
 //! D-06).
 //!
-//! The dependency DAG is reconstructed SOLELY from the parsed [`Expr`]
+//! The dependency DAG is reconstructed SOLELY from the parsed `Expr`
 //! references (never from `calcChain.xml`). [`toposort`] (re-exported from
 //! `pmcp-workbook-runtime`) runs Kahn's algorithm: it drains nodes whose
 //! DEPENDENCY-count is zero (the leaf inputs) and walks the reverse map to

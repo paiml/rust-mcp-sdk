@@ -454,7 +454,19 @@ pub trait AuthProvider: Send + Sync {
         "Bearer"
     }
 
-    /// Check if this provider requires authentication for all requests.
+    /// Whether every request must carry an identity. The default is `true`.
+    ///
+    /// When this returns `true` and [`Self::validate_request`] returns
+    /// `Ok(None)`:
+    ///
+    /// - the streamable HTTP server answers `401` on every verb (`POST`, `GET`
+    ///   and `DELETE`);
+    /// - a tool call without an identity is refused on any transport,
+    ///   stdio included.
+    ///
+    /// Return `false` from a provider that allows anonymous callers. Their
+    /// requests then go on without an identity. A configured
+    /// [`ToolAuthorizer`] still refuses them every tool.
     fn is_required(&self) -> bool {
         true
     }
@@ -510,9 +522,18 @@ pub trait SessionManager: Send + Sync {
 }
 
 /// Tool authorization trait for fine-grained access control.
+///
+/// A server with an authorizer asks it before every tool run: direct
+/// `tools/call` requests, task-augmented calls and workflow steps.
+///
+/// The authorizer only ever sees callers that have an identity. A caller
+/// without one is refused every tool while an authorizer is configured, and
+/// [`Self::can_access_tool`] is not called for it.
 #[async_trait]
 pub trait ToolAuthorizer: Send + Sync {
     /// Check if the authenticated context can access a specific tool.
+    ///
+    /// `Ok(false)` refuses the call, and the client gets an error.
     async fn can_access_tool(&self, auth: &AuthContext, tool_name: &str) -> Result<bool>;
 
     /// Get required scopes for a tool.

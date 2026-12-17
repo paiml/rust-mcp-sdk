@@ -4,7 +4,7 @@
 //! `get_approval`) plus one `team_approval__ask_<role>` per human role declared
 //! in the [`TeamPackage`], over an [`InMemoryTaskStore`](pmcp::server::task_store::InMemoryTaskStore)
 //! (observable pending→resolved lifecycle) + an
-//! [`ApprovalRepository`](pmcp_team_servers::approval::repository::ApprovalRepository)
+//! [`ApprovalRepository`]
 //! (approval-domain state). Approvals are SERVICE-OWNED (D-10): any connected
 //! client may resolve.
 //!

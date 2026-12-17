@@ -12,7 +12,7 @@
 //!
 //! The runtime executor lowers leaf arithmetic through the PURE-RUST `scalar_eval`
 //! (no SWC, no `pmcp-code-mode`). The compiler therefore reconciles its IR with NO
-//! JS kernel on any path — the named `o1_parity_suite` ([`super::mod`] tests) is the
+//! JS kernel on any path — the named `o1_parity_suite` (`super::mod` tests) is the
 //! proof, not a summary note.
 
 // Re-export the runtime executor surface the compiler-side reconcile drives. These

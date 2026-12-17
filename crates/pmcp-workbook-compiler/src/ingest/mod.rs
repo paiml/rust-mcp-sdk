@@ -2,7 +2,7 @@
 //!
 //! This is the ONE module (with [`crate::provenance`]) where the Excel reader
 //! (`umya-spreadsheet`) is used. No `umya` type appears in the public API here —
-//! reads are converted to owned plain types ([`cell_map`]) at the boundary so the
+//! reads are converted to owned plain types (`cell_map`) at the boundary so the
 //! downstream stages reuse them without pulling `umya`. The pass is COLLECT-ALL:
 //! a per-cell/per-sheet read problem becomes a [`LintFinding`] and the scan
 //! CONTINUES — it never `.unwrap()`s a `umya` `Option`/`Result` (the crate
@@ -45,8 +45,8 @@ pub enum IngestError {
     },
     /// `umya` PANICKED while extracting an Excel Table (it `.unwrap()`s on
     /// malformed `xl/tables/tableN.xml`; §2 caveat 1 / Pitfall 2). The panic was
-    /// CONTAINED at a `catch_unwind` seam ([`read_workbook_contained`] for the
-    /// eager read, [`extract_tables_contained`] for the worksheet accessor span)
+    /// CONTAINED at a `catch_unwind` seam (`read_workbook_contained` for the
+    /// eager read, `extract_tables_contained` for the worksheet accessor span)
     /// and mapped to this clean typed error — a bad workbook is a clean compile
     /// error, NEVER a process abort (T-100-03 DoS mitigation). `lib.rs` maps this
     /// to `CompileError::Ingest`.

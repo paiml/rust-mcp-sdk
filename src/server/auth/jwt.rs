@@ -3,13 +3,19 @@
 //! This module provides stateless JWT validation using JSON Web Key Sets (JWKS).
 //! It supports all major OAuth providers through configuration.
 //!
+//! A token passes only if its RS256 signature is valid, it has not expired,
+//! its `iss` is the configured issuer, its `aud` names the configured
+//! audience, and its subject is not empty. An AWS Cognito access token has no
+//! `aud`; its `client_id` is compared with the audience instead. An empty
+//! configured audience is refused when the validator is created.
+//!
 //! # Feature Flag
 //!
 //! This module requires the `jwt-auth` feature:
 //!
 //! ```toml
 //! [dependencies]
-//! pmcp = { version = "1.8", features = ["jwt-auth"] }
+//! pmcp = { version = "2.27", features = ["jwt-auth"] }
 //! ```
 
 use super::config::JwtValidatorConfig;

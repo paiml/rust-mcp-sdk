@@ -4,11 +4,11 @@
 //! OpenSSL) per `feedback_avoid_docker_pure_rust_lambda` memory.
 //!
 //! [`MysqlConnector`] implements the toolkit's 3-method
-//! [`SqlConnector`](pmcp_server_toolkit::sql::SqlConnector) trait:
+//! [`SqlConnector`] trait:
 //! [`dialect`](pmcp_server_toolkit::sql::SqlConnector::dialect),
 //! [`execute`](pmcp_server_toolkit::sql::SqlConnector::execute) (canonical
 //! `:name` placeholders translated to `?` via
-//! [`translate_placeholders`](pmcp_server_toolkit::sql::translate_placeholders)),
+//! [`translate_placeholders`]),
 //! and [`schema_text`](pmcp_server_toolkit::sql::SqlConnector::schema_text)
 //! (driven by `information_schema.columns` filtered by the MySQL database name).
 //!
@@ -29,7 +29,7 @@
 //! # Security
 //!
 //! [`ConnectorError::Connection`] error text NEVER contains the raw URL or its
-//! password — the password segment is redacted via [`sanitize_url`] before the
+//! password — the password segment is redacted via `sanitize_url` before the
 //! error is constructed (T-84-06-02).
 //!
 //! # Example
@@ -139,7 +139,7 @@ impl MysqlConnector {
     /// # Errors
     ///
     /// Returns [`ConnectorError::Connection`] if the URL cannot be parsed. The
-    /// error message redacts the password via [`sanitize_url`] — it never echoes
+    /// error message redacts the password via `sanitize_url` — it never echoes
     /// the raw secret (T-84-06-02).
     pub async fn connect(url: &str) -> Result<Self, ConnectorError> {
         let database = parse_database_from_url(url).unwrap_or_default();

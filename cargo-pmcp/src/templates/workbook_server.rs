@@ -1,6 +1,6 @@
 //! Single-crate `workbook-server` template emitter (Shape B, WBCL-05).
 //!
-//! Mirrors [`crate::templates::sql_server`]: one `generate` orchestrator that
+//! Mirrors `crate::templates::sql_server`: one `generate` orchestrator that
 //! calls one private `generate_<file>` fn per output file, each a single raw
 //! `fs::write(dir.join("X"), <literal>).context(...)`. There is NO template
 //! engine — text emission is raw string literals (`format!` escapes literal
@@ -21,7 +21,7 @@
 //!   is MANDATORY (T-95-06 purity gate — the toolkit's DEFAULT `code-mode`
 //!   feature pulls `pmcp-code-mode`/SWC into the served tree and trips
 //!   `make purity-check`). `workbook-embedded` (NOT bare `workbook`) supplies
-//!   [`EmbeddedSource`].
+//!   `EmbeddedSource`.
 //! - `src/main.rs` — the `EmbeddedSource` wiring from the canonical
 //!   `workbook_server_http.rs` example, drift-locked to it by a golden test.
 //! - `pmcp.toml` — a sample project config mapping the tax-calc workbook to its

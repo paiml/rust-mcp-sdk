@@ -1,7 +1,7 @@
 //! Authentication providers for OUTGOING HTTP requests (OAPI-03 / D-05 / H1).
 //!
 //! This module is the OUTBOUND counterpart to the inbound
-//! [`crate::auth::AuthProvider`] (`pmcp::server::auth::AuthProvider`, which
+//! [`crate::AuthProvider`] (`pmcp::server::auth::AuthProvider`, which
 //! authenticates an INCOMING MCP request). The two are kept deliberately
 //! distinct (Pitfall 1): the trait here is [`HttpAuthProvider`] and its method
 //! is [`apply`](HttpAuthProvider::apply) — it MUTATES the headers / query of a
@@ -21,7 +21,7 @@
 //!   client token for EACH request, so it cannot be fully built at startup.
 //!   [`apply`](HttpAuthProvider::apply) accepts an OPTIONAL `inbound_token` so a
 //!   SINGLE trait serves both strategies — static providers ignore it,
-//!   [`OAuthPassthroughAuth`] forwards it. Plan 04 carries the per-request token
+//!   [`OAuthPassthroughAuth`](crate::http::auth::OAuthPassthroughAuth) forwards it. Plan 04 carries the per-request token
 //!   to `apply`; Plan 06 wires the inbound `TokenCaptureAuthProvider` so the
 //!   captured token lands in `AuthContext` and is threaded into this `apply`.
 //!
@@ -158,9 +158,9 @@ impl AuthConfig {
     ///
     /// [`crate::env_ref::parse_env_ref`] maps every unsettable brace form — the
     /// empty `${}`, a composition like `${A}://${B}`, and a non-portable name
-    /// like `${TFL-APP-KEY}` — to the EMPTY name. [`resolve_secret_ref`] then
+    /// like `${TFL-APP-KEY}` — to the EMPTY name. `resolve_secret_ref` then
     /// resolves the empty name to the empty string, and the empty string is the
-    /// credential path's "omit this credential" signal: [`expand_api_key_map`]
+    /// credential path's "omit this credential" signal: `expand_api_key_map`
     /// DROPS the entry and the bearer / basic / oauth2 arms of
     /// [`create_auth_provider`] collapse to [`NoAuth`]. So a malformed reference
     /// produced a server that booted fine and sent every backend request
@@ -250,7 +250,7 @@ impl AuthConfig {
 
 /// Outbound HTTP authentication provider (OAPI-03).
 ///
-/// DISTINCT from the inbound [`crate::auth::AuthProvider`] (Pitfall 1): this
+/// DISTINCT from the inbound `crate::auth::AuthProvider` (Pitfall 1): this
 /// MUTATES the outgoing request. [`apply`](HttpAuthProvider::apply) accepts an
 /// OPTIONAL `inbound_token` — the per-request MCP client token captured via the
 /// `AuthContext` bridge (H1). Static providers ignore it; the passthrough
