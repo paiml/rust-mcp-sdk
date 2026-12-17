@@ -347,7 +347,7 @@ pub async fn read_resource(
     if let Some(ref widgets_dir) = state.config.widgets_dir {
         if let Some(widget_name) = params.uri.strip_prefix("ui://app/") {
             let file_path = widgets_dir.join(format!("{}.html", widget_name));
-            let html = match std::fs::read_to_string(&file_path) {
+            let html = match pmcp_widget_utils::read_widget_file(widgets_dir, widget_name) {
                 Ok(content) => {
                     tracing::debug!(
                         "Reading widget file: {} ({} bytes)",
@@ -461,9 +461,9 @@ fn widget_error_html(name: &str, path: &std::path::Path, error: &str) -> String 
     </div>
 </body>
 </html>"#,
-        name = name,
-        path = path.display(),
-        error = error,
+        name = pmcp_widget_utils::escape_html(name),
+        path = pmcp_widget_utils::escape_html(&path.display().to_string()),
+        error = pmcp_widget_utils::escape_html(error),
     )
 }
 
@@ -784,5 +784,13 @@ mod tests {
         assert!(html.contains("/widgets/foo.html"));
         assert!(html.contains("missing file"));
         assert!(html.contains("Widget Load Error"));
+    }
+
+    #[test]
+    fn widget_error_html_escapes_what_the_client_sent() {
+        let name = "<img src=x onerror=alert(1)>";
+        let html = widget_error_html(name, std::path::Path::new(name), name);
+        assert!(!html.contains("<img"));
+        assert_eq!(html.matches("&lt;img").count(), 3);
     }
 }

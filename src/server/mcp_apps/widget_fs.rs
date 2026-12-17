@@ -117,11 +117,12 @@ impl WidgetDir {
     ///
     /// Reads from disk on every call (no caching) to enable hot-reload during
     /// development. If the file does not exist or cannot be read, returns a
-    /// styled HTML error page with the filename and error details.
+    /// styled HTML error page with the filename and error details. A name that
+    /// leads outside the widgets directory gets the same error page.
     pub fn read_widget(&self, name: &str) -> String {
         let file_path = self.path.join(format!("{}.html", name));
 
-        match std::fs::read_to_string(&file_path) {
+        match pmcp_widget_utils::read_widget_file(&self.path, name) {
             Ok(content) => {
                 tracing::debug!(
                     "Reading widget file: {} ({} bytes)",
@@ -221,9 +222,9 @@ impl WidgetDir {
     </div>
 </body>
 </html>"#,
-            name = name,
-            path = path.display(),
-            error = error,
+            name = pmcp_widget_utils::escape_html(name),
+            path = pmcp_widget_utils::escape_html(&path.display().to_string()),
+            error = pmcp_widget_utils::escape_html(error),
         )
     }
 }
@@ -320,6 +321,26 @@ mod tests {
 
         assert!(result
             .starts_with(r#"<script type="module" src="/assets/widget-runtime.mjs"></script>"#));
+    }
+
+    #[test]
+    fn read_widget_stays_inside_the_directory_and_escapes_the_name() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("widgets");
+        fs::create_dir(&dir).unwrap();
+        fs::write(root.path().join("secret.html"), "TOP-SECRET").unwrap();
+        let widgets = WidgetDir::new(&dir);
+
+        let outside = root.path().join("secret");
+        for name in ["../secret", outside.to_str().unwrap()] {
+            let page = widgets.read_widget(name);
+            assert!(!page.contains("TOP-SECRET"), "{name}");
+            assert!(page.contains("Widget Load Error"), "{name}");
+        }
+
+        let page = widgets.read_widget("<script>alert(1)</script>");
+        assert!(!page.contains("<script>"));
+        assert!(page.contains("&lt;script&gt;alert(1)"));
     }
 
     #[test]
