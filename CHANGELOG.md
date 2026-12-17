@@ -91,6 +91,8 @@ change what a server accepts.
   `mcp-e2e-tests`).
 - `make readme-contract` judges the README, rewritten for this release, against
   `contracts/readme-v1.yaml`: its versions, links, commands and code blocks.
+- The API documentation was brought up to date. The crates where nothing else
+  changed get a patch release so docs.rs shows it.
 
 ### Changed
 
