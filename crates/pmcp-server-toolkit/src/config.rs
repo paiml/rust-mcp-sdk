@@ -287,6 +287,13 @@ impl ServerConfig {
                 return Err(ConfigValidationError::EmptyTableName(i));
             }
         }
+        self.validate_config_slots()?;
+        #[cfg(feature = "http")]
+        self.validate_backend()?;
+        self.validate_code_mode()
+    }
+
+    fn validate_config_slots(&self) -> std::result::Result<(), ConfigValidationError> {
         // PKG-03 (Phase 120 Plan 04): a declared slot must actually name a
         // config path AND a variable. An empty `key`/`name` claims coverage the
         // declaration cannot deliver. Deliberately NOT a completeness
@@ -306,13 +313,17 @@ impl ServerConfig {
                 return Err(ConfigValidationError::SecretSlotCarriesTestedValue(i));
             }
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "http")]
+    fn validate_backend(&self) -> std::result::Result<(), ConfigValidationError> {
         // Phase 90 gap-closure (GAP 3 / WR-02): when a `[backend]` block is
         // declared, its `base_url` must be non-empty. Catch a typo'd / omitted
         // URL here (the field is `#[serde(default)]` -> `""`) rather than
         // letting it surface late as an opaque DispatchError at request time.
         // Gated on `http` because the `backend` field itself is http-only; the
         // block simply vanishes in a no-http build (SQL configs unaffected).
-        #[cfg(feature = "http")]
         if let Some(backend) = &self.backend {
             if backend.base_url.trim().is_empty() {
                 return Err(ConfigValidationError::EmptyBackendBaseUrl);
@@ -337,7 +348,7 @@ impl ServerConfig {
                 return Err(ConfigValidationError::MalformedBackendAuthRef(field));
             }
         }
-        self.validate_code_mode()
+        Ok(())
     }
 
     /// Whether this config declares an OpenAPI `[backend]`. Always `false` on
@@ -372,6 +383,16 @@ impl ServerConfig {
                 ));
             }
         }
+        self.validate_code_mode_backend(cm)?;
+        validate_class_modes(cm)?;
+        validate_operations(cm)
+    }
+
+    /// Every `[code_mode]` key set applies to this kind of server.
+    fn validate_code_mode_backend(
+        &self,
+        cm: &CodeModeSection,
+    ) -> std::result::Result<(), ConfigValidationError> {
         let class_keys = cm.class_keys_set();
         if self.has_http_backend() {
             if let Some(key) = cm.sql_keys_set().first() {
@@ -389,33 +410,6 @@ impl ServerConfig {
                 hint: "operation classes apply to a server with a [backend]; a SQL server uses \
                        allow_writes, allow_deletes, allow_ddl and blocked_tables",
             });
-        }
-        for (class, mode) in cm.class_modes() {
-            let needs = match mode {
-                ClassModeName::Allowlist if cm.allowed_operations.is_empty() => {
-                    Some("allowed_operations")
-                },
-                ClassModeName::Blocklist if cm.blocked_operations.is_empty() => {
-                    Some("blocked_operations")
-                },
-                _ => None,
-            };
-            if let Some(list) = needs {
-                return Err(ConfigValidationError::ClassModeNeedsList {
-                    class: class.as_str(),
-                    mode: mode.as_str(),
-                    list,
-                });
-            }
-        }
-        let mut ids = std::collections::HashSet::new();
-        for (i, op) in cm.operations.iter().enumerate() {
-            if op.id.trim().is_empty() || op.path.trim().is_empty() {
-                return Err(ConfigValidationError::EmptyOperationField(i));
-            }
-            if !ids.insert(op.id.as_str()) {
-                return Err(ConfigValidationError::DuplicateOperationId(op.id.clone()));
-            }
         }
         Ok(())
     }
@@ -850,6 +844,43 @@ pub const OPT_OUT_ADDITIONAL_PROPERTIES: &str = "opt-out-additional-properties";
 /// for exactly what a magnitude check on the already-parsed value can and cannot
 /// establish.
 const MAX_EXACT_INTEGER_BOUND: f64 = 9_007_199_254_740_992.0;
+
+/// Every class mode has the list it needs.
+fn validate_class_modes(cm: &CodeModeSection) -> std::result::Result<(), ConfigValidationError> {
+    for (class, mode) in cm.class_modes() {
+        let needs = match mode {
+            ClassModeName::Allowlist if cm.allowed_operations.is_empty() => {
+                Some("allowed_operations")
+            },
+            ClassModeName::Blocklist if cm.blocked_operations.is_empty() => {
+                Some("blocked_operations")
+            },
+            _ => None,
+        };
+        if let Some(list) = needs {
+            return Err(ConfigValidationError::ClassModeNeedsList {
+                class: class.as_str(),
+                mode: mode.as_str(),
+                list,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Every catalog entry is complete and its id unique.
+fn validate_operations(cm: &CodeModeSection) -> std::result::Result<(), ConfigValidationError> {
+    let mut ids = std::collections::HashSet::new();
+    for (i, op) in cm.operations.iter().enumerate() {
+        if op.id.trim().is_empty() || op.path.trim().is_empty() {
+            return Err(ConfigValidationError::EmptyOperationField(i));
+        }
+        if !ids.insert(op.id.as_str()) {
+            return Err(ConfigValidationError::DuplicateOperationId(op.id.clone()));
+        }
+    }
+    Ok(())
+}
 
 /// Run the Phase 128 D2 / SC-2 declaration checks for ONE `[[tools]]` entry.
 ///
@@ -2289,7 +2320,7 @@ pub struct ParamDecl {
     ///
     /// # It IS enforced on inputs in this SDK
     ///
-    /// `format` is ANNOTATIVE by default in `jsonschema` 0.49 — a bare
+    /// `format` is ANNOTATIVE by default in `jsonschema` — a bare
     /// `draft202012` validator accepts `"!!!not-a-uuid!!!"` against
     /// `format = "uuid"`. Declared inputs do not take that path: core `pmcp`
     /// compiles a tool's `inputSchema` through a format-ASSERTING builder
@@ -2297,7 +2328,7 @@ pub struct ParamDecl {
     /// `tools/call` time.
     ///
     /// Measured under this workspace's pinned `jsonschema` configuration
-    /// (`0.49`, `default-features = false`), all NINETEEN standard Draft 2020-12
+    /// (`0.60`, `default-features = false`, `idna`), all NINETEEN standard Draft 2020-12
     /// format names assert: `date-time`, `date`, `time`, `duration`, `email`,
     /// `idn-email`, `hostname`, `idn-hostname`, `ipv4`, `ipv6`, `uri`,
     /// `uri-reference`, `iri`, `iri-reference`, `uuid`, `uri-template`,

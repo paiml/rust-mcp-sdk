@@ -938,6 +938,15 @@ fn v2_schema_tripwires_no_manifest_declares_jsonschema_with_default_features() {
                 dep.describe()
             );
         }
+        if !dep.features.iter().any(|feature| feature == "idna") {
+            let _ = writeln!(
+                failures,
+                "\n  IDNA OFF: {} declares `{JSONSCHEMA}` without `idna`, so its users' \
+                 `idn-email` and `idn-hostname` formats are accepted unchecked.\n    Add \
+                 `features = [\"idna\"]`. A sibling crate may hide this in a workspace build.",
+                dep.describe()
+            );
+        }
         for feature in &dep.features {
             if RESOLVER_FEATURES.contains(&feature.as_str()) {
                 let _ = writeln!(
@@ -985,16 +994,17 @@ fn assert_resolved_graph_enables_no_resolver_feature(feature: &str) {
         1,
         "expected EXACTLY ONE resolved `{JSONSCHEMA}` node under `--features {feature}` and found \
          {}: {nodes:#?}.\n  Two nodes means two copies are compiled into the same graph, which is \
-         the state 115-03's workspace-wide bump to a single `0.49` requirement exists to prevent: \
+         the state 115-03's workspace-wide bump to a single requirement exists to prevent: \
          one validator could then be pinned and the other not.",
         nodes.len()
     );
 
     for node in &nodes {
         assert!(
-            node.features.is_empty(),
+            node.features == ["idna"],
             "{SEP_2106_WHY}\n  Under `--features {feature}`, RESOLVED node `{}` compiles with \
-             features {:?}, not [].\n  This is the ONLY check that sees the effect of a \
+             features {:?}, not [\"idna\"] (which has no network code, and without which the \
+             `idn-*` formats go unchecked).\n  This is the ONLY check that sees the effect of a \
              DEV-dependency, an example, or a sibling workspace crate turning a feature on: \
              unification is graph-wide, so the declared dependency check above would still pass \
              while the retriever is compiled in.",
@@ -1002,10 +1012,9 @@ fn assert_resolved_graph_enables_no_resolver_feature(feature: &str) {
             node.features
         );
         assert!(
-            node.version.starts_with("0.49"),
-            "the resolved `{JSONSCHEMA}` version is {}, not 0.49.x.\n  115-03 pinned the whole \
-             workspace to `0.49` and MEASURED the Draft 2020-12 divergence case \
-             (`contentEncoding`) against 0.49.2. A different major/minor may restore \
+            node.version.starts_with("0.60"),
+            "the resolved `{JSONSCHEMA}` version is {}, not 0.60.x.\n  The dialect, format and \
+             feature behaviour was re-measured on 0.60.2 for pmcp 2.27. A different major/minor may restore \
              `resolve-http` to a different default set or change the dialect behaviour, so the \
              measurement has to be redone before this pin moves.",
             node.version
@@ -1587,9 +1596,21 @@ fn hint_field_attributes() -> Vec<HintField> {
 #[test]
 fn v2_schema_tripwires_no_result_type_projects_independently() {
     let fields = hint_field_attributes();
-    let mut failures = String::new();
+    let failures = custom_serde_attributes(&fields) + &hand_written_impls();
 
-    for field in &fields {
+    assert!(
+        failures.is_empty(),
+        "{D_12_WHY}\n  A per-type serde projection alters the wire of every existing server on \
+         EVERY era, because a serde attribute cannot see the negotiated era. See \
+         `project_capabilities_for_v1`'s rustdoc in {CORE}, which names this anti-pattern \
+         directly.{failures}"
+    );
+}
+
+/// Hint fields whose serde attributes do more than omit an unset value.
+fn custom_serde_attributes(fields: &[HintField]) -> String {
+    let mut failures = String::new();
+    for field in fields {
         if field.attrs.is_empty() {
             let _ = writeln!(
                 failures,
@@ -1618,7 +1639,12 @@ fn v2_schema_tripwires_no_result_type_projects_independently() {
             }
         }
     }
+    failures
+}
 
+/// `Serialize` or `Deserialize` impls written by hand for a cacheable result.
+fn hand_written_impls() -> String {
+    let mut failures = String::new();
     for module in RESULT_MODULES {
         let stripped = strip(&read(module));
         for ty in CACHEABLE_RESULT_TYPES {
@@ -1635,14 +1661,7 @@ fn v2_schema_tripwires_no_result_type_projects_independently() {
             }
         }
     }
-
-    assert!(
-        failures.is_empty(),
-        "{D_12_WHY}\n  A per-type serde projection alters the wire of every existing server on \
-         EVERY era, because a serde attribute cannot see the negotiated era. See \
-         `project_capabilities_for_v1`'s rustdoc in {CORE}, which names this anti-pattern \
-         directly.{failures}"
-    );
+    failures
 }
 
 /// Why a `serde_json::to_value(` site in the wasm dispatcher is accounted for.
