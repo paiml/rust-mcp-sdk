@@ -2957,7 +2957,7 @@ impl Server {
         #[allow(clippy::used_underscore_binding)] // _meta is part of MCP protocol spec
         let request_meta_value = crate::server::core::request_meta_to_value(req._meta.as_ref());
 
-        let extra = self.attach_peer(
+        let mut extra = self.attach_peer(
             crate::server::cancellation::RequestHandlerExtra::new(
                 request_id_str.clone(),
                 cancellation_token,
@@ -2967,6 +2967,13 @@ impl Server {
             .with_request_meta(request_meta_value)
             .with_protocol_context(protocol_context),
         );
+        // For a workflow handler registered as a plain prompt.
+        extra
+            .extensions_mut()
+            .insert(auth::tool_gate::ToolGate::new(
+                self.auth_provider.clone(),
+                self.tool_authorizer.clone(),
+            ));
         let result = match handler.handle(req.arguments, extra).await {
             Ok(v) => {
                 self.cancellation_manager

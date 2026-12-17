@@ -15,10 +15,11 @@ use pmcp::server::auth::{AuthContext, AuthProvider, ToolAuthorizer};
 use pmcp::server::http_middleware::ServerHttpMiddlewareChain;
 use pmcp::server::streamable_http_server::{StreamableHttpServer, StreamableHttpServerConfig};
 use pmcp::server::task_store::InMemoryTaskStore;
-use pmcp::server::workflow::{SequentialWorkflow, ToolHandle, WorkflowStep};
+use pmcp::server::workflow::{SequentialWorkflow, ToolHandle, WorkflowPromptHandler, WorkflowStep};
 use pmcp::types::{TaskSupport, ToolExecution, ToolInfo};
 use pmcp::{RequestHandlerExtra, Server, ServerBuilder, ToolHandler};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -213,10 +214,28 @@ async fn the_authorizer_guards_direct_task_and_workflow_calls() {
     let vault = Vault::default();
     let workflow = SequentialWorkflow::new("open", "open the vault")
         .step(WorkflowStep::new("open", ToolHandle::new("vault")).bind("out"));
+    // The same workflow, built by hand and registered as a plain prompt.
+    let by_hand = WorkflowPromptHandler::new(
+        workflow.clone(),
+        HashMap::from([(
+            Arc::from("vault"),
+            pmcp::server::workflow::ToolInfo {
+                name: "vault".into(),
+                description: String::new(),
+                input_schema: json!({"type": "object"}),
+            },
+        )]),
+        HashMap::from([(
+            Arc::from("vault"),
+            Arc::new(vault.clone()) as Arc<dyn ToolHandler>,
+        )]),
+        None,
+    );
     // The workflow is registered BEFORE the authorizer: order must not matter.
     let server = builder(&vault)
         .prompt_workflow(workflow)
         .unwrap()
+        .prompt("by-hand", by_hand)
         .auth_provider(Provider { required: false })
         .tool_authorizer(OnlyAdmin)
         .task_store(Arc::new(InMemoryTaskStore::new()))
@@ -231,6 +250,7 @@ async fn the_authorizer_guards_direct_task_and_workflow_calls() {
             json!({"name": "vault", "arguments": {}, "task": {"ttl": 60000}}),
         ),
         ("prompts/get", json!({"name": "open", "arguments": {}})),
+        ("prompts/get", json!({"name": "by-hand", "arguments": {}})),
     ];
     for (method, params) in routes {
         let before = vault.runs();

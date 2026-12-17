@@ -89,7 +89,7 @@ async fn handler(event: LambdaEvent<AuthorizerRequest>) -> Result<AuthorizerResp
             context.insert("authenticated".to_string(), json!(auth_context.authenticated));
 
             // Add email if present
-            if let Some(email) = &auth_context.email {{
+            if let Some(email) = auth_context.email() {{
                 context.insert("email".to_string(), json!(email));
             }}
 
@@ -99,8 +99,8 @@ async fn handler(event: LambdaEvent<AuthorizerRequest>) -> Result<AuthorizerResp
             }}
 
             // Add groups
-            if !auth_context.groups.is_empty() {{
-                context.insert("groups".to_string(), json!(auth_context.groups));
+            if !auth_context.groups().is_empty() {{
+                context.insert("groups".to_string(), json!(auth_context.groups()));
             }}
 
             tracing::info!(

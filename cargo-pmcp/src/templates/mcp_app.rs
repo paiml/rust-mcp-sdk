@@ -179,7 +179,7 @@ fn generate_main_rs_include_str(name: &str) -> String {
 //! ```
 
 use async_trait::async_trait;
-use pmcp::server::mcp_apps::ChatGptAdapter;
+use pmcp::server::mcp_apps::{{ChatGptAdapter, UIAdapter}};
 use pmcp::server::streamable_http_server::{{StreamableHttpServer, StreamableHttpServerConfig}};
 use pmcp::server::ServerBuilder;
 use pmcp::types::mcp_apps::{{ExtendedUIMimeType, WidgetMeta}};

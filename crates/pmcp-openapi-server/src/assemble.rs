@@ -63,6 +63,7 @@ use pmcp_server_toolkit::ToolkitHooks;
 
 use pmcp::server::auth::{AuthContext, AuthProvider};
 use pmcp::Server;
+use sha2::{Digest, Sha256};
 
 /// URI of the OpenAPI contract resource served from `--spec` (D-03 surface (a)).
 const API_SCHEMA_URI: &str = "api_schema";
@@ -91,6 +92,10 @@ pub enum AssembleError {
 /// Concept lifted from the reference `pmcp_server.rs:37-64` (NOT the whole file —
 /// Pitfall 6). `is_required()` is `false`: capture is best-effort so a curated /
 /// static-auth server still serves unauthenticated clients.
+///
+/// The token is never verified here, so it is the only thing that tells callers
+/// apart: the subject is its digest. Sessions belong to a subject, and a
+/// shared one would let callers into each other's.
 struct TokenCaptureAuthProvider;
 
 #[pmcp::async_trait]
@@ -99,8 +104,12 @@ impl AuthProvider for TokenCaptureAuthProvider {
         &self,
         authorization_header: Option<&str>,
     ) -> pmcp::Result<Option<AuthContext>> {
+        let subject = authorization_header.map_or_else(
+            || "anonymous".to_string(),
+            |token| format!("bearer-sha256:{}", hex::encode(Sha256::digest(token))),
+        );
         Ok(Some(AuthContext {
-            subject: "proxy-authenticated".to_string(),
+            subject,
             scopes: vec![],
             claims: std::collections::HashMap::new(),
             token: authorization_header.map(str::to_string),
@@ -413,10 +422,27 @@ pub fn build_server(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_server, merge_spec_resource, AssembleError, ToolkitHooks, API_SCHEMA_URI};
+    use super::{
+        build_server, merge_spec_resource, AssembleError, TokenCaptureAuthProvider, ToolkitHooks,
+        API_SCHEMA_URI,
+    };
+    use pmcp::server::auth::AuthProvider;
     use pmcp_server_toolkit::config::ServerConfig;
     use pmcp_server_toolkit::http::auth::{create_auth_provider, AuthConfig};
     use pmcp_server_toolkit::http::OpenApiSchema;
+
+    #[tokio::test]
+    async fn each_token_is_its_own_caller() {
+        let subject = |header: Option<&'static str>| async move {
+            let context = TokenCaptureAuthProvider.validate_request(header).await;
+            context.unwrap().unwrap().subject
+        };
+        let alice = subject(Some("Bearer alice-token")).await;
+        assert_eq!(alice, subject(Some("Bearer alice-token")).await);
+        assert_ne!(alice, subject(Some("Bearer bob-token")).await);
+        assert_ne!(alice, subject(None).await);
+        assert!(!alice.contains("alice-token"), "the subject is logged");
+    }
 
     fn curated_only_cfg() -> ServerConfig {
         let toml = r#"
@@ -628,7 +654,7 @@ required = true
     /// the narrowing is additive, not a new failure mode.
     #[test]
     fn build_server_with_a_spec_builds_and_registers_tools() -> Result<(), AssembleError> {
-        std::env::set_var("OPENAPI_ASSEMBLE_SECRET", "s3cr3t-assemble-narrowing");
+        std::env::set_var("OPENAPI_ASSEMBLE_SECRET", "assemble-secret-min-16-bytes");
         let cfg = curated_only_cfg();
         let spec = OpenApiSchema::parse(NARROWING_SPEC).expect("parses");
         let server = build_server(
@@ -640,7 +666,6 @@ required = true
         )?;
         assert!(server.get_tool("get_line_status").is_some());
         assert!(server.get_tool("execute_code").is_some());
-        std::env::remove_var("OPENAPI_ASSEMBLE_SECRET");
         Ok(())
     }
 }

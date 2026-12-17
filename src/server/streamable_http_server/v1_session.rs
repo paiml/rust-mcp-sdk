@@ -854,13 +854,8 @@ fn resolve_sse_session(
     caller: Option<&AuthContext>,
     incoming_session_id: Option<String>,
 ) -> std::result::Result<String, Response> {
-    let sessions_on = sessions_active(state, None);
-    if let Some(sid) = incoming_session_id {
-        if sessions_on && !session_owned_by(&state.v1, &sid, caller) {
-            return Err(unknown_session());
-        }
-        return Ok(sid);
-    }
+    // First: a stateless server has no session an id could name, or an owner to
+    // check it against.
     let Some(generator) = active_session_generator(state, None) else {
         return Err(create_error_response(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -868,6 +863,12 @@ fn resolve_sse_session(
             "SSE not supported in stateless mode",
         ));
     };
+    if let Some(sid) = incoming_session_id {
+        if !session_owned_by(&state.v1, &sid, caller) {
+            return Err(unknown_session());
+        }
+        return Ok(sid);
+    }
     let new_id = generator();
     // `true`: a GET SSE implicitly initializes the session it mints.
     insert_session(&state.v1, new_id.clone(), caller, true, None);
@@ -1136,13 +1137,15 @@ pub(crate) fn handle_delete_body(
     let session_id = incoming_session_header(headers);
 
     if let Some(sid) = session_id {
-        let owned = session_owned_by(&state.v1, &sid, caller);
-
         // A DELETE carries no body, so `era = None` — and a v2 DELETE is already
         // answered `405` by the head in the transport, so only v1 / non-opted-in
         // traffic reaches here. `sessions_active(state, None)` is exactly the
         // pre-113 config-only read.
-        if !owned && sessions_active(state, None) {
+        if !sessions_active(state, None) {
+            // A stateless server has no session to close.
+            return (StatusCode::OK, Json(json!({"status": "ok"}))).into_response();
+        }
+        if !session_owned_by(&state.v1, &sid, caller) {
             return unknown_session();
         }
 

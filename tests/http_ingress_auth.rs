@@ -19,6 +19,7 @@ use pmcp::server::streamable_http_server::{
 use pmcp::shared::TransportMessage;
 use pmcp::{RequestHandlerExtra, Server, ToolHandler};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -237,6 +238,47 @@ async fn a_session_is_unknown_to_everyone_but_its_opener() {
     assert_eq!(server.get(&[ALICE, in_session]).await.0, 200);
     assert_eq!(server.delete(&[ALICE, in_session]).await, 200);
     assert_eq!(server.call_in(&session, &[ALICE]).await, 404);
+}
+
+/// Without sessions there is nothing a session id could name, whoever sends it.
+#[tokio::test]
+async fn a_stateless_server_opens_and_closes_nothing() {
+    let closed = Arc::new(AtomicUsize::new(0));
+    let seen = closed.clone();
+    let server = Server::builder()
+        .name("stateless")
+        .version("1")
+        .auth_provider(NameIsToken)
+        .build()
+        .unwrap();
+    let mut config = StreamableHttpServerConfig::stateless();
+    config.on_session_closed = Some(Box::new(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+    }));
+    let (addr, task) = StreamableHttpServer::with_config(
+        ([127, 0, 0, 1], 0).into(),
+        Arc::new(Mutex::new(server)),
+        config,
+    )
+    .start()
+    .await
+    .unwrap();
+    let url = format!("http://{addr}/");
+    let http = reqwest::Client::new();
+    let request = |method| {
+        http.request(method, &url)
+            .header(BOB.0, BOB.1)
+            .header("accept", "text/event-stream")
+            .header("mcp-session-id", "alices-id")
+            .send()
+    };
+    assert_eq!(request(reqwest::Method::GET).await.unwrap().status(), 405);
+    assert_eq!(
+        request(reqwest::Method::DELETE).await.unwrap().status(),
+        200
+    );
+    assert_eq!(closed.load(Ordering::SeqCst), 0);
+    task.abort();
 }
 
 #[tokio::test]

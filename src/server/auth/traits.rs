@@ -61,6 +61,9 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AuthContext {
     /// Subject identifier (user ID from the `sub` claim).
+    ///
+    /// Must differ between callers: a session belongs to the subject that opened
+    /// it, so callers who share a subject share their sessions.
     pub subject: String,
 
     /// Granted scopes/permissions.
@@ -399,47 +402,31 @@ impl ClaimMappings {
         &self,
         claims: &serde_json::Value,
     ) -> HashMap<String, serde_json::Value> {
-        let mut normalized = HashMap::new();
+        let Some(obj) = claims.as_object() else {
+            return HashMap::new();
+        };
+        let standard = [
+            ("sub", Some(&self.user_id)),
+            ("tenant_id", self.tenant_id.as_ref()),
+            ("email", self.email.as_ref()),
+            ("name", self.name.as_ref()),
+            ("groups", self.groups.as_ref()),
+        ];
+        let standard = standard
+            .into_iter()
+            .filter_map(|(name, claim)| Some((name, claim?)));
+        let custom = self
+            .custom
+            .iter()
+            .map(|(name, claim)| (name.as_str(), claim));
 
-        if let Some(obj) = claims.as_object() {
-            // Copy all original claims
-            for (key, value) in obj {
-                normalized.insert(key.clone(), value.clone());
-            }
-
-            // Add normalized mappings
-            if let Some(value) = obj.get(&self.user_id) {
-                normalized.insert("sub".to_string(), value.clone());
-            }
-            if let Some(ref tenant_claim) = self.tenant_id {
-                if let Some(value) = obj.get(tenant_claim) {
-                    normalized.insert("tenant_id".to_string(), value.clone());
-                }
-            }
-            if let Some(ref email_claim) = self.email {
-                if let Some(value) = obj.get(email_claim) {
-                    normalized.insert("email".to_string(), value.clone());
-                }
-            }
-            if let Some(ref name_claim) = self.name {
-                if let Some(value) = obj.get(name_claim) {
-                    normalized.insert("name".to_string(), value.clone());
-                }
-            }
-            if let Some(ref groups_claim) = self.groups {
-                if let Some(value) = obj.get(groups_claim) {
-                    normalized.insert("groups".to_string(), value.clone());
-                }
-            }
-
-            // Apply custom mappings
-            for (standard_name, provider_name) in &self.custom {
-                if let Some(value) = obj.get(provider_name) {
-                    normalized.insert(standard_name.clone(), value.clone());
-                }
+        // All original claims, then the standard names, then the custom ones.
+        let mut normalized: HashMap<_, _> = obj.clone().into_iter().collect();
+        for (name, claim) in standard.chain(custom) {
+            if let Some(value) = obj.get(claim) {
+                normalized.insert(name.to_string(), value.clone());
             }
         }
-
         normalized
     }
 }

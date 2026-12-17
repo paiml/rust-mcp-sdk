@@ -28,7 +28,7 @@ use super::{
     sequential::SequentialWorkflow, workflow_step::WorkflowStep,
 };
 use crate::error::Result;
-use crate::server::auth::tool_gate::PendingToolGate;
+use crate::server::auth::tool_gate::{PendingToolGate, ToolGate};
 use crate::server::cancellation::RequestHandlerExtra;
 use crate::server::middleware_executor::MiddlewareExecutor;
 use crate::server::{PromptHandler, ResourceHandler, ToolHandler};
@@ -102,8 +102,8 @@ pub struct WorkflowPromptHandler {
     tool_handlers: HashMap<Arc<str>, Arc<dyn ToolHandler>>,
     /// Resource handler for fetching resource content
     resource_handler: Option<Arc<dyn ResourceHandler>>,
-    /// Who may run the workflow's tools. `None` only for a handler constructed
-    /// directly, outside a server builder, where no auth is configured.
+    /// Who may run the workflow's tools. `None` for a handler constructed
+    /// directly; the server then sends its rule along with the request.
     tool_gate: Option<PendingToolGate>,
     /// The D-04a projected-skill prepend, as an ALREADY-RENDERED body.
     ///
@@ -838,16 +838,18 @@ impl WorkflowPromptHandler {
 
         // A step is a tool call by the workflow's caller, under the same rule as
         // a direct `tools/call`.
-        if let Some(gate) = &self.tool_gate {
-            if !gate
-                .allows(extra.auth_context.as_ref(), tool_handle.name())
-                .await?
-            {
-                return Err(crate::Error::authentication(format!(
-                    "User not authorized to call tool '{}'",
-                    tool_handle.name()
-                )));
-            }
+        let caller = extra.auth_context.as_ref();
+        let allowed = match (&self.tool_gate, extra.extensions().get::<ToolGate>()) {
+            (Some(gate), _) => gate.allows(caller, tool_handle.name()).await?,
+            (None, Some(gate)) => gate.allows(caller, tool_handle.name()).await?,
+            // Called outside a server, so there is no rule to apply.
+            (None, None) => true,
+        };
+        if !allowed {
+            return Err(crate::Error::authentication(format!(
+                "User not authorized to call tool '{}'",
+                tool_handle.name()
+            )));
         }
 
         // Resolve parameters using bindings and arguments

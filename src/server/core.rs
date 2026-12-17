@@ -1409,7 +1409,7 @@ impl ServerCore {
         // era/client_info via extra.era()/client_info() — Phase 112, mirrors
         // handle_call_tool).
         let request_id = format!("prompt_{}", req.name);
-        let extra = self.attach_peer(
+        let mut extra = self.attach_peer(
             RequestHandlerExtra::new(
                 request_id.clone(),
                 self.cancellation_manager
@@ -1420,6 +1420,13 @@ impl ServerCore {
             .with_request_meta(request_meta_to_value(req._meta.as_ref()))
             .with_protocol_context(protocol_context),
         );
+        // For a workflow handler registered as a plain prompt.
+        extra
+            .extensions_mut()
+            .insert(super::auth::tool_gate::ToolGate::new(
+                self.auth_provider.clone(),
+                self.tool_authorizer.clone(),
+            ));
 
         handler.handle(req.arguments.clone(), extra).await
     }
