@@ -69,6 +69,20 @@ while IFS=$'\t' read -r n claim; do
   [ -z "$full" ] || prop "$id" manifest "$(cut -d. -f1-"$(tr -cd . <<<"$ver" | wc -c | awk '{ print $1 + 1 }')" <<<"$full")"
   accounted="$accounted $n:$ver"
 done <<<"$stated"
+# Other dependencies in a toml block are compared with pmcp's own requirement,
+# so that the README asks for the major version of serde, schemars or tokio
+# that pmcp is built and tested with.
+while IFS=$'\t' read -r n name ver; do
+  grep -qxF "$name" <<<"${names//|/$'\n'}" && continue
+  i=$((i + 1)); id="version/$n-$i"
+  req=$(pkg pmcp "[.dependencies[] | select(.name == \"$name\")] | sort_by([.kind != null, .target != null]) | .[0].req // empty" | tr -d '"^=~ ' || true)
+  node "$id" VersionStatement
+  prop "$id" crate "$name"
+  prop "$id" stated "$ver"
+  [ -z "$req" ] || prop "$id" manifest "$(cut -d. -f1-"$(tr -cd . <<<"$ver" | wc -c | awk '{ print $1 + 1 }')" <<<"$req")"
+  accounted="$accounted $n:$ver"
+done < <(awk -F'\t' '$2 == "toml"' <<<"$listing" | cut -f1,3- \
+  | sed -nE 's/^([0-9]+)\t([A-Za-z0-9_-]+) = (\{ *version = )?"([0-9][0-9.]*)".*/\1\t\2\t\4/p')
 while IFS=: read -r n ver; do
   [ -n "$ver" ] || continue
   case " $accounted " in *" $n:$ver "*) continue ;; esac

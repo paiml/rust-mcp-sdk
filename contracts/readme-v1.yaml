@@ -42,6 +42,7 @@ equations:
     codomain: a stated and a manifest version
     invariants:
       - "`Rust` and `MSRV` are compared with `rust-version` of the pmcp package"
+      - any other dependency in a toml block is compared with pmcp's own requirement on it
       - a version attributed to no crate is stale text and is refused
     preconditions:
       - cargo metadata reads the workspace and crates/pmcp-package offline
