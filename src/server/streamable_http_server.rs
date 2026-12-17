@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use axum::{
     body::Body,
     extract::State,
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     response::{sse::Event, IntoResponse, Response, Sse},
     routing::{delete, get, post},
     Json, Router,
@@ -81,6 +81,9 @@ pub(crate) mod peer_channel;
 pub(crate) mod server_handle;
 use server_handle::ServerHandle;
 
+// The one authentication rule every verb runs.
+pub(crate) mod ingress_auth;
+
 /// Event store trait for resumability support.
 ///
 /// # This is NOT `crate::shared::event_store::EventStore`
@@ -122,7 +125,10 @@ pub trait EventStore: Send + Sync {
         message: &TransportMessage,
     ) -> Result<()>;
 
-    /// Replay events after a given event ID
+    /// Replay the events that follow `last_event_id` on that event's own stream.
+    ///
+    /// An unknown ID replays nothing: it names no stream, and a stream is one
+    /// session's private traffic.
     async fn replay_events_after(
         &self,
         last_event_id: &str,
@@ -191,8 +197,6 @@ pub struct InMemoryEventStore {
     events: Arc<RwLock<EventsMap>>,
     /// Event ID to stream ID mapping
     event_to_stream: Arc<RwLock<HashMap<String, String>>>,
-    /// Ordered list of all event IDs
-    event_order: Arc<RwLock<Vec<String>>>,
 }
 
 #[async_trait]
@@ -210,7 +214,6 @@ impl EventStore for InMemoryEventStore {
         self.event_to_stream
             .write()
             .insert(event_id.to_string(), stream_id.to_string());
-        self.event_order.write().push(event_id.to_string());
 
         Ok(())
     }
@@ -219,34 +222,21 @@ impl EventStore for InMemoryEventStore {
         &self,
         last_event_id: &str,
     ) -> Result<Vec<(String, TransportMessage)>> {
-        let event_order = self.event_order.read();
-        let mut result = Vec::new();
-
-        // Find the position of the last event
-        let start_pos = event_order
-            .iter()
-            .position(|id| id == last_event_id)
-            .map_or(0, |pos| pos + 1);
-
-        // Collect all events after that position
+        // Same acquisition order as `store_event`.
         let events = self.events.read();
         let event_to_stream = self.event_to_stream.read();
-
-        for i in start_pos..event_order.len() {
-            let event_id = &event_order[i];
-            if let Some(stream_id) = event_to_stream.get(event_id) {
-                if let Some(stream_events) = events.get(stream_id) {
-                    for (eid, msg) in stream_events {
-                        if eid == event_id {
-                            result.push((eid.clone(), msg.clone()));
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(result)
+        let Some(stream_events) = event_to_stream
+            .get(last_event_id)
+            .and_then(|stream_id| events.get(stream_id))
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(stream_events
+            .iter()
+            .skip_while(|(event_id, _)| event_id != last_event_id)
+            .skip(1)
+            .cloned()
+            .collect())
     }
 
     async fn get_stream_for_event(&self, event_id: &str) -> Result<Option<String>> {
@@ -506,6 +496,10 @@ pub(crate) struct ServerState {
     /// in a different costume (T-118.1-10-01). `peer_channel`'s module doc
     /// records the property in full.
     peer_channel: peer_channel::PeerChannel,
+    /// The server's auth configuration, filled by the first request that
+    /// authenticates. Outside the server handle for the reason `peer_channel`
+    /// is; see [`ingress_auth`].
+    auth_policy: Arc<tokio::sync::OnceCell<ingress_auth::AuthPolicy>>,
 }
 
 /// Build the base MCP Router without any Tower layers applied.
@@ -543,6 +537,7 @@ pub(crate) fn make_server_state(
         allowed_origins,
         v1,
         peer_channel: peer_channel::PeerChannel::new(),
+        auth_policy: Arc::default(),
     };
     // Start the outbound server-to-client drain if we are already inside a Tokio
     // runtime. `pmcp::axum::router()` reaches this function synchronously and may
@@ -3165,37 +3160,6 @@ async fn handle_post_request(
     Box::pin(handle_post_with_middleware(state, request)).await
 }
 
-/// Extract and validate authentication from headers.
-async fn extract_and_validate_auth(
-    state: &ServerState,
-    headers: &HeaderMap,
-) -> std::result::Result<Option<crate::server::auth::AuthContext>, Response> {
-    let server = state.server.get().await;
-    if let Some(auth_provider) = server.get_auth_provider() {
-        // Extract Authorization header
-        let auth_header = headers
-            .get(http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok());
-
-        // Validate the request and get auth context
-        match auth_provider.validate_request(auth_header).await {
-            Ok(ctx) => Ok(ctx),
-            Err(e) => {
-                // Auth validation failed - return 401 Unauthorized
-                Err(create_error_response(
-                    StatusCode::UNAUTHORIZED,
-                    crate::types::protocol::error_codes::AUTHENTICATION_REQUIRED,
-                    &format!("Authentication failed: {}", e),
-                ))
-            },
-        }
-    } else {
-        // No auth provider - try to extract auth from proxy headers (X-PMCP-*)
-        // This is used when running behind a proxy that validates auth and forwards claims
-        Ok(extract_auth_from_proxy_headers(headers))
-    }
-}
-
 /// Extract authentication context from proxy-forwarded headers (X-PMCP-*)
 ///
 /// When running behind the pmcp.run proxy or similar, the proxy validates OAuth
@@ -3592,37 +3556,6 @@ async fn parse_transport_message_with_middleware(
                 .process_response(&mut error_response, context)
                 .await;
             Err(into_axum(error_response))
-        },
-    }
-}
-
-/// Extract and validate authentication for the middleware POST path.
-///
-/// Mirrors [`extract_and_validate_auth`] but wires the middleware error hook
-/// into the 401 path. Returns `Ok(None)` when no auth provider is configured
-/// (matching the existing middleware-path behavior, which does NOT fall back
-/// to proxy-header extraction).
-async fn extract_auth_with_middleware(
-    state: &ServerState,
-    server_request: &crate::server::http_middleware::ServerHttpRequest,
-    http_middleware: &ServerHttpMiddlewareChain,
-    context: &ServerHttpContext,
-) -> std::result::Result<Option<crate::server::auth::AuthContext>, Response> {
-    let server = state.server.get().await;
-    let Some(auth_provider) = server.get_auth_provider() else {
-        return Ok(None);
-    };
-    let auth_header = server_request.get_header("authorization");
-    match auth_provider.validate_request(auth_header).await {
-        Ok(ctx) => Ok(ctx),
-        Err(e) => {
-            let auth_error = crate::Error::authentication(format!("Authentication failed: {}", e));
-            let _ = http_middleware.handle_error(&auth_error, context).await;
-            Err(create_error_response(
-                StatusCode::UNAUTHORIZED,
-                crate::types::protocol::error_codes::AUTHENTICATION_REQUIRED,
-                &format!("Authentication failed: {}", e),
-            ))
         },
     }
 }
@@ -4061,7 +3994,7 @@ struct TasksUpdateCall<'a> {
     params: serde_json::Value,
     /// The context resolved ONCE at ingress and CONSUMED here (D-11).
     protocol_context: Option<&'a crate::types::protocol::ProtocolContext>,
-    /// The value [`extract_and_validate_auth`] already produced.
+    /// The value [`ingress_auth::authenticate`] already produced.
     auth_context: Option<&'a crate::server::auth::AuthContext>,
 }
 
@@ -4938,7 +4871,7 @@ async fn read_and_classify_fast(
 /// 3. [`v1::resolve_session_for_request`] — session minting / validation
 /// 4. [`guard_legacy_version_fast`] — the v1 protocol-version guard (113.1-05),
 ///    asymmetric with its middleware twin BY DESIGN (D-08)
-/// 5. [`extract_and_validate_auth`] — authentication
+/// 5. [`ingress_auth::authenticate`] — authentication
 /// 6. [`dispatch_message_fast`] — the 4-arm ingress dispatch (113.1-01), which
 ///    every arm reaches only downstream of step 5
 ///
@@ -4981,7 +4914,7 @@ async fn handle_post_fast_path_inner(
     // this function. An inbound JSON-RPC RESPONSE is correlated and answered HERE,
     // before the three sites that take `state.server.lock()` — `run_v2_header_gate`
     // twice (the accept-list read and the negotiation read) and
-    // `extract_and_validate_auth` once. A tool handler parked on a peer call holds
+    // `ingress_auth::authenticate` once. A tool handler parked on a peer call holds
     // that same mutex for its whole duration, so an answer routed after any of
     // them could never arrive: one tool call would take the transport offline.
     //
@@ -4993,7 +4926,8 @@ async fn handle_post_fast_path_inner(
     // ONE shared function with the middleware twin, in the spirit of
     // `dispatch_request_or_retire`: the rule cannot drift between the two paths.
     if let Some(accepted) =
-        peer_channel::try_route_inbound_response(&state, &ingress, session_id.as_deref()).await
+        peer_channel::try_route_inbound_response(&state, &ingress, &headers, session_id.as_deref())
+            .await
     {
         return Ok(accepted);
     }
@@ -5011,9 +4945,15 @@ async fn handle_post_fast_path_inner(
     let era = protocol_context.as_ref().map(|pc| pc.era);
     let sessions_on = v1::sessions_active(&state, era);
 
+    // BEFORE session resolution: an unauthenticated caller may neither mint a
+    // session nor learn whether one exists, and a session answers only to the
+    // caller that opened it.
+    let auth_context = ingress_auth::authenticate(&state, &headers).await?;
+
     let response_session_id = v1::resolve_session_for_request(
         &state,
         era,
+        auth_context.as_ref(),
         is_init_request,
         session_id.clone(),
         protocol_version.clone(),
@@ -5027,8 +4967,6 @@ async fn handle_post_fast_path_inner(
         session_id.as_ref(),
         protocol_version.as_ref(),
     )?;
-
-    let auth_context = extract_and_validate_auth(&state, &headers).await?;
 
     // The transport-side half of the server-to-client channel (CONF-07 / G-3):
     // bind a session-scoped peer + notification sink onto the ALREADY-RESOLVED
@@ -5141,17 +5079,25 @@ async fn convert_axum_to_middleware_request(
 ///
 /// Wraps [`v1::resolve_session_for_request`] so the caller doesn't have to
 /// branch on `is_init_request` for the error-kind string.
+#[allow(clippy::too_many_arguments)] // the fast-path arguments plus the two hook ones
 async fn resolve_session_with_error_hook(
     state: &ServerState,
     era: Option<crate::types::protocol::Era>,
+    caller: Option<&crate::server::auth::AuthContext>,
     is_init_request: bool,
     session_id: Option<String>,
     protocol_version: Option<String>,
     http_middleware: &ServerHttpMiddlewareChain,
     http_context: &ServerHttpContext,
 ) -> std::result::Result<Option<String>, Response> {
-    match v1::resolve_session_for_request(state, era, is_init_request, session_id, protocol_version)
-    {
+    match v1::resolve_session_for_request(
+        state,
+        era,
+        caller,
+        is_init_request,
+        session_id,
+        protocol_version,
+    ) {
         Ok(sid) => Ok(sid),
         Err(error_response) => {
             let kind = if is_init_request {
@@ -5281,7 +5227,7 @@ async fn assemble_discover_response_with_middleware(
 /// # Calling contract — auth has ALREADY succeeded
 ///
 /// This helper assumes authentication is done: its `auth_context` parameter is
-/// the value [`extract_and_validate_auth`] returned, and EVERY arm — including
+/// the value [`ingress_auth::authenticate`] returned, and EVERY arm — including
 /// `SubscriptionsListen` — therefore runs downstream of it. The access-control
 /// property is that the caller invokes this only after that call returned `Ok`;
 /// it is not the textual order of the match arms below, which are mutually
@@ -5807,7 +5753,7 @@ async fn read_and_classify_with_middleware(
 /// Refactored in 75-01 Task 1a-A: extracted
 /// [`convert_axum_to_middleware_request`], [`build_middleware_context`],
 /// [`run_request_middleware`], [`parse_transport_message_with_middleware`],
-/// [`v1::resolve_session_for_request`], [`extract_auth_with_middleware`], and
+/// [`v1::resolve_session_for_request`], [`ingress_auth::authenticate_with_error_hook`], and
 /// [`dispatch_message_with_middleware`] so this orchestrator is a thin
 /// early-return pipeline.
 ///
@@ -5820,10 +5766,11 @@ async fn read_and_classify_with_middleware(
 ///    middleware error hook (113.1-01). **Runs BEFORE session resolution and
 ///    BEFORE the legacy version check**; see [`resolve_v2_gate`]'s rustdoc for
 ///    why that ordering is load-bearing
-/// 3. [`resolve_session_with_error_hook`] — session minting / validation
-/// 4. [`guard_legacy_version_with_middleware`] — the v1 protocol-version guard
+/// 3. [`ingress_auth::authenticate_with_error_hook`] — authentication, BEFORE
+///    any session is minted, matched or refused
+/// 4. [`resolve_session_with_error_hook`] — session minting / validation
+/// 5. [`guard_legacy_version_with_middleware`] — the v1 protocol-version guard
 ///    (113.1-05), asymmetric with its fast-path twin BY DESIGN (D-08)
-/// 5. [`extract_auth_with_middleware`] — authentication
 /// 6. [`dispatch_message_with_middleware`] — the ingress dispatch
 ///
 /// **Complexity budget: cognitive 4** here plus **0** in
@@ -5866,8 +5813,13 @@ async fn handle_post_with_middleware_inner(
     // The SAME deadlock fix as the fast-path twin, from the SAME position in the
     // pipeline and through the SAME shared function — see that call site for the
     // three bypassed lock sites and for why only responses may bypass them.
-    if let Some(accepted) =
-        peer_channel::try_route_inbound_response(&state, &ingress, session_id.as_deref()).await
+    if let Some(accepted) = peer_channel::try_route_inbound_response(
+        &state,
+        &ingress,
+        &server_request.headers,
+        session_id.as_deref(),
+    )
+    .await
     {
         return Ok(accepted);
     }
@@ -5891,9 +5843,19 @@ async fn handle_post_with_middleware_inner(
     let era = protocol_context.as_ref().map(|pc| pc.era);
     let sessions_on = v1::sessions_active(&state, era);
 
+    // BEFORE session resolution — see the fast-path twin.
+    let auth_context = ingress_auth::authenticate_with_error_hook(
+        &state,
+        &server_request.headers,
+        http_middleware,
+        &http_context,
+    )
+    .await?;
+
     let response_session_id = resolve_session_with_error_hook(
         &state,
         era,
+        auth_context.as_ref(),
         is_init_request,
         session_id.clone(),
         protocol_version.clone(),
@@ -5913,10 +5875,6 @@ async fn handle_post_with_middleware_inner(
         &http_context,
     )
     .await?;
-
-    let auth_context =
-        extract_auth_with_middleware(&state, &server_request, http_middleware, &http_context)
-            .await?;
 
     // The SAME transport-side attachment as the fast-path twin, from the same
     // position in the pipeline — see that call site for why it sits here.
@@ -6005,11 +5963,18 @@ async fn handle_post_with_middleware_inner(
 /// (`resolve_sse_session`, `replay_sse_events_from_header`,
 /// `sse_event_for_message`, `attach_sse_response_headers`); those helpers are now
 /// module-internal to the real half, because this is their only caller.
-async fn handle_get_sse(State(state): State<ServerState>, headers: HeaderMap) -> impl IntoResponse {
+async fn handle_get_sse(
+    State(state): State<ServerState>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> impl IntoResponse {
     if let Some(rejection) = v2_verb_rejection(&state, &headers, "GET").await {
         return rejection;
     }
-    v1::handle_get_sse_body(&state, &headers).await
+    match ingress_auth::authenticate_bodyless(&state, Method::GET, uri, headers).await {
+        Ok((headers, caller)) => v1::handle_get_sse_body(&state, &headers, caller.as_ref()).await,
+        Err(refusal) => refusal,
+    }
 }
 
 /// Handle DELETE requests to terminate sessions.
@@ -6022,12 +5987,16 @@ async fn handle_get_sse(State(state): State<ServerState>, headers: HeaderMap) ->
 /// answers `405` unconditionally; the route itself is never removed.
 async fn handle_delete_session(
     State(state): State<ServerState>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     if let Some(rejection) = v2_verb_rejection(&state, &headers, "DELETE").await {
         return rejection;
     }
-    v1::handle_delete_body(&state, &headers)
+    match ingress_auth::authenticate_bodyless(&state, Method::DELETE, uri, headers).await {
+        Ok((headers, caller)) => v1::handle_delete_body(&state, &headers, caller.as_ref()),
+        Err(refusal) => refusal,
+    }
 }
 
 #[cfg(test)]
@@ -8094,10 +8063,14 @@ mod tests {
                 Ok(Vec::new())
             }
 
+            /// Every cursor belongs to [`SPY_SESSION`].
             async fn get_stream_for_event(&self, _event_id: &str) -> Result<Option<String>> {
-                Ok(None)
+                Ok(Some(SPY_SESSION.to_string()))
             }
         }
+
+        /// The one session [`spy_state`] mints and [`SpyEventStore`] knows.
+        const SPY_SESSION: &str = "spy-session";
 
         /// A dual-era state whose event store is a [`SpyEventStore`].
         ///
@@ -8109,6 +8082,10 @@ mod tests {
             let spy = Arc::new(SpyEventStore::default());
             let mut state = dual_era_state();
             state.v1.event_store = Some(spy.clone() as v1::EventStoreHandle);
+            // Every minted session is the one the spy says its cursors belong to.
+            Arc::get_mut(&mut state.config)
+                .expect("a fresh state owns its config")
+                .session_id_generator = Some(Box::new(|| SPY_SESSION.to_string()));
             (state, spy)
         }
 
@@ -8238,7 +8215,9 @@ mod tests {
                 (http::header::ACCEPT.as_str(), TEXT_EVENT_STREAM),
                 (LAST_EVENT_ID, "evt-1"),
             ]);
-            let response = handle_get_sse(State(state), headers).await.into_response();
+            let response = handle_get_sse(State(state), Uri::default(), headers)
+                .await
+                .into_response();
 
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(
@@ -8257,7 +8236,9 @@ mod tests {
                 (MCP_PROTOCOL_VERSION, V2),
                 (LAST_EVENT_ID, "evt-1"),
             ]);
-            let response = handle_get_sse(State(state), headers).await.into_response();
+            let response = handle_get_sse(State(state), Uri::default(), headers)
+                .await
+                .into_response();
 
             assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
             assert_eq!(spy.replays(), 0, "a v2 GET must never replay");
@@ -8267,7 +8248,7 @@ mod tests {
         /// Open a real v1 SSE stream and return its minted session id.
         async fn open_v1_sse_stream(state: &ServerState) -> String {
             let headers = headers_from(&[(http::header::ACCEPT.as_str(), TEXT_EVENT_STREAM)]);
-            let response = handle_get_sse(State(state.clone()), headers)
+            let response = handle_get_sse(State(state.clone()), Uri::default(), headers)
                 .await
                 .into_response();
             assert_eq!(

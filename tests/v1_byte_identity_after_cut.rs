@@ -69,14 +69,19 @@ use async_trait::async_trait;
 use common::v2::{
     delete, header, post, spawn_default_config, spawn_with, teardown, v1_body, Resp, V1,
 };
-use pmcp::server::streamable_http_server::{InMemoryEventStore, StreamableHttpServerConfig};
+use pmcp::server::streamable_http_server::{
+    EventStore, InMemoryEventStore, StreamableHttpServerConfig,
+};
 use pmcp::server::typed_tool::TypedTool;
 use pmcp::server::{PromptHandler, Server};
 // The header NAMES come from the crate's own constants, never from a string
 // literal: a constant rename must surface as a COMPILE ERROR here rather than as
 // a silently-skipped fixture.
 use pmcp::shared::http_constants::{LAST_EVENT_ID, MCP_SESSION_ID};
-use pmcp::types::{GetPromptResult, PromptArgument, PromptInfo};
+use pmcp::shared::TransportMessage;
+use pmcp::types::{
+    GetPromptResult, Notification, ProgressNotification, ProgressToken, PromptArgument, PromptInfo,
+};
 use pmcp::RequestHandlerExtra;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -84,7 +89,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
-use uuid::Uuid;
 
 // ===========================================================================
 // Dynamic-value normalization.
@@ -638,9 +642,22 @@ async fn spawn_session_minting() -> (SocketAddr, JoinHandle<()>) {
 /// through `..Default::default()` rather than a field-by-field literal a later
 /// plan would have to edit.
 async fn spawn_resumable() -> (SocketAddr, JoinHandle<()>) {
+    let event_store = InMemoryEventStore::default();
+    event_store
+        .store_event(
+            RESUMABLE_SESSION_ID,
+            SEEDED_LAST_EVENT_ID,
+            &TransportMessage::Notification(Notification::Progress(ProgressNotification::new(
+                ProgressToken::String("seed".to_string()),
+                0.0,
+                None,
+            ))),
+        )
+        .await
+        .expect("the in-memory store accepts an event");
     let config = StreamableHttpServerConfig {
-        session_id_generator: Some(Box::new(|| Uuid::new_v4().to_string())),
-        event_store: Some(Arc::new(InMemoryEventStore::default())),
+        session_id_generator: Some(Box::new(|| RESUMABLE_SESSION_ID.to_string())),
+        event_store: Some(Arc::new(event_store)),
         ..Default::default()
     };
     spawn_with(pinned_server(), config).await
@@ -818,15 +835,14 @@ async fn v1_session_carrying_follow_up_post_bytes_are_pinned() {
 // Golden captures — v1 GET (SSE), Last-Event-ID replay, and DELETE.
 // ===========================================================================
 
-/// A well-formed cursor that is NOT in the store's `event_order`.
-///
-/// `InMemoryEventStore::replay_events_after` resolves an unknown cursor to
-/// position `0` (`position(...).map_or(0, |pos| pos + 1)`), so an unknown
-/// `Last-Event-ID` replays the stream FROM THE BEGINNING. That is today's v1
-/// answer and this file pins it deliberately: it is the reach an
-/// attacker-supplied replay cursor has on v1 (T-117-05), and the D-03 cut must
-/// not change it while making the v2 side unreachable.
-const UNKNOWN_LAST_EVENT_ID: &str = "00000000-0000-4000-8000-000000000000";
+/// The cursor every replay fixture resumes from: an event [`spawn_resumable`]
+/// seeds on [`RESUMABLE_SESSION_ID`]'s own stream before any request arrives, so
+/// what follows it is exactly the primed responses.
+const SEEDED_LAST_EVENT_ID: &str = "00000000-0000-4000-8000-000000000000";
+
+/// The session id [`spawn_resumable`] mints. Fixed so the store can be seeded on
+/// its stream first; UUID-v4 shaped so the header normalizer still applies.
+const RESUMABLE_SESSION_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 /// The v1 GET response headers this file pins, in a fixed order.
 ///
@@ -896,7 +912,7 @@ async fn replay_capture(addr: SocketAddr, session_id: &str) -> SseCapture {
         addr,
         &[
             header(MCP_SESSION_ID, session_id),
-            header(LAST_EVENT_ID, UNKNOWN_LAST_EVENT_ID),
+            header(LAST_EVENT_ID, SEEDED_LAST_EVENT_ID),
         ],
         REPLAY_FRAME_COUNT,
     )
