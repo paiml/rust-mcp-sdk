@@ -49,6 +49,8 @@ pub mod config;
 pub mod jwt;
 #[cfg(feature = "http-client")]
 pub mod jwt_validator;
+#[cfg(all(not(target_arch = "wasm32"), feature = "jwt-auth"))]
+mod jwt_verify;
 pub mod middleware;
 pub mod mock;
 pub mod oauth2;
@@ -56,6 +58,8 @@ pub mod provider;
 #[cfg(feature = "http-client")]
 pub mod providers;
 pub mod proxy;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod tool_gate;
 pub mod traits;
 
 // Re-export core traits and types

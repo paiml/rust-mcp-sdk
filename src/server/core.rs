@@ -1030,6 +1030,60 @@ impl ServerCore {
         })
     }
 
+    /// Refuse the call unless `caller` may run `tool_name`.
+    async fn authorize_tool_call(
+        &self,
+        caller: Option<&AuthContext>,
+        tool_name: &str,
+    ) -> Result<()> {
+        let gate = super::auth::tool_gate::ToolGate::new(
+            self.auth_provider.clone(),
+            self.tool_authorizer.clone(),
+        );
+        if gate.allows(caller, tool_name).await? {
+            return Ok(());
+        }
+        Err(Error::authentication(format!(
+            "User not authorized to call tool '{tool_name}'"
+        )))
+    }
+
+    /// Enforce the tool argument size limit.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_tool_args_size(&self, tool_name: &str, args: &Value) -> Result<()> {
+        let limit = self.payload_limits.max_tool_args_bytes;
+        if limit == usize::MAX {
+            return Ok(());
+        }
+        let args_size = json_serialized_len(args)?;
+        if args_size > limit {
+            return Err(Error::validation(format!(
+                "Tool arguments for '{tool_name}' exceed size limit ({args_size} bytes > {limit} max)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// A tool's value as the `CallToolResult` its declaration calls for.
+    fn wrap_tool_value(tool_info: Option<&ToolInfo>, value: Value) -> Result<CallToolResult> {
+        if let Some(info) = tool_info.filter(|i| i.widget_meta().is_some()) {
+            // Widget tool: structured data goes in structuredContent,
+            // text is a brief summary to avoid duplication in `ChatGPT`
+            let summary = summarize_structured_output(&value);
+            Ok(CallToolResult::new(vec![Content::text(summary)])
+                .with_widget_enrichment(info, value))
+        } else if tool_info.is_some_and(|i| i.output_schema.is_some()) {
+            // Declared outputSchema: bridge it to the wire (MCP spec — a tool
+            // that declares an outputSchema SHOULD return structuredContent
+            // conforming to it). Dual-emit (compact text voice, matching the
+            // high-level `Server` dispatcher) keeps text-only clients working.
+            Ok(CallToolResult::structured(value))
+        } else {
+            let text = serde_json::to_string_pretty(&value)?;
+            Ok(CallToolResult::new(vec![Content::text(text)]))
+        }
+    }
+
     /// Handle call tool request.
     async fn handle_call_tool(
         &self,
@@ -1043,17 +1097,8 @@ impl ServerCore {
             .get(&req.name)
             .ok_or_else(|| Error::internal(format!("Tool '{}' not found", req.name)))?;
 
-        // Authorization check with tool_authorizer if available
-        if let Some(authorizer) = &self.tool_authorizer {
-            if let Some(ref auth_ctx) = auth_context {
-                if !authorizer.can_access_tool(auth_ctx, &req.name).await? {
-                    return Err(Error::authentication(format!(
-                        "User not authorized to call tool '{}'",
-                        req.name
-                    )));
-                }
-            }
-        }
+        self.authorize_tool_call(auth_context.as_ref(), &req.name)
+            .await?;
 
         // Capture the ERA-AWARE create trigger BEFORE `protocol_context` is moved
         // into `extra` below (plan 114-12). `CreateTrigger::resolve` is the ONE
@@ -1137,15 +1182,7 @@ impl ServerCore {
                 .await?;
 
             // Enforce tool argument size limit (post-middleware, so inflated args are caught)
-            if self.payload_limits.max_tool_args_bytes < usize::MAX {
-                let args_size = json_serialized_len(&args)?;
-                if args_size > self.payload_limits.max_tool_args_bytes {
-                    return Err(Error::validation(format!(
-                        "Tool arguments for '{}' exceed size limit ({} bytes > {} max)",
-                        req.name, args_size, self.payload_limits.max_tool_args_bytes
-                    )));
-                }
-            }
+            self.check_tool_args_size(&req.name, &args)?;
 
             // Execute the tool. `handle_output` returns `Result<ToolOutput>`; the
             // SHARED `resolve_tool_output` (D-05) is the SINGLE place that decides
@@ -1315,21 +1352,7 @@ impl ServerCore {
             );
         }
 
-        let call_result = if let Some(info) = tool_info.filter(|i| i.widget_meta().is_some()) {
-            // Widget tool: structured data goes in structuredContent,
-            // text is a brief summary to avoid duplication in `ChatGPT`
-            let summary = summarize_structured_output(&value);
-            CallToolResult::new(vec![Content::text(summary)]).with_widget_enrichment(info, value)
-        } else if tool_info.is_some_and(|i| i.output_schema.is_some()) {
-            // Declared outputSchema: bridge it to the wire (MCP spec — a tool
-            // that declares an outputSchema SHOULD return structuredContent
-            // conforming to it). Dual-emit (compact text voice, matching the
-            // high-level `Server` dispatcher) keeps text-only clients working.
-            CallToolResult::structured(value)
-        } else {
-            let text = serde_json::to_string_pretty(&value)?;
-            CallToolResult::new(vec![Content::text(text)])
-        };
+        let call_result = Self::wrap_tool_value(tool_info, value)?;
 
         // D-03.3: drain any handler-set result `_meta` onto the Payload envelope
         // with handler-key-wins precedence. The create-path and error arms
@@ -1563,17 +1586,8 @@ impl crate::server::middleware_executor::MiddlewareExecutor for ServerCore {
             .get(tool_name)
             .ok_or_else(|| Error::internal(format!("Tool '{}' not found", tool_name)))?;
 
-        // Authorization check with tool_authorizer if available
-        if let Some(authorizer) = &self.tool_authorizer {
-            if let Some(ref auth_ctx) = extra.auth_context {
-                if !authorizer.can_access_tool(auth_ctx, tool_name).await? {
-                    return Err(Error::authentication(format!(
-                        "User not authorized to call tool '{}'",
-                        tool_name
-                    )));
-                }
-            }
-        }
+        self.authorize_tool_call(extra.auth_context.as_ref(), tool_name)
+            .await?;
 
         // Create tool context for middleware
         let context = ToolContext::new(tool_name, &extra.request_id);
@@ -4444,6 +4458,193 @@ impl ServerCore {
     /// When the store has no result and NO router is configured, returns a
     /// SPECIFIED "task not completed" error (`-32002`), distinct from the
     /// truly-no-backend `-32601`.
+    /// The response for a handler's result: its value, or an internal error.
+    fn respond<T: serde::Serialize>(id: RequestId, result: Result<T>) -> JSONRPCResponse {
+        match result {
+            Ok(result) => Self::success_response(id, serde_json::to_value(result).unwrap()),
+            Err(e) => Self::error_response(
+                id,
+                crate::types::protocol::error_codes::INTERNAL_ERROR,
+                e.to_string(),
+            ),
+        }
+    }
+
+    /// `tools/call`: as a task where the router wants one, else directly.
+    async fn call_tool_response(
+        &self,
+        id: RequestId,
+        req: &CallToolRequest,
+        auth_context: Option<AuthContext>,
+        protocol_context: Option<crate::types::protocol::ProtocolContext>,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+        dispatch_claim: &mut DispatchEnvelopeClaim,
+    ) -> JSONRPCResponse {
+        // Capture the ALREADY-RESOLVED era before `protocol_context` is moved
+        // into `handle_call_tool` below, so both create-path owner bindings read
+        // the SAME ingress value and neither has to re-parse `params._meta`
+        // (Phase 112).
+        #[cfg(not(target_arch = "wasm32"))]
+        let call_tool_era = protocol_context.as_ref().map(|ctx| ctx.era);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(task_router) = self.router_for_task_call(req) {
+            return self
+                .route_task_call(id, req, task_router, auth_context.as_ref(), call_tool_era)
+                .await;
+        }
+
+        // Normal tool call path (no task augmentation)
+        let outcome = match self
+            .handle_call_tool(req, auth_context.clone(), protocol_context)
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(e) => return Self::respond::<Value>(id, Err(e)),
+        };
+        match outcome {
+            #[cfg(not(target_arch = "wasm32"))]
+            ToolCallOutcome::TaskCreated {
+                task_value,
+                on_created,
+            } => {
+                // The shared unit re-extracts task_id + terminal result from
+                // task_value (single-source create path).
+                let (response, claim) = self
+                    .build_task_created_response(
+                        id,
+                        task_value,
+                        auth_context.as_ref(),
+                        call_tool_era,
+                        &on_created,
+                    )
+                    .await;
+                *dispatch_claim = claim;
+                response
+            },
+            ToolCallOutcome::Result(result) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.record_workflow_continuation(
+                    req,
+                    &result,
+                    auth_context.as_ref(),
+                    call_tool_era,
+                )
+                .await;
+                Self::respond(id, Ok(result))
+            },
+        }
+    }
+
+    /// The task router, when this call is to run as a task: the caller asked for
+    /// one, or the tool requires it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn router_for_task_call(&self, req: &CallToolRequest) -> Option<&Arc<dyn TaskRouter>> {
+        let task_router = self.task_router.as_ref()?;
+        if req.task.is_some() {
+            return Some(task_router);
+        }
+        let tool_execution = self
+            .tool_infos
+            .get(&req.name)
+            .and_then(|m| m.execution.as_ref())
+            .and_then(|e| serde_json::to_value(e).ok());
+        task_router
+            .tool_requires_task(&req.name, tool_execution.as_ref())
+            .then_some(task_router)
+    }
+
+    /// Hand a task-augmented call to the task router.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn route_task_call(
+        &self,
+        id: RequestId,
+        req: &CallToolRequest,
+        task_router: &Arc<dyn TaskRouter>,
+        auth_context: Option<&AuthContext>,
+        era: Option<crate::types::protocol::Era>,
+    ) -> JSONRPCResponse {
+        if let Err(e) = self.authorize_tool_call(auth_context, &req.name).await {
+            return Self::respond::<Value>(id, Err(e));
+        }
+        // A router-minted task is state a LATER request redeems, so it is bound
+        // by the same table that governs redemption. On v2's refuse row nothing
+        // is minted and the tool never runs (T-114-37); on v1 this is
+        // byte-identical to the previous `.unwrap_or_else(|| "local")`.
+        let crate::server::task_dispatch::OwnerBinding::Owner(owner_id) =
+            self.resolve_task_owner(auth_context, era)
+        else {
+            return crate::server::task_dispatch::authentication_required(
+                id,
+                crate::types::mrtr::CALL_TOOL_METHOD,
+            );
+        };
+        let task_params = req.task.clone().unwrap_or_else(|| serde_json::json!({}));
+        #[allow(clippy::used_underscore_binding)]
+        let progress_token = req
+            ._meta
+            .as_ref()
+            .and_then(|m| m.progress_token.as_ref())
+            .map(|t| serde_json::to_value(t).unwrap());
+        let result = task_router
+            .handle_task_call(
+                &req.name,
+                req.arguments.clone(),
+                task_params,
+                &owner_id,
+                progress_token,
+            )
+            .await;
+        Self::respond(id, result)
+    }
+
+    /// Record a tool result against the workflow task the call names, if any.
+    ///
+    /// Fire-and-forget: a failure is logged and the response is unchanged.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn record_workflow_continuation(
+        &self,
+        req: &CallToolRequest,
+        result: &CallToolResult,
+        auth_context: Option<&AuthContext>,
+        era: Option<crate::types::protocol::Era>,
+    ) {
+        #[allow(clippy::used_underscore_binding)]
+        let task_id = req._meta.as_ref().and_then(|m| m._task_id.as_ref());
+        let (Some(task_id), Some(task_router)) = (task_id, &self.task_router) else {
+            return;
+        };
+        // Recording a continuation WRITES to a task record, so it needs a bound
+        // owner for the same reason minting one does. On v2's refuse row there is
+        // no owner to write under, and inventing one would file the continuation
+        // into a bucket the caller was just refused (T-114-37). Skip and warn
+        // rather than refuse the whole response: the tool has already run.
+        // Unreachable on v1, where the table never refuses.
+        let crate::server::task_dispatch::OwnerBinding::Owner(owner_id) =
+            self.resolve_task_owner(auth_context, era)
+        else {
+            tracing::warn!(
+                target: "mcp.tasks",
+                task_id = %task_id,
+                tool = %req.name,
+                "workflow continuation NOT recorded: an \
+                 unauthenticated caller on an auth-configured \
+                 server binds no v2 task owner"
+            );
+            return;
+        };
+        let tool_result_value = serde_json::to_value(result).unwrap_or_default();
+        if let Err(e) = task_router
+            .handle_workflow_continuation(task_id, &req.name, tool_result_value, &owner_id)
+            .await
+        {
+            tracing::warn!(
+                "Workflow continuation recording failed for task {}: {}",
+                task_id,
+                e
+            );
+        }
+    }
+
     /// Internal request handler without middleware processing.
     ///
     /// `dispatch_claim` is an OUT parameter: the two dispatches that mint a
@@ -4469,14 +4670,7 @@ impl ServerCore {
                     unreachable!("Pattern matched for Initialize");
                 };
 
-                match self.handle_initialize(init_req).await {
-                    Ok(result) => Self::success_response(id, serde_json::to_value(result).unwrap()),
-                    Err(e) => Self::error_response(
-                        id,
-                        crate::types::protocol::error_codes::INTERNAL_ERROR,
-                        e.to_string(),
-                    ),
-                }
+                Self::respond(id, self.handle_initialize(init_req).await)
             },
             Request::Client(ref boxed_req) => {
                 // Check if server is initialized for server requests (skip in stateless mode
@@ -4499,247 +4693,39 @@ impl ServerCore {
                 }
 
                 match boxed_req.as_ref() {
-                    ClientRequest::ListTools(req) => match self.handle_list_tools(req).await {
-                        Ok(result) => {
-                            Self::success_response(id, serde_json::to_value(result).unwrap())
-                        },
-                        Err(e) => Self::error_response(
-                            id,
-                            crate::types::protocol::error_codes::INTERNAL_ERROR,
-                            e.to_string(),
-                        ),
+                    ClientRequest::ListTools(req) => {
+                        Self::respond(id, self.handle_list_tools(req).await)
                     },
                     ClientRequest::CallTool(req) => {
-                        // Capture the ALREADY-RESOLVED era before `protocol_context`
-                        // is moved into `handle_call_tool` below, so both create-path
-                        // owner bindings on this arm read the SAME ingress value and
-                        // neither has to re-parse `params._meta` (Phase 112).
-                        #[cfg(not(target_arch = "wasm32"))]
-                        let call_tool_era = protocol_context.as_ref().map(|ctx| ctx.era);
-                        // Check for task-augmented call: explicit task field or tool requires task
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if let Some(ref task_router) = self.task_router {
-                            // Determine if this tool requires task augmentation
-                            let tool_execution = self
-                                .tool_infos
-                                .get(&req.name)
-                                .and_then(|m| m.execution.as_ref());
-                            let needs_task = req.task.is_some() || {
-                                let exec_value =
-                                    tool_execution.and_then(|e| serde_json::to_value(e).ok());
-                                task_router.tool_requires_task(&req.name, exec_value.as_ref())
-                            };
-                            if needs_task {
-                                // A router-minted task is state a LATER request
-                                // redeems, so it is bound by the same table that
-                                // governs redemption. On v2's refuse row nothing is
-                                // minted and the tool never runs (T-114-37); on v1
-                                // this is byte-identical to the previous
-                                // `.unwrap_or_else(|| "local")`.
-                                let crate::server::task_dispatch::OwnerBinding::Owner(owner_id) =
-                                    self.resolve_task_owner(auth_context.as_ref(), call_tool_era)
-                                else {
-                                    return crate::server::task_dispatch::authentication_required(
-                                        id,
-                                        crate::types::mrtr::CALL_TOOL_METHOD,
-                                    );
-                                };
-                                let task_params =
-                                    req.task.clone().unwrap_or_else(|| serde_json::json!({}));
-                                #[allow(clippy::used_underscore_binding)]
-                                let progress_token = req
-                                    ._meta
-                                    .as_ref()
-                                    .and_then(|m| m.progress_token.as_ref())
-                                    .map(|t| serde_json::to_value(t).unwrap());
-                                return match task_router
-                                    .handle_task_call(
-                                        &req.name,
-                                        req.arguments.clone(),
-                                        task_params,
-                                        &owner_id,
-                                        progress_token,
-                                    )
-                                    .await
-                                {
-                                    Ok(result) => Self::success_response(id, result),
-                                    Err(e) => Self::error_response(
-                                        id,
-                                        crate::types::protocol::error_codes::INTERNAL_ERROR,
-                                        e.to_string(),
-                                    ),
-                                };
-                            }
-                        }
-                        // Normal tool call path (no task augmentation)
-                        // Extract continuation context before the handler call
-                        #[cfg(not(target_arch = "wasm32"))]
-                        #[allow(clippy::used_underscore_binding)]
-                        let continuation_ctx = req
-                            ._meta
-                            .as_ref()
-                            .and_then(|m| m._task_id.clone())
-                            .map(|task_id| (task_id, req.name.clone()));
-
-                        match self
-                            .handle_call_tool(req, auth_context.clone(), protocol_context)
-                            .await
-                        {
-                            Ok(outcome) => match outcome {
-                                #[cfg(not(target_arch = "wasm32"))]
-                                ToolCallOutcome::TaskCreated {
-                                    task_value,
-                                    on_created,
-                                } => {
-                                    // The shared unit re-extracts task_id + terminal
-                                    // result from task_value (single-source create path).
-                                    let (response, claim) = self
-                                        .build_task_created_response(
-                                            id,
-                                            task_value,
-                                            auth_context.as_ref(),
-                                            call_tool_era,
-                                            &on_created,
-                                        )
-                                        .await;
-                                    *dispatch_claim = claim;
-                                    response
-                                },
-                                ToolCallOutcome::Result(result) => {
-                                    // Fire-and-forget workflow continuation recording
-                                    #[cfg(not(target_arch = "wasm32"))]
-                                    if let (Some((task_id, tool_name)), Some(ref task_router)) =
-                                        (continuation_ctx, &self.task_router)
-                                    {
-                                        // Recording a continuation WRITES to a task
-                                        // record, so it needs a bound owner for the
-                                        // same reason minting one does. On v2's
-                                        // refuse row there is no owner to write
-                                        // under, and inventing one would file the
-                                        // continuation into a bucket the caller was
-                                        // just refused (T-114-37). Skip and warn
-                                        // rather than refuse the whole response:
-                                        // this path is ALREADY fire-and-forget, the
-                                        // tool has already run, and its result is
-                                        // returned unchanged below. Unreachable on
-                                        // v1, where the table never refuses.
-                                        match self.resolve_task_owner(
-                                            auth_context.as_ref(),
-                                            call_tool_era,
-                                        ) {
-                                            crate::server::task_dispatch::OwnerBinding::Owner(
-                                                owner_id,
-                                            ) => {
-                                                let tool_result_value =
-                                                    serde_json::to_value(&result)
-                                                        .unwrap_or_default();
-                                                if let Err(e) = task_router
-                                                    .handle_workflow_continuation(
-                                                        &task_id,
-                                                        &tool_name,
-                                                        tool_result_value,
-                                                        &owner_id,
-                                                    )
-                                                    .await
-                                                {
-                                                    tracing::warn!(
-                                                        "Workflow continuation recording failed for task {}: {}",
-                                                        task_id,
-                                                        e
-                                                    );
-                                                }
-                                            },
-                                            crate::server::task_dispatch::OwnerBinding::Refused => {
-                                                tracing::warn!(
-                                                    target: "mcp.tasks",
-                                                    task_id = %task_id,
-                                                    tool = %tool_name,
-                                                    "workflow continuation NOT recorded: an \
-                                                     unauthenticated caller on an auth-configured \
-                                                     server binds no v2 task owner"
-                                                );
-                                            },
-                                        }
-                                    }
-                                    Self::success_response(
-                                        id,
-                                        serde_json::to_value(result).unwrap(),
-                                    )
-                                },
-                            },
-                            Err(e) => Self::error_response(
-                                id,
-                                crate::types::protocol::error_codes::INTERNAL_ERROR,
-                                e.to_string(),
-                            ),
-                        }
-                    },
-                    ClientRequest::ListPrompts(req) => match self.handle_list_prompts(req).await {
-                        Ok(result) => {
-                            Self::success_response(id, serde_json::to_value(result).unwrap())
-                        },
-                        Err(e) => Self::error_response(
+                        self.call_tool_response(
                             id,
-                            crate::types::protocol::error_codes::INTERNAL_ERROR,
-                            e.to_string(),
-                        ),
+                            req,
+                            auth_context,
+                            protocol_context,
+                            dispatch_claim,
+                        )
+                        .await
                     },
-                    ClientRequest::GetPrompt(req) => {
-                        match self
-                            .handle_get_prompt(req, auth_context.clone(), protocol_context)
-                            .await
-                        {
-                            Ok(result) => {
-                                Self::success_response(id, serde_json::to_value(result).unwrap())
-                            },
-                            Err(e) => Self::error_response(
-                                id,
-                                crate::types::protocol::error_codes::INTERNAL_ERROR,
-                                e.to_string(),
-                            ),
-                        }
+                    ClientRequest::ListPrompts(req) => {
+                        Self::respond(id, self.handle_list_prompts(req).await)
                     },
-                    ClientRequest::ListResources(req) => {
-                        match self
-                            .handle_list_resources(req, auth_context.clone(), protocol_context)
-                            .await
-                        {
-                            Ok(result) => {
-                                Self::success_response(id, serde_json::to_value(result).unwrap())
-                            },
-                            Err(e) => Self::error_response(
-                                id,
-                                crate::types::protocol::error_codes::INTERNAL_ERROR,
-                                e.to_string(),
-                            ),
-                        }
-                    },
-                    ClientRequest::ReadResource(req) => {
-                        match self
-                            .handle_read_resource(req, auth_context.clone(), protocol_context)
-                            .await
-                        {
-                            Ok(result) => {
-                                Self::success_response(id, serde_json::to_value(result).unwrap())
-                            },
-                            Err(e) => Self::error_response(
-                                id,
-                                crate::types::protocol::error_codes::INTERNAL_ERROR,
-                                e.to_string(),
-                            ),
-                        }
-                    },
+                    ClientRequest::GetPrompt(req) => Self::respond(
+                        id,
+                        self.handle_get_prompt(req, auth_context.clone(), protocol_context)
+                            .await,
+                    ),
+                    ClientRequest::ListResources(req) => Self::respond(
+                        id,
+                        self.handle_list_resources(req, auth_context.clone(), protocol_context)
+                            .await,
+                    ),
+                    ClientRequest::ReadResource(req) => Self::respond(
+                        id,
+                        self.handle_read_resource(req, auth_context.clone(), protocol_context)
+                            .await,
+                    ),
                     ClientRequest::ListResourceTemplates(req) => {
-                        match self.handle_list_resource_templates(req).await {
-                            Ok(result) => {
-                                Self::success_response(id, serde_json::to_value(result).unwrap())
-                            },
-                            Err(e) => Self::error_response(
-                                id,
-                                crate::types::protocol::error_codes::INTERNAL_ERROR,
-                                e.to_string(),
-                            ),
-                        }
+                        Self::respond(id, self.handle_list_resource_templates(req).await)
                     },
                     // Task endpoint routing (TaskStore preferred, TaskRouter
                     // fallback) — delegated to the shared TaskDispatch unit so the

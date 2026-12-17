@@ -81,6 +81,9 @@ pub struct ServerCoreBuilder {
     sampling: Option<Arc<dyn SamplingHandler>>,
     auth_provider: Option<Arc<dyn AuthProvider>>,
     tool_authorizer: Option<Arc<dyn ToolAuthorizer>>,
+    /// The tool-access rule registered workflows hold; resolved by `build`.
+    #[cfg(not(target_arch = "wasm32"))]
+    workflow_tool_gate: super::auth::tool_gate::PendingToolGate,
     protocol_middleware: Arc<RwLock<EnhancedMiddlewareChain>>,
     #[cfg(not(target_arch = "wasm32"))]
     tool_middlewares: Vec<Arc<dyn ToolMiddleware>>,
@@ -178,6 +181,8 @@ impl ServerCoreBuilder {
             sampling: None,
             auth_provider: None,
             tool_authorizer: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            workflow_tool_gate: super::auth::tool_gate::PendingToolGate::default(),
             protocol_middleware: Arc::new(RwLock::new(EnhancedMiddlewareChain::new())),
             #[cfg(not(target_arch = "wasm32"))]
             tool_middlewares: Vec::new(),
@@ -1404,7 +1409,8 @@ impl ServerCoreBuilder {
             tool_registry,
             middleware_executor,
             self.resources.clone(),
-        );
+        )
+        .with_tool_gate(self.workflow_tool_gate.clone());
 
         // D-04a: apply the projected-skill prepend BEFORE the task wrap below,
         // so a `has_task_support` workflow inherits the setting through its
@@ -1588,6 +1594,13 @@ impl ServerCoreBuilder {
             &self.request_state_previous_keys,
             self.request_state_ttl,
         )?;
+
+        #[cfg(not(target_arch = "wasm32"))]
+        self.workflow_tool_gate
+            .resolve(super::auth::tool_gate::ToolGate::new(
+                self.auth_provider.clone(),
+                self.tool_authorizer.clone(),
+            ));
 
         let core = ServerCore::new(
             info,

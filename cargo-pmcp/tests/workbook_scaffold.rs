@@ -96,7 +96,7 @@ fn scaffold_emits_full_file_tree_including_embedded_bundle() {
         "emitted Cargo.toml must disable toolkit default features: {cargo}"
     );
     assert!(
-        effective.contains(r#"features = ["workbook-embedded", "http"]"#),
+        effective.contains(r#"features = ["workbook-embedded", "http""#),
         "emitted Cargo.toml must use workbook-embedded + http: {cargo}"
     );
     assert!(

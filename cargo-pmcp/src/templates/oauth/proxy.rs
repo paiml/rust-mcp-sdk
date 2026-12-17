@@ -465,7 +465,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-pmcp = {{ version = "0.3", features = ["full"] }}
+pmcp = {{ version = "2.27", features = ["full"] }}
 lambda_http = "0.14"
 tokio = {{ version = "1", features = ["full"] }}
 serde = {{ version = "1.0", features = ["derive"] }}

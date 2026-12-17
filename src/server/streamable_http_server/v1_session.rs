@@ -270,6 +270,7 @@ pub(crate) fn session_owned_by(
 
 /// The `404` for a session that does not exist, or is not the caller's.
 fn unknown_session() -> Response {
+    tracing::info!(target: "mcp.auth", check = "session", decision = "refused", reason = "unknown, or not the caller's");
     create_error_response(
         StatusCode::NOT_FOUND,
         error_codes::INVALID_REQUEST,

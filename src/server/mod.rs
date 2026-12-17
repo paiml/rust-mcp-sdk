@@ -573,6 +573,9 @@ pub struct Server {
     auth_provider: Option<Arc<dyn auth::AuthProvider>>,
     /// Tool authorizer for fine-grained access control
     tool_authorizer: Option<Arc<dyn auth::ToolAuthorizer>>,
+    /// Trust `X-PMCP-*` identity headers; see
+    /// [`ServerBuilder::trust_proxy_identity_headers`].
+    trust_proxy_identity_headers: bool,
     /// Tool middleware chain for cross-cutting concerns in tool execution
     #[cfg(not(target_arch = "wasm32"))]
     tool_middleware_chain: Arc<RwLock<tool_middleware::ToolMiddlewareChain>>,
@@ -840,6 +843,24 @@ impl Server {
     #[cfg(feature = "streamable-http")]
     pub fn http_middleware(&self) -> Option<Arc<http_middleware::ServerHttpMiddlewareChain>> {
         self.http_middleware.clone()
+    }
+
+    /// Trust the `X-PMCP-*` identity headers on an already-built server.
+    ///
+    /// The by-value spelling of
+    /// [`ServerBuilder::trust_proxy_identity_headers`], for a `Server` that some
+    /// other crate built. The same conditions apply.
+    #[must_use]
+    pub fn with_trusted_proxy_identity_headers(mut self) -> Self {
+        self.trust_proxy_identity_headers = true;
+        warn_proxy_identity_headers_trusted();
+        self
+    }
+
+    /// Whether `X-PMCP-*` identity headers establish the caller.
+    #[cfg(feature = "streamable-http")]
+    pub(crate) fn trusts_proxy_identity_headers(&self) -> bool {
+        self.trust_proxy_identity_headers
     }
 
     /// Get the authentication provider configured via `ServerBuilder`.
@@ -2494,15 +2515,18 @@ impl Server {
             auth_context // No auth provider, just use what was provided
         };
 
-        // Check tool authorization if tool authorizer is configured
-        if let (Some(auth_ctx), Some(authorizer)) = (&validated_auth_context, &self.tool_authorizer)
+        let gate = auth::tool_gate::ToolGate::new(
+            self.auth_provider.clone(),
+            self.tool_authorizer.clone(),
+        );
+        if !gate
+            .allows(validated_auth_context.as_ref(), tool_name)
+            .await?
         {
-            if !authorizer.can_access_tool(auth_ctx, tool_name).await? {
-                return Err(Error::protocol(
-                    crate::error::ErrorCode::AUTHENTICATION_REQUIRED,
-                    format!("Access denied for tool '{}'", tool_name),
-                ));
-            }
+            return Err(Error::protocol(
+                crate::error::ErrorCode::AUTHENTICATION_REQUIRED,
+                format!("Access denied for tool '{}'", tool_name),
+            ));
         }
 
         Ok(validated_auth_context)
@@ -3408,6 +3432,15 @@ pub trait McpServer {
     fn register(self, builder: ServerBuilder) -> ServerBuilder;
 }
 
+/// Say at startup that callers are whoever the proxy headers claim.
+#[cfg(not(target_arch = "wasm32"))]
+fn warn_proxy_identity_headers_trusted() {
+    tracing::warn!(
+        "X-PMCP-* identity headers are trusted: anyone who can reach this server \
+         without going through the proxy can claim any identity"
+    );
+}
+
 /// Builder for creating servers.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ServerBuilder {
@@ -3431,6 +3464,10 @@ pub struct ServerBuilder {
     auth_provider: Option<Arc<dyn auth::AuthProvider>>,
     /// Tool authorizer for fine-grained access control
     tool_authorizer: Option<Arc<dyn auth::ToolAuthorizer>>,
+    /// See [`Self::trust_proxy_identity_headers`].
+    trust_proxy_identity_headers: bool,
+    /// The tool-access rule registered workflows hold; resolved by `build`.
+    workflow_tool_gate: auth::tool_gate::PendingToolGate,
     /// Tool protection requirements to be applied at build time
     tool_protections: HashMap<String, Vec<String>>,
     /// Tool middleware chain for cross-cutting concerns
@@ -3555,6 +3592,8 @@ impl ServerBuilder {
             roots_manager: roots::RootsManager::new(),
             auth_provider: None,
             tool_authorizer: None,
+            trust_proxy_identity_headers: false,
+            workflow_tool_gate: auth::tool_gate::PendingToolGate::default(),
             tool_protections: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             tool_middlewares: Vec::new(),
@@ -4620,7 +4659,8 @@ impl ServerBuilder {
             tools,
             tool_handlers,
             self.resources.clone(),
-        );
+        )
+        .with_tool_gate(self.workflow_tool_gate.clone());
 
         // D-04a: honor the builder-level opt-in, read here at REGISTRATION time.
         let handler = handler.with_projected_skill_prepend(self.prepend_projected_skill);
@@ -5113,6 +5153,36 @@ impl ServerBuilder {
     /// [`Self::auth_provider`].
     pub fn auth_provider_arc(mut self, provider: Arc<dyn auth::AuthProvider>) -> Self {
         self.auth_provider = Some(provider);
+        self
+    }
+
+    /// Trust the `X-PMCP-*` identity headers a fronting proxy injects.
+    ///
+    /// **Off by default.** With it on, a request carrying `X-PMCP-User-Id` IS that
+    /// user, with whatever scopes, tenant and claims its other `X-PMCP-*` headers
+    /// name; nothing is verified. Enable it only when every request reaches the
+    /// server through a proxy that authenticates the caller and replaces any
+    /// `X-PMCP-*` headers the caller sent, and the server cannot be reached
+    /// directly.
+    ///
+    /// A configured [`Self::auth_provider`] takes precedence: the headers are then
+    /// ignored.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # fn main() -> pmcp::Result<()> {
+    /// let server = pmcp::Server::builder()
+    ///     .name("behind-mcp-proxy")
+    ///     .version("1.0.0")
+    ///     .trust_proxy_identity_headers()
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn trust_proxy_identity_headers(mut self) -> Self {
+        self.trust_proxy_identity_headers = true;
         self
     }
 
@@ -5759,6 +5829,14 @@ impl ServerBuilder {
         } else {
             self.tool_authorizer
         };
+        self.workflow_tool_gate
+            .resolve(auth::tool_gate::ToolGate::new(
+                self.auth_provider.clone(),
+                tool_authorizer.clone(),
+            ));
+        if self.trust_proxy_identity_headers {
+            warn_proxy_identity_headers_trusted();
+        }
 
         // Initialize tool middleware chain
         #[cfg(not(target_arch = "wasm32"))]
@@ -5945,6 +6023,7 @@ impl ServerBuilder {
             peer_handle: None,
             auth_provider: self.auth_provider,
             tool_authorizer,
+            trust_proxy_identity_headers: self.trust_proxy_identity_headers,
             #[cfg(not(target_arch = "wasm32"))]
             tool_middleware_chain,
             #[cfg(feature = "streamable-http")]

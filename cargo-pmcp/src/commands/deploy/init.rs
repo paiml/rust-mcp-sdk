@@ -333,73 +333,17 @@ impl InitCommand {
         }
 
         // Otherwise, check if this is a workspace
-        if let Some(workspace) = cargo_toml.get("workspace") {
-            if let Some(members) = workspace.get("members").and_then(|m| m.as_array()) {
-                // Priority 1: Look for *-server binaries in the workspace
-                for member in members {
-                    if let Some(member_str) = member.as_str() {
-                        if member_str.ends_with("-server") {
-                            // Extract server name from "crates/hello-server" -> "hello"
-                            // or "hello-server" -> "hello"
-                            let server_name = member_str
-                                .split('/')
-                                .last()
-                                .unwrap_or(member_str)
-                                .strip_suffix("-server")
-                                .unwrap_or(member_str);
-                            return Ok(server_name.to_string());
-                        }
-                    }
-                }
-
-                // Priority 2: Look for mcp-*-core packages (domain server pattern)
-                for member in members {
-                    if let Some(member_str) = member.as_str() {
-                        let name = member_str.split('/').last().unwrap_or(member_str);
-                        if name.starts_with("mcp-") && name.ends_with("-core") {
-                            // Extract server name from "mcp-arithmetics-core" -> "arithmetics"
-                            let server_name = name
-                                .strip_prefix("mcp-")
-                                .and_then(|s| s.strip_suffix("-core"))
-                                .unwrap_or(name);
-                            return Ok(server_name.to_string());
-                        }
-                    }
-                }
-
-                // Priority 3: Look for *-lambda packages and extract the base name
-                for member in members {
-                    if let Some(member_str) = member.as_str() {
-                        let name = member_str.split('/').last().unwrap_or(member_str);
-                        if name.ends_with("-lambda") && name != "server-common-lambda" {
-                            // Extract server name from "arithmetics-lambda" -> "arithmetics"
-                            let server_name = name.strip_suffix("-lambda").unwrap_or(name);
-                            return Ok(server_name.to_string());
-                        }
-                    }
-                }
-
-                // Priority 4: Skip common utility packages and find the first "real" package
-                for member in members {
-                    if let Some(member_str) = member.as_str() {
-                        let name = member_str.split('/').last().unwrap_or(member_str);
-                        // Skip common utility packages
-                        if name == "server-common" || name == "server-common-lambda" {
-                            continue;
-                        }
-                        return Ok(name.to_string());
-                    }
-                }
-
-                // Fallback: use the first member
-                if let Some(first) = members.first().and_then(|m| m.as_str()) {
-                    let name = first.split('/').last().unwrap_or(first);
-                    return Ok(name.to_string());
-                }
-            }
-        }
-
-        anyhow::bail!("Could not find package name or workspace members in Cargo.toml")
+        let members = cargo_toml
+            .get("workspace")
+            .and_then(|workspace| workspace.get("members"))
+            .and_then(|members| members.as_array());
+        let members: Vec<&str> = members
+            .into_iter()
+            .flatten()
+            .filter_map(|member| member.as_str())
+            .collect();
+        server_name_from_members(&members)
+            .context("Could not find package name or workspace members in Cargo.toml")
     }
 
     /// `true` when OAuth flags (`--oauth cognito`, `--oauth-shared`) were given.
@@ -1192,15 +1136,12 @@ export class McpServerStack extends cdk.Stack {{
         let workspace_toml_str = std::fs::read_to_string(&workspace_cargo)?;
         let workspace_toml: toml::Value = toml::from_str(&workspace_toml_str)?;
 
-        // Extract pmcp dependency from workspace.dependencies
-        let pmcp_dep = workspace_toml
+        // The wrapper inherits pmcp from workspace.dependencies
+        workspace_toml
             .get("workspace")
             .and_then(|w| w.get("dependencies"))
             .and_then(|d| d.get("pmcp"))
             .ok_or_else(|| anyhow::anyhow!("pmcp dependency not found in workspace"))?;
-
-        // Convert to TOML string
-        let _pmcp_dep_str = toml::to_string(&pmcp_dep)?.trim().to_string();
 
         // Auto-detect workspace directory structure (core-workspace vs crates)
         let core_workspace_dir = if self.project_root.join("core-workspace").exists() {
@@ -1303,6 +1244,22 @@ anyhow = "1"
 
         std::fs::write(lambda_server_dir.join("Cargo.toml"), cargo_toml)?;
 
+        // Only the pmcp-run stack has no public endpoint of its own: every
+        // request comes through the platform's proxy, which strips and then
+        // sets the `X-PMCP-*` identity headers. Anywhere else the client is
+        // the one setting them.
+        let behind_trusted_proxy = self.target_type == "pmcp-run";
+        let trust_identity = if behind_trusted_proxy {
+            "\n        // pmcp.run's proxy is the only caller and it vets these headers.\n        // Needs pmcp 2.27 or later.\n        .map(pmcp::Server::with_trusted_proxy_identity_headers)"
+        } else {
+            ""
+        };
+        let drop_identity = if behind_trusted_proxy {
+            ""
+        } else {
+            "\n            // Identity headers are for a trusted proxy to set, never the client.\n            if name.as_str().to_ascii_lowercase().starts_with(\"x-pmcp-\") { continue; }"
+        };
+
         // Create main.rs with Lambda runtime wrapper
         let main_rs = format!(
             r#"//! Lambda wrapper for {server_name} MCP Server
@@ -1322,7 +1279,7 @@ static HTTP: OnceCell<Client> = OnceCell::new();
 
 /// Build the MCP server
 async fn build_server() -> pmcp::Result<pmcp::Server> {{
-    mcp_{server_name_underscore}_core::build_{server_name_underscore}_server()
+    mcp_{server_name_underscore}_core::build_{server_name_underscore}_server(){trust_identity}
 }}
 
 /// Start the HTTP server in the background and return the bound address
@@ -1445,7 +1402,7 @@ async fn handler(event: Request) -> Result<Response<Body>, Error> {{
     // Copy headers
     for (name, value) in event.headers() {{
         if let Ok(val) = value.to_str() {{
-            if name.as_str().eq_ignore_ascii_case("host") {{ continue; }}
+            if name.as_str().eq_ignore_ascii_case("host") {{ continue; }}{drop_identity}
             req = req.header(name.as_str(), val);
         }}
     }}
@@ -2094,6 +2051,39 @@ export class McpServerStack extends cdk.Stack {{
 
         Ok(())
     }
+}
+
+/// The server a workspace holds, read off its member paths. The first rule that
+/// any member satisfies wins.
+fn server_name_from_members(members: &[&str]) -> Option<String> {
+    let names = || {
+        members
+            .iter()
+            .map(|member| member.rsplit('/').next().unwrap_or(member))
+    };
+    // "crates/hello-server" -> "hello"
+    let server = || names().find_map(|name| name.strip_suffix("-server"));
+    // "mcp-arithmetics-core" -> "arithmetics" (domain server pattern)
+    let core = || {
+        let name = names().find(|name| name.starts_with("mcp-") && name.ends_with("-core"))?;
+        let inner = name.strip_prefix("mcp-")?.strip_suffix("-core");
+        Some(inner.unwrap_or(name))
+    };
+    // "arithmetics-lambda" -> "arithmetics"
+    let lambda = || {
+        names()
+            .filter(|name| *name != "server-common-lambda")
+            .find_map(|name| name.strip_suffix("-lambda"))
+    };
+    let not_a_utility =
+        || names().find(|name| !matches!(*name, "server-common" | "server-common-lambda"));
+
+    server()
+        .or_else(core)
+        .or_else(lambda)
+        .or_else(not_a_utility)
+        .or_else(|| names().next())
+        .map(str::to_string)
 }
 
 /// The `memorySize:` the `aws-lambda` scaffold renders for the MCP function
@@ -3116,6 +3106,31 @@ actions = [\"read\"]
             .create_lambda_wrapper("forecast-coach")
             .expect("the root package is the wrapper");
         assert!(!tmp.path().join("forecast-coach-lambda").exists());
+    }
+
+    /// Identity headers reach the server only from pmcp.run's proxy.
+    #[test]
+    fn lambda_wrapper_drops_identity_headers_except_behind_pmcp_run() {
+        for (target, trusted) in [("aws-lambda", false), ("pmcp-run", true)] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            std::fs::write(
+                tmp.path().join("Cargo.toml"),
+                "[package]\nname = \"acme\"\nversion = \"0.1.0\"\n[workspace]\n[workspace.dependencies]\npmcp = \"2.27\"\n",
+            )
+            .expect("workspace manifest");
+            std::fs::create_dir(tmp.path().join("src")).expect("src");
+            std::fs::write(tmp.path().join("src/lib.rs"), "").expect("lib.rs");
+            init(tmp.path(), target)
+                .create_lambda_wrapper("acme")
+                .expect("wrapper");
+            let main = std::fs::read_to_string(tmp.path().join("acme-lambda/src/main.rs"))
+                .expect("main.rs");
+            assert_eq!(main.contains(r#"starts_with("x-pmcp-")"#), !trusted);
+            assert_eq!(
+                main.contains("with_trusted_proxy_identity_headers"),
+                trusted
+            );
+        }
     }
 
     #[test]

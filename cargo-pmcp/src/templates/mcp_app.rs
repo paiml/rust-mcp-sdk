@@ -350,11 +350,11 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-pmcp = {{ version = "1.10", features = ["mcp-apps"] }}
+pmcp = {{ version = "2.27", features = ["mcp-apps", "schema-generation", "streamable-http"] }}
 tokio = {{ version = "1", features = ["full"] }}
 serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
-schemars = "0.8"
+schemars = "1"
 async-trait = "0.1"
 tracing-subscriber = "0.3"
 "#
@@ -998,8 +998,8 @@ mod tests {
     fn test_generate_cargo_toml_contains_name() {
         let toml = generate_cargo_toml("my-app");
         assert!(toml.contains(r#"name = "my-app""#));
-        assert!(toml.contains(r#"pmcp = { version = "1.10""#));
-        assert!(toml.contains(r#"features = ["mcp-apps"]"#));
+        assert!(toml.contains(r#"pmcp = { version = "2.27""#));
+        assert!(toml.contains(r#"features = ["mcp-apps""#));
     }
 
     #[test]

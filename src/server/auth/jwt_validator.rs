@@ -163,15 +163,13 @@ impl JwtValidator {
     /// Create a new JWT validator with custom cache TTL.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_cache_ttl(cache_ttl: Duration) -> Self {
-        Self {
-            #[cfg(feature = "jwt-auth")]
-            jwks_cache: Arc::new(RwLock::new(HashMap::new())),
-            http_client: reqwest::Client::builder()
+        Self::with_http_client(
+            reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
                 .build()
                 .expect("Failed to create HTTP client"),
             cache_ttl,
-        }
+        )
     }
 
     /// Create a validator with a custom HTTP client.
@@ -179,6 +177,8 @@ impl JwtValidator {
     /// Useful for testing or when you need custom HTTP settings.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_http_client(http_client: reqwest::Client, cache_ttl: Duration) -> Self {
+        #[cfg(feature = "jwt-auth")]
+        super::jwt_verify::install_crypto_provider();
         Self {
             #[cfg(feature = "jwt-auth")]
             jwks_cache: Arc::new(RwLock::new(HashMap::new())),
@@ -208,7 +208,10 @@ impl JwtValidator {
     /// - Token format is invalid
     /// - Signature verification fails
     /// - Token is expired
-    /// - Issuer or audience doesn't match
+    /// - `iss` is missing or is not the configured issuer
+    /// - `aud` does not contain the configured audience. An AWS Cognito access
+    ///   token carries no `aud`; its `client_id` is compared instead
+    /// - The configured audience is empty
     /// - JWKS cannot be fetched
     ///
     /// # Example
@@ -220,10 +223,14 @@ impl JwtValidator {
     /// ```
     #[cfg(all(not(target_arch = "wasm32"), feature = "jwt-auth"))]
     pub async fn validate(&self, token: &str, config: &ValidationConfig) -> Result<AuthContext> {
-        use jsonwebtoken::{decode, decode_header, Algorithm, Validation};
+        use super::jwt_verify::{require_audience, verify};
+
+        // Before any network fetch: without an audience every token the issuer
+        // ever signed, for any application, would be accepted.
+        require_audience(&config.audience)?;
 
         // 1. Decode header to get key ID
-        let header = decode_header(token).map_err(|e| {
+        let header = jsonwebtoken::decode_header(token).map_err(|e| {
             Error::protocol(
                 ErrorCode::AUTHENTICATION_REQUIRED,
                 format!("Invalid token header: {}", e),
@@ -240,44 +247,34 @@ impl JwtValidator {
         // 2. Get the signing key (from cache or fetch)
         let key = self.get_key(&config.jwks_uri, &kid).await?;
 
-        // 3. Build validation rules
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_issuer(&[&config.issuer]);
-        validation.set_audience(&[&config.audience]);
-        validation.leeway = config.leeway_seconds;
+        // 3. Verify the signature, lifetime, issuer and audience
+        let token_claims = verify(
+            token,
+            &key,
+            &config.issuer,
+            &config.audience,
+            config.leeway_seconds,
+        )?;
 
-        // 4. Decode and verify token
-        let token_data = decode::<serde_json::Value>(token, &key, &validation).map_err(|e| {
-            let msg = match e.kind() {
-                jsonwebtoken::errors::ErrorKind::ExpiredSignature => "Token expired",
-                jsonwebtoken::errors::ErrorKind::InvalidIssuer => "Invalid issuer",
-                jsonwebtoken::errors::ErrorKind::InvalidAudience => "Invalid audience",
-                jsonwebtoken::errors::ErrorKind::InvalidSignature => "Invalid signature",
-                jsonwebtoken::errors::ErrorKind::ImmatureSignature => "Token not yet valid",
-                _ => "Token validation failed",
-            };
-            Error::protocol(ErrorCode::AUTHENTICATION_REQUIRED, msg)
-        })?;
-
-        // 5. Validate token_use if required (Cognito-specific)
+        // 4. Validate token_use if required (Cognito-specific)
         if let Some(ref required_use) = config.required_token_use {
-            if let Some(token_use) = token_data.claims.get("token_use").and_then(|v| v.as_str()) {
-                if token_use != required_use {
-                    return Err(Error::protocol(
-                        ErrorCode::AUTHENTICATION_REQUIRED,
-                        format!(
-                            "Invalid token_use: expected {}, got {}",
-                            required_use, token_use
-                        ),
-                    ));
-                }
+            let token_use = token_claims.get("token_use").and_then(|v| v.as_str());
+            if token_use != Some(required_use.as_str()) {
+                return Err(Error::protocol(
+                    ErrorCode::AUTHENTICATION_REQUIRED,
+                    format!(
+                        "Invalid token_use: expected {}, got {}",
+                        required_use,
+                        token_use.unwrap_or("none")
+                    ),
+                ));
             }
         }
 
-        // 6. Normalize claims using mappings
-        let normalized_claims = config.claim_mappings.normalize_claims(&token_data.claims);
+        // 5. Normalize claims using mappings
+        let normalized_claims = config.claim_mappings.normalize_claims(&token_claims);
 
-        // 7. Extract subject (required)
+        // 6. Extract subject (required)
         let subject = normalized_claims
             .get("sub")
             .and_then(|v| v.as_str())
@@ -291,20 +288,19 @@ impl JwtValidator {
             ));
         }
 
-        // 8. Extract scopes
-        let scopes = parse_scopes(&token_data.claims);
+        // 7. Extract scopes
+        let scopes = parse_scopes(&token_claims);
 
-        // 9. Extract optional fields
-        let client_id = token_data
-            .claims
+        // 8. Extract optional fields
+        let client_id = token_claims
             .get("azp")
-            .or_else(|| token_data.claims.get("client_id"))
+            .or_else(|| token_claims.get("client_id"))
             .and_then(|v| v.as_str())
             .map(String::from);
 
-        let expires_at = token_data.claims.get("exp").and_then(|v| v.as_u64());
+        let expires_at = token_claims.get("exp").and_then(|v| v.as_u64());
 
-        // 10. Build AuthContext
+        // 9. Build AuthContext
         Ok(AuthContext {
             subject,
             scopes,

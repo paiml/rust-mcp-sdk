@@ -116,23 +116,15 @@ impl JwtValidator {
     ///
     /// # Errors
     ///
-    /// Returns an error if the JWKS cannot be fetched or parsed.
+    /// Returns an error if the configured audience is empty, or if the JWKS
+    /// cannot be fetched or parsed.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn new(config: JwtValidatorConfig) -> Result<Self> {
-        let ttl = config.cache_ttl();
-        let validator = Self {
-            config,
-            jwks: Arc::new(RwLock::new(CachedJwks::new(ttl))),
-            http_client: reqwest::Client::builder()
-                .timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|e| Error::internal(format!("Failed to create HTTP client: {}", e)))?,
-        };
-
-        // Fetch JWKS on startup
-        validator.refresh_keys_internal().await?;
-
-        Ok(validator)
+        let http_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| Error::internal(format!("Failed to create HTTP client: {}", e)))?;
+        Self::with_client(config, http_client).await
     }
 
     /// Create a validator from an existing reqwest client.
@@ -141,6 +133,11 @@ impl JwtValidator {
         config: JwtValidatorConfig,
         http_client: reqwest::Client,
     ) -> Result<Self> {
+        #[cfg(feature = "jwt-auth")]
+        {
+            super::jwt_verify::require_audience(&config.audience)?;
+            super::jwt_verify::install_crypto_provider();
+        }
         let ttl = config.cache_ttl();
         let validator = Self {
             config,
@@ -237,10 +234,8 @@ impl JwtValidator {
     /// Validate a JWT and extract the auth context.
     #[cfg(all(not(target_arch = "wasm32"), feature = "jwt-auth"))]
     async fn validate_jwt(&self, token: &str) -> Result<AuthContext> {
-        use jsonwebtoken::{decode, decode_header, Algorithm, Validation};
-
         // Decode header to get key ID
-        let header = decode_header(token).map_err(|e| {
+        let header = jsonwebtoken::decode_header(token).map_err(|e| {
             Error::protocol(
                 ErrorCode::AUTHENTICATION_REQUIRED,
                 format!("Invalid token header: {}", e),
@@ -276,29 +271,17 @@ impl JwtValidator {
             )
         })?;
 
-        // Build validation
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_issuer(&[&self.config.issuer]);
-        validation.set_audience(&[&self.config.audience]);
-        validation.leeway = self.config.leeway_seconds;
-
-        // Decode and verify token
-        let token_data = decode::<serde_json::Value>(token, &key, &validation).map_err(|e| {
-            let msg = match e.kind() {
-                jsonwebtoken::errors::ErrorKind::ExpiredSignature => "Token expired",
-                jsonwebtoken::errors::ErrorKind::InvalidIssuer => "Invalid issuer",
-                jsonwebtoken::errors::ErrorKind::InvalidAudience => "Invalid audience",
-                jsonwebtoken::errors::ErrorKind::InvalidSignature => "Invalid signature",
-                _ => "Token validation failed",
-            };
-            Error::protocol(ErrorCode::AUTHENTICATION_REQUIRED, msg)
-        })?;
+        // Verify the signature, lifetime, issuer and audience
+        let token_claims = super::jwt_verify::verify(
+            token,
+            &key,
+            &self.config.issuer,
+            &self.config.audience,
+            self.config.leeway_seconds,
+        )?;
 
         // Normalize claims using mappings
-        let normalized_claims = self
-            .config
-            .claim_mappings
-            .normalize_claims(&token_data.claims);
+        let normalized_claims = self.config.claim_mappings.normalize_claims(&token_claims);
 
         // Extract subject
         let subject = normalized_claims
@@ -306,20 +289,25 @@ impl JwtValidator {
             .and_then(|v| v.as_str())
             .unwrap_or_default()
             .to_string();
+        if subject.is_empty() {
+            return Err(Error::protocol(
+                ErrorCode::AUTHENTICATION_REQUIRED,
+                "Token missing subject claim",
+            ));
+        }
 
         // Extract scopes
-        let scopes = parse_scopes(&token_data.claims);
+        let scopes = parse_scopes(&token_claims);
 
         // Extract client ID
-        let client_id = token_data
-            .claims
+        let client_id = token_claims
             .get("azp")
-            .or_else(|| token_data.claims.get("client_id"))
+            .or_else(|| token_claims.get("client_id"))
             .and_then(|v| v.as_str())
             .map(String::from);
 
         // Extract expiration
-        let expires_at = token_data.claims.get("exp").and_then(|v| v.as_u64());
+        let expires_at = token_claims.get("exp").and_then(|v| v.as_u64());
 
         Ok(AuthContext {
             subject,

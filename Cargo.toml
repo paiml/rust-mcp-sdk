@@ -1,6 +1,6 @@
 [package]
 name = "pmcp"
-version = "2.26.0"
+version = "2.27.0"
 edition = "2021"
 authors = ["PAIML Team"]
 description = "High-quality Rust SDK for Model Context Protocol (MCP) with full TypeScript SDK compatibility"
@@ -139,7 +139,7 @@ parking_lot = "0.12"
 dashmap = "6.1"
 bytes = { version = "1.10", optional = true }
 futures = "0.3"
-pmcp-widget-utils = { path = "crates/pmcp-widget-utils", version = "0.1.0" }
+pmcp-widget-utils = { path = "crates/pmcp-widget-utils", version = "0.1.1" }
 futures-util = { version = "0.3", optional = true }
 futures-channel = { version = "0.3", optional = true }
 futures-locks = { version = "0.7", optional = true, default-features = false }
@@ -250,6 +250,7 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 [dev-dependencies]
 # Testing
 tempfile = "3.19"
+aws-lc-rs = "1"  # Consumers: tests/jwt_issuer_and_audience.rs, examples/s61_auth_jwt.rs (sign test tokens). Already in the graph through jsonwebtoken.
 proptest = "1.7"
 quickcheck = "1.0"
 quickcheck_macros = "1.1"
@@ -354,7 +355,7 @@ mcp-apps = []
 # `tests/v1_severability_tripwire.rs`, and D-09 wires coverage through a dedicated
 # `make test-skills` leg instead.
 skills = ["dep:serde_yaml"]
-jwt-auth = ["http-client", "dep:jsonwebtoken"]
+jwt-auth = ["http-client", "dep:jsonwebtoken", "jsonwebtoken/aws_lc_rs"]
 http-client = ["dep:reqwest"]
 logging = ["dep:tracing-subscriber"]
 oauth = ["http-client", "dep:webbrowser", "dep:dirs", "dep:rand"]

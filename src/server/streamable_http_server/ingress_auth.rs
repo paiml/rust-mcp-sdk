@@ -8,6 +8,10 @@
 //! handle. A tool handler parked on a peer call holds the `Locked` server mutex
 //! for its whole duration, so a check that needed that mutex could never admit
 //! the response which releases the handler.
+//!
+//! Every decision is a `tracing` event with target `mcp.auth`: refusals at
+//! `info`, the rest at `debug`. An event never carries a credential, a session
+//! id, a subject, or the provider's own error text, which may quote one.
 
 // Why: this is a `pub(crate) mod`, so `pub(crate)` on its items is correct but
 // clippy's nursery `redundant_pub_crate` flags it. Same resolution as
@@ -31,6 +35,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(crate) struct AuthPolicy {
     provider: Option<Arc<dyn AuthProvider>>,
+    /// Consulted only when there is no provider.
+    trust_proxy_identity_headers: bool,
 }
 
 impl AuthPolicy {
@@ -40,16 +46,40 @@ impl AuthPolicy {
         headers: &HeaderMap,
     ) -> std::result::Result<Option<AuthContext>, String> {
         let Some(provider) = &self.provider else {
-            return Ok(extract_auth_from_proxy_headers(headers));
+            let caller = self
+                .trust_proxy_identity_headers
+                .then(|| extract_auth_from_proxy_headers(headers))
+                .flatten();
+            trace_admitted("proxy headers", caller.as_ref());
+            return Ok(caller);
         };
         let authorization = headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok());
-        provider
-            .validate_request(authorization)
-            .await
-            .map_err(|e| format!("Authentication failed: {e}"))
+        match provider.validate_request(authorization).await {
+            Ok(None) if provider.is_required() => {
+                tracing::info!(target: "mcp.auth", check = "identity", decision = "refused", reason = "credentials are required");
+                Err("Authentication failed: credentials are required".to_string())
+            },
+            Ok(caller) => {
+                trace_admitted("auth provider", caller.as_ref());
+                Ok(caller)
+            },
+            Err(e) => {
+                tracing::info!(target: "mcp.auth", check = "identity", decision = "refused", reason = "the provider rejected the credentials");
+                Err(format!("Authentication failed: {e}"))
+            },
+        }
     }
+}
+
+fn trace_admitted(source: &'static str, caller: Option<&AuthContext>) {
+    let decision = if caller.is_some() {
+        "identified"
+    } else {
+        "anonymous"
+    };
+    tracing::debug!(target: "mcp.auth", check = "identity", decision, source);
 }
 
 /// The server's auth policy, read through the server handle on first use.
@@ -60,6 +90,7 @@ async fn policy(state: &ServerState) -> &AuthPolicy {
             let server = state.server.get().await;
             AuthPolicy {
                 provider: server.get_auth_provider(),
+                trust_proxy_identity_headers: server.trusts_proxy_identity_headers(),
             }
         })
         .await

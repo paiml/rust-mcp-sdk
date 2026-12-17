@@ -3,7 +3,7 @@
 This document specifies the `X-PMCP-*` HTTP-header contract consumed by
 `pmcp::server::streamable_http_server::extract_auth_from_proxy_headers`. The
 function turns these proxy-forwarded headers into an `AuthContext` for every
-incoming MCP request.
+incoming MCP request, on servers that opt in (see "Trust model").
 
 The contract is implemented on the platform side by pmcp.run's `mcp-proxy`
 and on the SDK side by `src/server/streamable_http_server.rs`. It is
@@ -40,6 +40,14 @@ Defensive guards: a header with an empty suffix (`x-pmcp-claim-custom-`) or
 an empty value is dropped — no claim is inserted in either case.
 
 ## Trust model
+
+**Off by default since pmcp 2.27.0.** A server reads these headers only after
+`ServerBuilder::trust_proxy_identity_headers()`, or
+`Server::with_trusted_proxy_identity_headers()` on a built server. Without it
+the headers are ignored and callers are anonymous. Opt in only when every
+request must pass through a proxy that strips client-sent `x-pmcp-*` headers: a
+client that can reach the server directly can otherwise claim to be anyone. A
+configured auth provider always takes precedence over the headers.
 
 pmcp.run's `mcp-proxy` strips every inbound `x-pmcp-claim-custom-*` header
 from client requests **before** injecting its own platform-vetted values.
