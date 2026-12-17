@@ -72,6 +72,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "from another issuer",
             json!({"iss": "https://other.example", "aud": APP, "token_use": "access"}),
         ),
+        (
+            false,
+            "not valid until 2100",
+            json!({"iss": iss, "aud": APP, "token_use": "access", "nbf": 4_102_444_800_u64}),
+        ),
     ];
     for (legitimate, attempt, claims) in tokens {
         let token = issuer.sign(claims)?;

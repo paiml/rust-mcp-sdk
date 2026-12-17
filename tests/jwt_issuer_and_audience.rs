@@ -181,3 +181,19 @@ async fn an_empty_audience_is_refused_as_configuration() {
             .is_err());
     }
 }
+
+#[tokio::test]
+async fn a_token_is_refused_before_its_start_date() {
+    let issuer = Issuer::start().await;
+    let validator = JwtValidator::new(single_tenant(&issuer.jwks_uri, AUDIENCE))
+        .await
+        .unwrap();
+    let claims = |nbf: u64| json!({"iss": ISSUER, "aud": AUDIENCE, "nbf": nbf});
+
+    let started = issuer.token(claims(1_000_000_000));
+    validator.validate(&started).await.unwrap();
+
+    let in_2100 = issuer.token(claims(4_102_444_800));
+    let refusal = validator.validate(&in_2100).await.unwrap_err();
+    assert!(refusal.to_string().contains("not yet valid"), "{refusal}");
+}

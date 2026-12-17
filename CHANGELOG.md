@@ -53,6 +53,7 @@ change what a server accepts.
   token, which has no `aud`, is matched by its `client_id`.
 - An empty configured audience is refused, and so is a token with an empty `sub`.
 - A configured `token_use` must be present, not merely equal when present.
+- A token is refused before its `nbf` time. The claim used to be ignored.
 - `jwt-auth` selects the `aws_lc_rs` backend of `jsonwebtoken`. Without one, the
   first token panicked unless the application had chosen a backend itself.
 

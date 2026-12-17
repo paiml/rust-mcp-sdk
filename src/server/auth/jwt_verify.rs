@@ -41,6 +41,7 @@ pub(super) fn verify(
 
     let mut validation = Validation::new(Algorithm::RS256);
     validation.leeway = leeway_seconds;
+    validation.validate_nbf = true;
     // Issuer and audience are checked below: `jsonwebtoken` skips each one when
     // the token simply omits it.
     validation.validate_aud = false;
