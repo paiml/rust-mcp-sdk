@@ -1,6 +1,6 @@
 [package]
 name = "pmcp-workbook-server"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/paiml/rust-mcp-sdk"
@@ -26,7 +26,7 @@ name = "pmcp-workbook-server"
 path = "src/main.rs"
 
 [dependencies]
-pmcp = { version = "2.23.0", path = "../..", features = ["streamable-http"] }
+pmcp = { version = "2.27.0", path = "../..", features = ["streamable-http"] }
 # Why (D-02 / D-11): the binary depends ONLY on the toolkit, with the `workbook`
 # (NOT `workbook-embedded`) feature for the LocalDirSource boot surface plus the
 # `http` feature for the streamable-HTTP forward. It NEVER names
@@ -47,7 +47,7 @@ pmcp = { version = "2.23.0", path = "../..", features = ["streamable-http"] }
 # workspace enforces — which is the exact silent-weakening class this phase closes.
 # It forwards only `pmcp/schema-validation`, so it does not re-admit the JS engine
 # the purity gate keeps out of the served cone.
-pmcp-server-toolkit = { version = "0.4", path = "../pmcp-server-toolkit", default-features = false, features = ["workbook", "http", "input-validation"] }
+pmcp-server-toolkit = { version = "0.4.3", path = "../pmcp-server-toolkit", default-features = false, features = ["workbook", "http", "input-validation"] }
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tracing = "0.1"
