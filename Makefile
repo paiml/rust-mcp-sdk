@@ -3035,7 +3035,7 @@ PERF_ADDR ?= 127.0.0.1:8099
 perf:
 	@$(CARGO) bench --features full --bench auth_calls
 	@$(CARGO) bench -p mcp-e2e-tests --bench hostile_input
-	@set -e; rm -rf target/perf; trap 'kill $$pid 2>/dev/null' EXIT; \
+	@set -e; rm -rf target/perf; trap 'kill $$pid 2>/dev/null || true' EXIT; \
 	build() { $(CARGO) build --quiet --release "$$@" --message-format=json | jq -r 'select(.executable) | .executable'; }; \
 	server=$$(build --features full --example s63_perf_server); \
 	codemode=$$(build -p mcp-e2e-tests --example code_mode_perf_server); \

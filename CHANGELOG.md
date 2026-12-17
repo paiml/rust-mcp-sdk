@@ -31,7 +31,8 @@ change what a server accepts.
 - The server binaries compile pmcp in, so reinstall them: `pmcp-sql-server` and
   `pmcp-openapi-server` 0.4.3, `pmcp-workbook-server` 0.4.2, `pmcp-server` 0.2.7.
 - `pmcp-openapi-server` 0.4.3 names each caller by a digest of its token. It
-  used to give every caller the same subject, and so the same sessions.
+  used to give every caller the same subject, and so the same sessions. A client
+  that changes its token gets a 404 for its session and must initialize again.
 
 ### Security — identity and tool authorization
 
@@ -60,8 +61,8 @@ change what a server accepts.
 - A submitted script can no longer crash the process that validates or compiles
   it (`pmcp-code-mode` 0.7.5). Expressions and statements nested more than 200
   deep are refused, and so deep a SQL query cannot overflow the stack either. An
-  empty template literal, a non-ASCII `@returns` annotation and an oversized `toFixed()` argument used to
-  panic.
+  empty template literal, a non-ASCII `@returns` annotation and an oversized
+  `toFixed()` argument used to panic.
 
 ### Security — widgets and scaffolds
 

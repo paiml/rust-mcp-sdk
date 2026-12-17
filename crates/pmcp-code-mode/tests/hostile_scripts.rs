@@ -1,7 +1,9 @@
 //! Scripts that used to panic or abort the process must be refused or run.
 #![cfg(feature = "js-runtime")]
 
-use pmcp_code_mode::{JavaScriptValidator, PlanCompiler};
+use pmcp_code_mode::{
+    ExecutionConfig, JavaScriptValidator, MockHttpExecutor, PlanCompiler, PlanExecutor,
+};
 
 /// Nests each construct as deeply as the default 10,000 character limit allows.
 fn deep_scripts() -> Vec<(&'static str, String)> {
@@ -102,4 +104,45 @@ fn a_non_ascii_returns_annotation_is_read() {
     JavaScriptValidator::default()
         .validate("// @returns {éé}\nreturn 1;")
         .expect("validates");
+}
+
+/// The deepest scripts that still compile also run on a worker's stack.
+#[test]
+fn scripts_at_the_nesting_limit_run() {
+    let forms: [(&str, &str, &str, &str); 10] = [
+        ("sum", "", "a", "+a"),
+        ("member", "", "a", "?.b"),
+        ("not", "!", "a", ""),
+        ("parens", "(", "a", ")"),
+        ("array", "[", "a", "]"),
+        ("object", "{a:", "a", "}"),
+        ("template", "`${", "a", "}`"),
+        ("conditional", "a?a:", "a", ""),
+        ("call", "[a].map(b=>", "a", ")"),
+        ("if", "if(a){", "a;", "}"),
+    ];
+    for (name, open, middle, close) in forms {
+        on_worker_stack(move || {
+            let script = |n: usize| {
+                let nested = format!("{}{middle}{}", open.repeat(n), close.repeat(n));
+                match name {
+                    "if" => format!("const a = 1;{nested}return a;"),
+                    _ => format!("const a = 1;const x = {nested};return a;"),
+                }
+            };
+            let plan = (1..=200)
+                .rev()
+                .find_map(|n| Some((n, PlanCompiler::new().compile_code(&script(n)).ok()?)));
+            let (n, plan) = plan.unwrap_or_else(|| panic!("{name} never compiles"));
+            println!("{name}: {n}");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let http = MockHttpExecutor::new_dry_run();
+            let mut executor = PlanExecutor::new(http, ExecutionConfig::default());
+            // A script may fail; it may not overflow the stack.
+            let _ = runtime.block_on(executor.execute(&plan));
+        });
+    }
 }
