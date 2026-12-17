@@ -258,7 +258,7 @@ rstest = "0.26"
 mockall = "0.15"
 pretty_assertions = "1.4"
 test-case = "3.3"
-criterion = { version = "0.8", features = ["html_reports"] }
+criterion = { version = "0.8", features = ["html_reports", "async_tokio"] }
 insta = { version = "1.43", features = ["json", "redactions"] }
 mockito = "1.5.0"
 tokio-util = { version = "0.7", features = ["rt"] }
@@ -429,6 +429,11 @@ harness = false
 [[bench]]
 name = "simd_performance"
 harness = false
+
+[[bench]]
+name = "auth_calls"
+harness = false
+required-features = ["full"]
 
 [profile.release]
 codegen-units = 1
@@ -786,6 +791,31 @@ required-features = ["full"]
 [[example]]
 name = "s58_task_background_worker"
 path = "examples/s58_task_background_worker.rs"
+required-features = ["full"]
+
+[[example]]
+name = "s59_auth_sessions"
+path = "examples/s59_auth_sessions.rs"
+required-features = ["full"]
+
+[[example]]
+name = "s60_auth_proxy_identity"
+path = "examples/s60_auth_proxy_identity.rs"
+required-features = ["full"]
+
+[[example]]
+name = "s61_auth_jwt"
+path = "examples/s61_auth_jwt.rs"
+required-features = ["full"]
+
+[[example]]
+name = "s62_auth_tool_authorizer"
+path = "examples/s62_auth_tool_authorizer.rs"
+required-features = ["full"]
+
+[[example]]
+name = "s63_perf_server"
+path = "examples/s63_perf_server.rs"
 required-features = ["full"]
 
 [[example]]

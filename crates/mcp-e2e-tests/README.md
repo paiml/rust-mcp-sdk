@@ -9,8 +9,9 @@ End-to-end browser tests for MCP Apps widgets using chromiumoxide (Chrome DevToo
 | Chess | 10 | Board rendering, piece selection, valid moves, move execution, state persistence, new game, errors |
 | Map | 5 | Container render, city search, markers, count display, detail panel |
 | DataViz | 5 | Chart render, table populate, column headers, chart type switch, list_tables init |
+| Auth | 4 | Real pmcp servers attacked from a page: sessions, identity headers, JWTs, tool authorizer (driven by probar) |
 
-**Total: 20 E2E tests**
+**Total: 24 E2E tests**
 
 ## How It Works
 
@@ -29,6 +30,7 @@ just test-e2e
 just test-e2e-chess
 just test-e2e-map
 just test-e2e-dataviz
+just test-e2e-auth   # or `make auth-trace`, which adds the renacer syscall reports
 
 # Via cargo directly (must use single thread)
 cargo test -p mcp-e2e-tests -- --test-threads=1
@@ -42,3 +44,4 @@ cargo test -p mcp-e2e-tests -- --test-threads=1
 - `tests/chess.rs` — Chess widget test suite
 - `tests/map.rs` — Map widget test suite
 - `tests/dataviz.rs` — Data visualization widget test suite
+- `tests/auth.rs` — Authentication attacks, the browser counterpart of `examples/s59`..`s62`

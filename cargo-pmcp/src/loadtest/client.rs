@@ -171,11 +171,32 @@ impl McpClient {
         }
     }
 
+    /// The response in an event stream, past any notifications sent before it.
+    ///
+    /// `None` if `body` is JSON rather than a stream, or holds no response.
+    fn streamed_response(body: &[u8]) -> Option<String> {
+        if body.trim_ascii_start().starts_with(b"{") {
+            return None;
+        }
+        pmcp::shared::sse_parser::SseParser::new()
+            .feed(std::str::from_utf8(body).ok()?)
+            .into_iter()
+            .map(|event| event.data)
+            .find(|data| {
+                serde_json::from_str::<Value>(data).is_ok_and(|message| {
+                    message.get("result").is_some() || message.get("error").is_some()
+                })
+            })
+    }
+
     /// Parses a JSON-RPC response body.
     ///
     /// Returns the `result` field on success, or an [`McpError::JsonRpc`] if
-    /// the response contains an `error` object.
+    /// the response contains an `error` object. The body is JSON, or the event
+    /// stream a server may answer with instead.
     pub fn parse_response(body: &[u8]) -> Result<Value, McpError> {
+        let streamed = Self::streamed_response(body);
+        let body = streamed.as_deref().map_or(body, str::as_bytes);
         let parsed: Value = serde_json::from_slice(body).map_err(|e| McpError::Connection {
             message: format!("Invalid JSON response: {e}"),
         })?;
@@ -474,6 +495,26 @@ mod tests {
         assert_eq!(body["params"]["name"], "summarize");
         assert_eq!(body["params"]["arguments"]["text"], "hello");
         assert!(body["id"].is_u64());
+    }
+
+    /// A streamable HTTP server may answer a POST with an event stream.
+    #[test]
+    fn test_parse_response_from_event_stream() {
+        let notification = r#"data: {"jsonrpc":"2.0","method":"notifications/progress"}"#;
+        let stream =
+            |reply: &str| format!("{notification}\n\nid: 1\nevent: message\ndata: {reply}\n\n");
+
+        let ok = stream(r#"{"jsonrpc":"2.0","id":2,"result":{"content":[]}}"#);
+        let result = McpClient::parse_response(ok.as_bytes()).unwrap();
+        assert_eq!(result, json!({"content": []}));
+
+        let refused = stream(r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"no"}}"#);
+        let error = McpClient::parse_response(refused.as_bytes()).unwrap_err();
+        assert!(matches!(error, McpError::JsonRpc { code: -32603, .. }));
+
+        // A stream that never answered is an error, not a success.
+        let unanswered = format!("{notification}\n\n");
+        assert!(McpClient::parse_response(unanswered.as_bytes()).is_err());
     }
 
     #[test]

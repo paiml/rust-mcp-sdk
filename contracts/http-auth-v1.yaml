@@ -1,0 +1,176 @@
+name: http-auth
+version: "1.0.0"
+scope: >
+  Who may do what on a pmcp HTTP server: the bearer check on every verb, who owns
+  a session, whose identity headers are believed, which JWTs are accepted, and
+  which callers reach a tool. Out of scope: the OAuth authorization flows.
+status: active
+
+metadata:
+  version: "1.0.0"
+  kind: pattern
+  created: '2026-12-17'
+  last_modified: '2026-12-17'
+  author: PAIML Engineering
+  description: >
+    Authentication and authorization rules of the streamable HTTP server. The
+    tests named here drive live servers; examples s59..s62 probe the same rules
+    and the shapes below judge what they observed
+    (`make auth-contract`).
+  references:
+    - Model Context Protocol Specification, Authorization (2025-11-25)
+    - RFC 7519 (JSON Web Token), sections 4.1.1 and 4.1.3
+    - docs/proxy-contract.md
+
+equations:
+  every_verb_authenticates:
+    formula: "∀ r ∈ {POST, GET, DELETE}: provider.is_required() ∧ identity(r) = ∅ ⇒ status(r) = 401"
+    domain: HTTP requests to a server with an auth provider
+    codomain: HTTP status
+    invariants:
+      - a required provider that returns no identity refuses, as a failed token does
+      - a refused initialize mints no session
+    preconditions:
+      - an AuthProvider is configured
+    postconditions:
+      - no handler, stream, replay or session change happens before the check
+
+  session_belongs_to_opener:
+    formula: "∀ r, s: caller(r) ≠ opener(s) ⇒ status(r, s) = 404 ∧ replayed(r) ∩ events(s) = ∅"
+    domain: requests that name a session or a Last-Event-ID
+    codomain: HTTP status and replayed events
+    invariants:
+      - another caller's session looks the same as one that does not exist
+      - an unknown Last-Event-ID replays nothing
+    preconditions:
+      - the server keeps sessions
+    postconditions:
+      - the opener can still call, stream, resume and delete
+
+  proxy_identity_is_opt_in:
+    formula: "identity(r) = header_identity(r) ⇒ server.trusts_proxy ∧ provider = ∅"
+    domain: requests carrying X-PMCP-* headers
+    codomain: caller identity
+    invariants:
+      - without the opt-in, identity headers have no effect
+      - an auth provider outranks identity headers
+    preconditions:
+      - the request carries an X-PMCP-* header
+    postconditions:
+      - a client cannot choose its own identity
+
+  token_names_issuer_and_audience:
+    formula: "accepts(t) ⇒ iss(t) = issuer ∧ (audience ∈ aud(t) ∨ (aud(t) absent ∧ token_use(t) = access ∧ client_id(t) = audience))"
+    domain: JWTs presented to either JwtValidator, or to the Cognito and OIDC providers built on them
+    codomain: accepted or refused
+    invariants:
+      - a missing iss or aud is refused, not skipped
+      - a blank configured audience is a configuration error, never "any"
+    preconditions:
+      - the signature verifies and the token has not expired
+    postconditions:
+      - a token issued for another application is refused
+
+  authorizer_guards_every_route:
+    formula: "∀ route ∈ {direct, task, workflow}: runs(tool, caller, route) ∧ authorizer ≠ ∅ ⇒ authorizer.can_access_tool(caller, tool)"
+    domain: tool executions on a server with a ToolAuthorizer
+    codomain: run or refused
+    invariants:
+      - a caller with no identity is refused when an authorizer is configured
+      - registering a workflow before the authorizer changes nothing
+    preconditions:
+      - a ToolAuthorizer is configured
+    postconditions:
+      - the tool body does not run for a refused caller
+
+falsification_tests:
+  - id: FALSIFY-AUTH-001
+    rule: every_verb_authenticates
+    prediction: GET and DELETE without a token answer 401, and a tokenless POST opens no session
+    test: cargo test --features full --test http_ingress_auth
+    if_fails: anyone who can reach the port can read streams or end sessions
+  - id: FALSIFY-AUTH-002
+    rule: session_belongs_to_opener
+    prediction: a second signed-in user gets 404 on every verb and none of the first user's events
+    test: cargo test --features full --test http_ingress_auth a_session_is_unknown_to_everyone_but_its_opener
+    if_fails: one user can read, use or end another user's session
+  - id: FALSIFY-AUTH-003
+    rule: proxy_identity_is_opt_in
+    prediction: x-pmcp-user-id sent by a client does not reach the tool unless the server opted in
+    test: cargo test --features full --test tool_access_and_proxy_identity proxy_identity_headers_are_ignored_unless_trusted
+    if_fails: a client can name itself as any user
+  - id: FALSIFY-AUTH-004
+    rule: token_names_issuer_and_audience
+    prediction: a signed token that omits iss or aud, or names another, is refused by both validators
+    test: cargo test --features full --test jwt_issuer_and_audience
+    if_fails: a token issued for another application signs its holder in here
+  - id: FALSIFY-AUTH-005
+    rule: authorizer_guards_every_route
+    prediction: a refused caller's direct, task and workflow calls leave the tool's run count unchanged
+    test: cargo test --features full --test tool_access_and_proxy_identity the_authorizer_guards_direct_task_and_workflow_calls
+    if_fails: a route around the authorizer runs tools the caller may not use
+
+# SHACL Core shapes (pv's YAML dialect) over what the authentication examples
+# OBSERVED. `make auth-contract` runs examples s59..s62, which attack a live
+# server and write each decision as N-Triples, and judges the result with
+# `pv shape-validate`.
+
+shapes:
+  # A caller with no right to what it asked for was refused, every time.
+  - id: illegitimate-is-refused
+    targetClass: https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate
+    closed: true
+    properties:
+      - path: https://github.com/paiml/rust-mcp-sdk/auth#surface
+        minCount: 1
+        maxCount: 1
+      - path: https://github.com/paiml/rust-mcp-sdk/auth#decision
+        minCount: 1
+        maxCount: 1
+        in: [refused]
+
+  # Refusing everybody is not a fix: legitimate callers still got through.
+  - id: legitimate-is-granted
+    targetClass: https://github.com/paiml/rust-mcp-sdk/auth#Legitimate
+    closed: true
+    properties:
+      - path: https://github.com/paiml/rust-mcp-sdk/auth#surface
+        minCount: 1
+        maxCount: 1
+      - path: https://github.com/paiml/rust-mcp-sdk/auth#decision
+        minCount: 1
+        maxCount: 1
+        in: [granted]
+
+  # Every surface was probed both ways. A surface that is dropped, or added
+  # without being listed here, fails.
+  - id: every-surface-is-probed
+    targetClass: https://github.com/paiml/rust-mcp-sdk/auth#Run
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/session-post", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/session-get", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/session-replay", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/session-delete", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/proxy-headers", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/required-provider", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/jwt-single-tenant", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/jwt-multi-tenant", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/jwt-cognito", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/jwt-oidc", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/tool-direct", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/tool-task", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/tool-workflow", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/session-post", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/session-get", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/session-replay", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/session-delete", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/proxy-headers", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/required-provider", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/jwt-single-tenant", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/jwt-multi-tenant", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/jwt-cognito", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/jwt-oidc", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/tool-direct", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/tool-task", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/tool-workflow", minCount: 1}
