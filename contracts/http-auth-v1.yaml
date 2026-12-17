@@ -14,9 +14,9 @@ metadata:
   author: PAIML Engineering
   description: >
     Authentication and authorization rules of the streamable HTTP server. The
-    tests named here drive live servers; examples s59..s62 probe the same rules
-    and the shapes below judge what they observed
-    (`make auth-contract`).
+    tests named here drive live servers; examples s59..s62 and openapi_callers probe the
+    same rules and the shapes below judge what they observed
+    (`make security-contracts`).
   references:
     - Model Context Protocol Specification, Authorization (2025-11-25)
     - RFC 7519 (JSON Web Token), sections 4.1.1 and 4.1.3
@@ -42,6 +42,8 @@ equations:
     invariants:
       - another caller's session looks the same as one that does not exist
       - an unknown Last-Event-ID replays nothing
+      - a server without sessions opens no stream for a session id
+      - a server that forwards tokens unverified tells callers apart by token
     preconditions:
       - the server keeps sessions
     postconditions:
@@ -78,6 +80,7 @@ equations:
     invariants:
       - a caller with no identity is refused when an authorizer is configured
       - registering a workflow before the authorizer changes nothing
+      - a workflow handler built by hand is guarded by the server it runs in
     preconditions:
       - a ToolAuthorizer is configured
     postconditions:
@@ -111,7 +114,7 @@ falsification_tests:
     if_fails: a route around the authorizer runs tools the caller may not use
 
 # SHACL Core shapes (pv's YAML dialect) over what the authentication examples
-# OBSERVED. `make auth-contract` runs examples s59..s62, which attack a live
+# OBSERVED. `make security-contracts` runs the examples, which attack a live
 # server and write each decision as N-Triples, and judges the result with
 # `pv shape-validate`.
 
@@ -152,6 +155,8 @@ shapes:
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/session-get", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/session-replay", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/session-delete", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/stateless-get", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/openapi-session", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/proxy-headers", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/required-provider", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/jwt-single-tenant", minCount: 1}
@@ -161,10 +166,13 @@ shapes:
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/tool-direct", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/tool-task", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/tool-workflow", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/tool-workflow-by-hand", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/session-post", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/session-get", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/session-replay", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/session-delete", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/stateless-get", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/openapi-session", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/proxy-headers", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/required-provider", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/jwt-single-tenant", minCount: 1}
@@ -174,3 +182,4 @@ shapes:
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/tool-direct", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/tool-task", minCount: 1}
       - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/tool-workflow", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/tool-workflow-by-hand", minCount: 1}

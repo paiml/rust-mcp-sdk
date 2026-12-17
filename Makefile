@@ -2968,21 +2968,31 @@ help:
 gate-truth-test:
 	bash scripts/gate-truth-test.sh
 
-# Authentication contract (contracts/http-auth-v1.yaml). Runs the four examples
-# that attack a live server, judges what they observed against the SHACL shapes,
-# then proves the shapes can fail by turning refusals into grants and by
-# dropping one surface. Needs `pv` (cargo install aprender-contracts-cli).
-AUTH_EXAMPLES := s59_auth_sessions s60_auth_proxy_identity s61_auth_jwt s62_auth_tool_authorizer
+# Security contracts. Runs the examples that attack live servers, judges what
+# they observed against the SHACL shapes of their contract, then proves the
+# shapes can fail by turning refusals into grants and by dropping one surface.
+# Needs `pv` (cargo install aprender-contracts-cli).
+AUTH_EXAMPLES := s59_auth_sessions s60_auth_proxy_identity s61_auth_jwt s62_auth_tool_authorizer openapi_callers
+INPUT_EXAMPLES := hostile_scripts hostile_widgets
+# Where an example lives, as cargo flags.
+EXAMPLE_FLAGS = $(if $(wildcard examples/$(1).rs),--features full,-p mcp-e2e-tests) --example $(1)
 
-.PHONY: auth-contract
-auth-contract:
-	@echo "$(BLUE)Judging authentication evidence against contracts/http-auth-v1.yaml...$(NC)"
+.PHONY: security-contracts auth-contract input-contract
+security-contracts: auth-contract input-contract
+
+auth-contract: CONTRACT := contracts/http-auth-v1.yaml
+auth-contract: DROPPED := session-replay
+auth-contract: EVIDENCE := $(AUTH_EXAMPLES)
+input-contract: CONTRACT := contracts/hostile-input-v1.yaml
+input-contract: DROPPED := widget-link
+input-contract: EVIDENCE := $(INPUT_EXAMPLES)
+
+auth-contract input-contract:
+	@echo "$(BLUE)Judging evidence against $(CONTRACT)...$(NC)"
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
-	pv validate contracts/http-auth-v1.yaml; \
-	sed -n '/^shapes:/,$$p' contracts/http-auth-v1.yaml > "$$dir/shapes.yaml"; \
-	for example in $(AUTH_EXAMPLES); do \
-	  AUTH_EVIDENCE="$$dir/$$example.part" $(CARGO) run --quiet --features full --example "$$example"; \
-	done; \
+	pv validate $(CONTRACT); \
+	sed -n '/^shapes:/,$$p' $(CONTRACT) > "$$dir/shapes.yaml"; \
+	$(foreach example,$(EVIDENCE),AUTH_EVIDENCE="$$dir/$(example).part" $(CARGO) run --quiet $(call EXAMPLE_FLAGS,$(example));) \
 	judge() { pv shape-validate --shapes "$$dir/shapes.yaml" "$$1"; }; \
 	must_refuse() { \
 	  status=0; judge "$$1" > "$$dir/out" 2>&1 || status=$$?; \
@@ -2992,39 +3002,54 @@ auth-contract:
 	judge "$$dir/evidence.nt"; \
 	sed 's/"refused"/"granted"/' "$$dir/evidence.nt" > "$$dir/leak.nt"; \
 	must_refuse "$$dir/leak.nt" "a leak"; \
-	grep -v 'session-replay' "$$dir/evidence.nt" > "$$dir/gap.nt"; \
+	grep -v '$(DROPPED)' "$$dir/evidence.nt" > "$$dir/gap.nt"; \
 	must_refuse "$$dir/gap.nt" "a surface nobody probed"
-	@echo "$(GREEN)✓ Authentication contract holds, and its shapes can fail$(NC)"
+	@echo "$(GREEN)✓ $(CONTRACT) holds, and its shapes can fail$(NC)"
 
-# Trace the authentication flow with renacer: each browser call with the decisions
-# the server made for it (chrome://tracing JSON), and the examples' system calls.
-.PHONY: auth-trace
-auth-trace:
-	@$(CARGO) test -p mcp-e2e-tests --test auth
+# Trace the attacks with renacer: each browser call with the decisions the server
+# made for it (chrome://tracing JSON), and the examples' system calls. No trace
+# of the widget attacks may show the secret file being opened by the server: it
+# is created once, by the example itself.
+.PHONY: security-trace auth-trace
+auth-trace: security-trace
+security-trace:
+	@$(CARGO) test -p mcp-e2e-tests --test auth --test hostile_input
 	@mkdir -p target/renacer-reports
-	@set -e; for example in $(AUTH_EXAMPLES); do \
-	  bin=$$($(CARGO) build --quiet --features full --example "$$example" --message-format=json | jq -r 'select(.executable) | .executable'); \
-	  out=target/renacer-reports/$$example.syscalls.txt; \
-	  renacer -f -c -- "$$bin" > "$$out" 2>&1 || { cat "$$out"; exit 1; }; \
-	done
+	@set -e; trace() { \
+	    bin=$$($(CARGO) build --quiet $$2 --message-format=json | jq -r 'select(.executable and (.target.kind == ["example"])) | .executable'); \
+	    out=target/renacer-reports/$$1.syscalls.txt; \
+	    renacer -f -c -- "$$bin" > "$$out" 2>&1 || { cat "$$out"; exit 1; }; \
+	  }; \
+	  $(foreach example,$(AUTH_EXAMPLES) $(INPUT_EXAMPLES),trace $(example) "$(call EXAMPLE_FLAGS,$(example))";) \
+	  renacer -f -e trace=openat -- "$$bin" > target/renacer-reports/hostile_widgets.opens.txt 2>&1; \
+	  opens=$$(grep -c 'secret.html' target/renacer-reports/hostile_widgets.opens.txt || true); \
+	  [ "$$opens" -eq 1 ] || { echo "$(RED)secret.html was opened $$opens times, expected once (its creation)$(NC)"; exit 1; }
 	@echo "$(GREEN)✓ Traces in target/renacer-reports$(NC)"
 
-# Measure what calls cost, in the library and against a live server, with and
-# without authentication. A measurement, not a gate: only an error in the load
-# test fails it. Reports: target/criterion, target/perf/.pmcp/reports.
+# Measure what calls cost, in the library and against live servers, with and
+# without authentication. A measurement, not a gate: only an error in a load
+# test fails it. Reports: target/criterion, target/perf/<server>/.pmcp/reports.
 PERF_ADDR ?= 127.0.0.1:8099
 
 .PHONY: perf
 perf:
 	@$(CARGO) bench --features full --bench auth_calls
-	@set -e; mkdir -p target/perf; rm -rf target/perf/.pmcp; \
+	@$(CARGO) bench -p mcp-e2e-tests --bench hostile_input
+	@set -e; rm -rf target/perf; trap 'kill $$pid 2>/dev/null' EXIT; \
 	build() { $(CARGO) build --quiet --release "$$@" --message-format=json | jq -r 'select(.executable) | .executable'; }; \
 	server=$$(build --features full --example s63_perf_server); \
+	codemode=$$(build -p mcp-e2e-tests --example code_mode_perf_server); \
 	client=$$(build -p cargo-pmcp --bin cargo-pmcp); \
-	config=$$PWD/benches/loadtest.toml; \
-	PERF_ADDR=$(PERF_ADDR) "$$server" & pid=$$!; trap 'kill $$pid' EXIT; \
-	sleep 1; kill -0 $$pid; \
-	( cd target/perf && "$$client" pmcp loadtest run http://$(PERF_ADDR) --config "$$config" --api-key alice ); \
-	jq -e '.metrics.success_count > 0 and .metrics.error_count == 0' target/perf/.pmcp/reports/*.json >/dev/null \
-	  || { echo "$(RED)the load test had errors, or no successful call$(NC)"; exit 1; }
+	load() { \
+	  mkdir -p "target/perf/$$1"; config=$$PWD/benches/$$2; shift 2; \
+	  env PERF_ADDR=$(PERF_ADDR) "$$@" & pid=$$!; sleep 1; kill -0 $$pid; \
+	  ( cd "$$dir" && "$$client" pmcp loadtest run http://$(PERF_ADDR) --config "$$config" --api-key alice ); \
+	  jq -e '.metrics.success_count > 0 and .metrics.error_count == 0' "$$dir"/.pmcp/reports/*.json >/dev/null \
+	    || { echo "$(RED)the load test had errors, or no successful call$(NC)"; exit 1; }; \
+	  kill $$pid; wait $$pid 2>/dev/null || true; \
+	}; \
+	dir=target/perf/sessions; load sessions loadtest.toml "$$server"; \
+	dir=target/perf/stateless; load stateless loadtest.toml PERF_STATELESS=1 "$$server"; \
+	dir=target/perf/openapi; load openapi loadtest-code-mode.toml "$$codemode"; \
+	dir=target/perf/sql; load sql loadtest-sql.toml PERF_SQL=1 "$$codemode"
 	@echo "$(GREEN)✓ Performance measured$(NC)"

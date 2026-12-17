@@ -14,6 +14,8 @@ mod auth_probe;
 mod auth_trace;
 #[path = "../../../examples/support/jwt_issuer.rs"]
 mod jwt_issuer;
+#[path = "../support/targets.rs"]
+mod targets;
 
 use async_trait::async_trait;
 use auth_probe::{NameIsToken, Vault};
@@ -27,10 +29,14 @@ use pmcp::server::auth::{AuthContext, AuthProvider, JwtValidator, TokenValidator
 use pmcp::server::streamable_http_server::{
     EventStore, InMemoryEventStore, StreamableHttpServerConfig,
 };
+use pmcp::server::workflow::{
+    SequentialWorkflow, ToolHandle, ToolInfo, WorkflowPromptHandler, WorkflowStep,
+};
 use pmcp::shared::TransportMessage;
 use pmcp::types::JSONRPCResponse;
-use pmcp::{Server, ServerBuilder};
+use pmcp::{Server, ServerBuilder, ToolHandler};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -62,6 +68,10 @@ async function call(url, method, headers, body) {
 /// The server under attack, with the app's page served beside it at `/app`.
 async fn serve(server: ServerBuilder, config: StreamableHttpServerConfig) -> pmcp::Result<String> {
     let server = server.name("e2e-auth").version("1.0.0").build()?;
+    serve_built(server, config).await
+}
+
+async fn serve_built(server: Server, config: StreamableHttpServerConfig) -> pmcp::Result<String> {
     let config = RouterConfig {
         server_config: config,
         ..Default::default()
@@ -271,6 +281,17 @@ async fn a_session_serves_only_the_user_who_opened_it() -> Outcome {
     assert_eq!(stream.status, 200);
     assert!(stream.body.contains("alice-secret"), "{stream:?}");
     assert_eq!(tab.call("DELETE", &signed_in, None).await?.status, 200);
+    // A server without sessions opens no stream for an id, whoever sends it.
+    let server = Server::builder()
+        .tool("vault", Vault::default())
+        .auth_provider(NameIsToken { required: true });
+    let url = serve(server, StreamableHttpServerConfig::stateless()).await?;
+    let mut stateless = Tab::open(&browser, &url, &decisions).await?;
+    let with_alices = json!({"authorization": "Bearer bob", "mcp-session-id": alice});
+    assert_eq!(stateless.call("GET", &with_alices, None).await?.status, 405);
+    assert_eq!(stateless.open_vault(&with_alices).await?.status, 200);
+    stateless.save_trace("stateless", &["Bearer", "alice", "bob"])?;
+
     tab.save_trace("sessions", &["Bearer", "alice", &alice, &bob])?;
     Ok(browser.close().await?)
 }
@@ -378,8 +399,22 @@ async fn only_a_token_for_this_app_opens_the_vault() -> Outcome {
 async fn the_authorizer_decides_who_opens_the_vault() -> Outcome {
     let (decisions, _recording) = Decisions::record();
     let vault = Vault::default();
+    let tool: Arc<dyn ToolHandler> = Arc::new(vault.clone());
+    let info = ToolInfo {
+        name: "vault".into(),
+        description: String::new(),
+        input_schema: json!({"type": "object"}),
+    };
+    let by_hand = WorkflowPromptHandler::new(
+        SequentialWorkflow::new("open", "open the vault")
+            .step(WorkflowStep::new("open", ToolHandle::new("vault")).bind("opened")),
+        HashMap::from([(Arc::from("vault"), info)]),
+        HashMap::from([(Arc::from("vault"), tool)]),
+        None,
+    );
     let server = Server::builder()
         .tool("vault", vault.clone())
+        .prompt("by-hand", by_hand)
         .auth_provider(NameIsToken { required: false })
         .tool_authorizer(OnlyAlice);
     let browser = chrome().await?;
@@ -389,14 +424,49 @@ async fn the_authorizer_decides_who_opens_the_vault() -> Outcome {
     tab.open_vault(&json!({})).await?;
     tab.open_vault(&json!({"authorization": "Bearer bob"}))
         .await?;
+    let by_hand = json!({"name": "by-hand", "arguments": {}});
+    tab.rpc(&json!({}), "prompts/get", by_hand.clone()).await?;
     assert_eq!(vault.runs(), 0, "a refused caller still ran the tool");
     let answer = tab
         .open_vault(&json!({"authorization": "Bearer alice"}))
         .await?;
     assert!(answer.body.contains("alice"), "{answer:?}");
     assert_eq!(vault.runs(), 1);
+    tab.rpc(
+        &json!({"authorization": "Bearer alice"}),
+        "prompts/get",
+        by_hand,
+    )
+    .await?;
+    assert_eq!(vault.runs(), 2);
     let trace = tab.save_trace("tool-authorizer", &["Bearer", "alice", "bob"])?;
-    assert_eq!(trace.matches("\"tool refused\"").count(), 2, "{trace}");
-    assert_eq!(trace.matches("\"tool granted\"").count(), 1, "{trace}");
+    assert_eq!(trace.matches("\"tool refused\"").count(), 3, "{trace}");
+    assert_eq!(trace.matches("\"tool granted\"").count(), 2, "{trace}");
+    Ok(browser.close().await?)
+}
+
+#[tokio::test]
+async fn openapi_callers_are_told_apart_by_their_token() -> Outcome {
+    let (decisions, _recording) = Decisions::record();
+    let browser = chrome().await?;
+    let server = targets::openapi_server().await?;
+    let url = serve_built(server, StreamableHttpServerConfig::default()).await?;
+    let mut tab = Tab::open(&browser, &url, &decisions).await?;
+
+    let alice = json!({"authorization": "Bearer alice-token"});
+    let session = tab.sign_in(&alice).await?.session.ok_or("no session")?;
+    for headers in [
+        json!({"authorization": "Bearer bob-token", "mcp-session-id": session}),
+        json!({"mcp-session-id": session}),
+    ] {
+        let answer = tab.rpc(&headers, "tools/list", json!({})).await?;
+        assert_eq!(answer.status, 404, "{answer:?}");
+        assert_eq!(tab.call("GET", &headers, None).await?.status, 404);
+        assert_eq!(tab.call("DELETE", &headers, None).await?.status, 404);
+    }
+    let alice = json!({"authorization": "Bearer alice-token", "mcp-session-id": session});
+    let answer = tab.rpc(&alice, "tools/list", json!({})).await?;
+    assert!(answer.body.contains("get_line"), "{answer:?}");
+    tab.save_trace("openapi-callers", &["Bearer", "alice-token", "bob-token"])?;
     Ok(browser.close().await?)
 }

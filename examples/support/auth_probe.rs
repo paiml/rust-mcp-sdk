@@ -1,10 +1,10 @@
-//! Shared by the `s59`..`s62` authentication examples: a live server to attack,
+//! Shared by the security examples: a live server to attack,
 //! an issuer that signs tokens, and a report of what each attempt achieved.
 //!
 //! Every attempt is a probe with an expected decision. An example exits 1 when
 //! any decision differs. With `AUTH_EVIDENCE=<file>` it also writes the OBSERVED
-//! decisions as N-Triples, which `contracts/http-auth-v1.yaml` judges
-//! (`make auth-contract`).
+//! decisions as N-Triples, which the shapes of a contract in `contracts/` judge
+//! (`make security-contracts`).
 
 // Each example uses a different part of this module.
 #![allow(dead_code)]

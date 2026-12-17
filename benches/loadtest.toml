@@ -6,6 +6,16 @@ timeout_ms = 5000
 
 [[scenario]]
 type = "tools/call"
-weight = 100
+weight = 60
 tool = "vault"
 arguments = {}
+
+[[scenario]]
+type = "prompts/get"
+weight = 20
+prompt = "open"
+
+[[scenario]]
+type = "resources/read"
+weight = 20
+uri = "ui://app/board"

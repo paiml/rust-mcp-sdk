@@ -97,5 +97,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let status = http.delete(&[ALICE, in_alices]).await?;
     report.must_grant("session-delete", "alice deletes her session", status == 200);
 
+    // Without sessions, the id that named alice's stream names nothing.
+    let server = Server::builder()
+        .name("auth-stateless")
+        .version("1.0.0")
+        .tool("vault", Vault::default())
+        .auth_provider(NameIsToken { required: true })
+        .build()?;
+    let http = Http::serve(server, StreamableHttpServerConfig::stateless()).await?;
+    let (status, _) = http.stream(&[BOB, in_alices]).await?;
+    report.must_refuse("stateless-get", "bob opens a stream by id", status == 200);
+    let (status, _) = http.open_vault(&[ALICE]).await?;
+    report.must_grant("stateless-get", "alice calls without one", status == 200);
+
     Ok(report.finish()?)
 }
