@@ -33,9 +33,9 @@ use crate::eval::{
     evaluate as shared_evaluate, is_truthy as shared_is_truthy,
     json_to_string_with_mode as shared_json_to_string_with_mode, JsonStringMode,
 };
+use crate::script_parser::{self, ParseFailure};
 use swc_common::{FileName, SourceMap};
 use swc_ecma_ast::*;
-use swc_ecma_parser::{lexer::Lexer, Parser, StringInput, Syntax};
 
 /// Internal control flow outcome from executing a single plan step.
 ///
@@ -762,17 +762,11 @@ impl PlanCompiler {
         let cm = SourceMap::default();
         let fm = cm.new_source_file(FileName::Anon.into(), code.to_string());
 
-        let lexer = Lexer::new(
-            Syntax::Es(Default::default()),
-            EsVersion::Es2022,
-            StringInput::from(&*fm),
-            None,
-        );
-
-        let mut parser = Parser::new_from(lexer);
-
-        let module = parser.parse_module().map_err(|e| {
-            CompileError::ParseError(format!("JavaScript parse error: {:?}", e.into_kind()))
+        let module = script_parser::parse(&fm).map_err(|failure| match failure {
+            ParseFailure::Syntax(message) => CompileError::ParseError(message),
+            ParseFailure::TooDeep => {
+                CompileError::UnsupportedExpression(script_parser::TOO_DEEP.into())
+            },
         })?;
 
         // Compile the parsed module
@@ -818,141 +812,19 @@ impl PlanCompiler {
     ) -> Result<(), CompileError> {
         match stmt {
             // Variable declaration: const x = ... or const { a, b } = ...
-            Stmt::Decl(Decl::Var(var_decl)) => {
-                for decl in &var_decl.decls {
-                    if let Some(init) = &decl.init {
-                        match &decl.name {
-                            Pat::Ident(ident) => {
-                                let var_name = ident.id.sym.to_string();
-                                self.compile_var_init(&var_name, init, steps)?;
-                            },
-                            Pat::Object(obj_pat) => {
-                                self.compile_object_destructuring(obj_pat, init, steps)?;
-                            },
-                            Pat::Array(arr_pat) => {
-                                self.compile_array_destructuring(arr_pat, init, steps)?;
-                            },
-                            _ => {
-                                return Err(CompileError::UnsupportedExpression(
-                                    "complex destructuring pattern".into(),
-                                ));
-                            },
-                        }
-                    }
-                }
-            },
+            Stmt::Decl(Decl::Var(var_decl)) => self.compile_var_decl(var_decl, steps),
 
             // Expression statement: await api.get(...), items.push(x), x = expr, etc.
-            Stmt::Expr(expr_stmt) => {
-                // Handle assignment expressions: `x = expr` or `x = await mcp.call(...)`
-                if let Expr::Assign(assign) = expr_stmt.expr.as_ref() {
-                    if assign.op == swc_ecma_ast::AssignOp::Assign {
-                        if let Some(ident) = assign.left.as_ident() {
-                            let var_name = ident.sym.to_string();
-                            self.compile_var_init(&var_name, &assign.right, steps)?;
-                            return Ok(());
-                        }
-                    }
-                }
-
-                let expr = self.compile_expr(&expr_stmt.expr)?;
-                match expr {
-                    // API calls at statement level are tracked as side effects
-                    ValueExpr::ApiCall { method, path, body } => {
-                        self.record_api_call(&method, &path);
-                        steps.push(PlanStep::ApiCall {
-                            result_var: "_".into(), // Discarded result
-                            method,
-                            path,
-                            body: body.map(|b| *b),
-                        });
-                    },
-                    // SDK calls at statement level (discarded result)
-                    ValueExpr::SdkCall { operation, args } => {
-                        steps.push(PlanStep::SdkCall {
-                            result_var: "_".into(), // Discarded result
-                            operation,
-                            args: args.map(|a| *a),
-                        });
-                    },
-                    // Mutating array methods (push, concat) as statements:
-                    // `items.push(x)` → assign the new array back to the variable
-                    ValueExpr::ArrayMethod {
-                        ref array,
-                        ref method,
-                    } if matches!(
-                        method,
-                        ArrayMethodCall::Push { .. } | ArrayMethodCall::Concat { .. }
-                    ) =>
-                    {
-                        if let ValueExpr::Variable(var_name) = array.as_ref() {
-                            steps.push(PlanStep::Assign {
-                                var: var_name.clone(),
-                                expr,
-                            });
-                        }
-                        // If array is not a simple variable (e.g., obj.arr.push(x)),
-                        // silently discard — same as before.
-                    },
-                    // Other expressions at statement level are discarded
-                    _ => {},
-                }
-            },
+            Stmt::Expr(expr_stmt) => self.compile_expr_statement(expr_stmt, steps),
 
             // If statement
-            Stmt::If(if_stmt) => {
-                let condition = self.compile_expr(&if_stmt.test)?;
-                let mut then_steps = Vec::new();
-                self.compile_statement(&if_stmt.cons, &mut then_steps)?;
-
-                let mut else_steps = Vec::new();
-                if let Some(alt) = &if_stmt.alt {
-                    self.compile_statement(alt, &mut else_steps)?;
-                }
-
-                steps.push(PlanStep::Conditional {
-                    condition,
-                    then_steps,
-                    else_steps,
-                });
-            },
+            Stmt::If(if_stmt) => self.compile_if_statement(if_stmt, steps),
 
             // For-of statement: for (const x of arr) { ... } or for (const { a, b } of arr) { ... }
-            Stmt::ForOf(for_of) => {
-                let (item_var, destructure_bindings) = match &for_of.left {
-                    ForHead::VarDecl(decl) => {
-                        if let Some(first) = decl.decls.first() {
-                            self.extract_loop_var(&first.name)?
-                        } else {
-                            return Err(CompileError::MissingVariableName);
-                        }
-                    },
-                    ForHead::Pat(pat) => self.extract_loop_var(pat)?,
-                    _ => return Err(CompileError::MissingVariableName),
-                };
-
-                let collection = self.compile_expr(&for_of.right)?;
-
-                // Check if collection is bounded (has .slice())
-                let max_iterations = self.extract_bound(&collection).unwrap_or(100);
-
-                let mut body = destructure_bindings;
-                self.compile_statement(&for_of.body, &mut body)?;
-
-                steps.push(PlanStep::BoundedLoop {
-                    item_var,
-                    collection,
-                    max_iterations,
-                    body,
-                });
-            },
+            Stmt::ForOf(for_of) => self.compile_for_of_statement(for_of, steps),
 
             // Block statement: { ... }
-            Stmt::Block(block) => {
-                for stmt in &block.stmts {
-                    self.compile_statement(stmt, steps)?;
-                }
-            },
+            Stmt::Block(block) => self.compile_block(block, steps),
 
             // Return statement
             Stmt::Return(ret) => {
@@ -962,115 +834,262 @@ impl PlanCompiler {
                     ValueExpr::Literal(JsonValue::Null)
                 };
                 steps.push(PlanStep::Return { value });
+                Ok(())
             },
 
             // Empty statement
-            Stmt::Empty(_) => {},
+            Stmt::Empty(_) => Ok(()),
 
             // Try/catch statement
-            Stmt::Try(try_stmt) => {
-                let mut try_steps = Vec::new();
-                for stmt in &try_stmt.block.stmts {
-                    self.compile_statement(stmt, &mut try_steps)?;
-                }
-
-                let (catch_var, catch_steps) = if let Some(handler) = &try_stmt.handler {
-                    let var_name = handler.param.as_ref().map(|p| match p {
-                        swc_ecma_ast::Pat::Ident(ident) => ident.sym.to_string(),
-                        _ => "error".to_string(),
-                    });
-                    let mut catch_stmts = Vec::new();
-                    for stmt in &handler.body.stmts {
-                        self.compile_statement(stmt, &mut catch_stmts)?;
-                    }
-                    (var_name, catch_stmts)
-                } else {
-                    (None, Vec::new())
-                };
-
-                let finally_steps = if let Some(finalizer) = &try_stmt.finalizer {
-                    let mut finally_stmts = Vec::new();
-                    for stmt in &finalizer.stmts {
-                        self.compile_statement(stmt, &mut finally_stmts)?;
-                    }
-                    finally_stmts
-                } else {
-                    Vec::new()
-                };
-
-                steps.push(PlanStep::TryCatch {
-                    try_steps,
-                    catch_var,
-                    catch_steps,
-                    finally_steps,
-                });
-            },
+            Stmt::Try(try_stmt) => self.compile_try_statement(try_stmt, steps),
 
             // Continue statement: skip to next loop iteration
             Stmt::Continue(_) => {
                 steps.push(PlanStep::Continue);
+                Ok(())
             },
 
             // Break statement: exit the current loop
             Stmt::Break(_) => {
                 steps.push(PlanStep::Break);
+                Ok(())
             },
 
-            Stmt::Decl(decl) => {
-                let msg = match decl {
-                    Decl::Fn(_) => "Function declarations are not supported. Use arrow functions inside array methods (.map, .filter) instead",
-                    Decl::Class(_) => "Class declarations are not supported",
-                    _ => "This declaration type is not supported",
-                };
-                return Err(CompileError::UnsupportedStatement(msg.into()));
-            },
-            Stmt::Switch(_) => {
-                return Err(CompileError::UnsupportedStatement(
-                    "'switch' statements are not supported. Use if/else if/else instead".into(),
-                ));
-            },
-            Stmt::Throw(_) => {
-                return Err(CompileError::UnsupportedStatement(
-                    "'throw' statements are not supported. Use try/catch for error handling".into(),
-                ));
-            },
-            Stmt::While(_) => {
-                return Err(CompileError::UnsupportedStatement(
-                    "'while' loops are not supported. Use for-of with .slice() instead: for (const item of array.slice(0, N)) { }".into(),
-                ));
-            },
-            Stmt::DoWhile(_) => {
-                return Err(CompileError::UnsupportedStatement(
-                    "'do-while' loops are not supported. Use for-of with .slice() instead: for (const item of array.slice(0, N)) { }".into(),
-                ));
-            },
-            Stmt::For(_) => {
-                return Err(CompileError::UnsupportedStatement(
-                    "'for(;;)' loops are not supported. Use for-of with .slice() instead: for (const item of array.slice(0, N)) { }".into(),
-                ));
-            },
-            Stmt::ForIn(_) => {
-                return Err(CompileError::UnsupportedStatement(
-                    "'for-in' loops are not supported. Use for-of with .slice() instead".into(),
-                ));
-            },
-            Stmt::Labeled(_) => {
-                return Err(CompileError::UnsupportedStatement(
-                    "Labeled statements are not supported".into(),
-                ));
-            },
-            Stmt::With(_) => {
-                return Err(CompileError::UnsupportedStatement(
-                    "'with' statements are not supported".into(),
-                ));
-            },
-            Stmt::Debugger(_) => {
-                return Err(CompileError::UnsupportedStatement(
-                    "'debugger' statements are not supported".into(),
-                ));
-            },
+            Stmt::Decl(decl) => Err(Self::unsupported_declaration(decl)),
+            Stmt::Switch(_) => Err(CompileError::UnsupportedStatement(
+                "'switch' statements are not supported. Use if/else if/else instead".into(),
+            )),
+            Stmt::Throw(_) => Err(CompileError::UnsupportedStatement(
+                "'throw' statements are not supported. Use try/catch for error handling".into(),
+            )),
+            Stmt::While(_) => Err(CompileError::UnsupportedStatement(
+                "'while' loops are not supported. Use for-of with .slice() instead: for (const item of array.slice(0, N)) { }".into(),
+            )),
+            Stmt::DoWhile(_) => Err(CompileError::UnsupportedStatement(
+                "'do-while' loops are not supported. Use for-of with .slice() instead: for (const item of array.slice(0, N)) { }".into(),
+            )),
+            Stmt::For(_) => Err(CompileError::UnsupportedStatement(
+                "'for(;;)' loops are not supported. Use for-of with .slice() instead: for (const item of array.slice(0, N)) { }".into(),
+            )),
+            Stmt::ForIn(_) => Err(CompileError::UnsupportedStatement(
+                "'for-in' loops are not supported. Use for-of with .slice() instead".into(),
+            )),
+            Stmt::Labeled(_) => Err(CompileError::UnsupportedStatement(
+                "Labeled statements are not supported".into(),
+            )),
+            Stmt::With(_) => Err(CompileError::UnsupportedStatement(
+                "'with' statements are not supported".into(),
+            )),
+            Stmt::Debugger(_) => Err(CompileError::UnsupportedStatement(
+                "'debugger' statements are not supported".into(),
+            )),
+        }
+    }
+
+    /// The refusal for a declaration other than `const`/`let`/`var`.
+    fn unsupported_declaration(decl: &Decl) -> CompileError {
+        let msg = match decl {
+            Decl::Fn(_) => "Function declarations are not supported. Use arrow functions inside array methods (.map, .filter) instead",
+            Decl::Class(_) => "Class declarations are not supported",
+            _ => "This declaration type is not supported",
+        };
+        CompileError::UnsupportedStatement(msg.into())
+    }
+
+    /// Compile the statements of a `{ ... }` block, in order, into `steps`.
+    fn compile_block(
+        &mut self,
+        block: &BlockStmt,
+        steps: &mut Vec<PlanStep>,
+    ) -> Result<(), CompileError> {
+        for stmt in &block.stmts {
+            self.compile_statement(stmt, steps)?;
+        }
+        Ok(())
+    }
+
+    /// Compile `const x = ...`, `const { a, b } = ...` or `const [a, b] = ...`.
+    /// Declarators without an initializer produce no step.
+    fn compile_var_decl(
+        &mut self,
+        var_decl: &VarDecl,
+        steps: &mut Vec<PlanStep>,
+    ) -> Result<(), CompileError> {
+        for decl in &var_decl.decls {
+            if let Some(init) = &decl.init {
+                match &decl.name {
+                    Pat::Ident(ident) => {
+                        let var_name = ident.id.sym.to_string();
+                        self.compile_var_init(&var_name, init, steps)?;
+                    },
+                    Pat::Object(obj_pat) => {
+                        self.compile_object_destructuring(obj_pat, init, steps)?;
+                    },
+                    Pat::Array(arr_pat) => {
+                        self.compile_array_destructuring(arr_pat, init, steps)?;
+                    },
+                    _ => {
+                        return Err(CompileError::UnsupportedExpression(
+                            "complex destructuring pattern".into(),
+                        ));
+                    },
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Compile an expression used as a statement.
+    fn compile_expr_statement(
+        &mut self,
+        expr_stmt: &ExprStmt,
+        steps: &mut Vec<PlanStep>,
+    ) -> Result<(), CompileError> {
+        // Handle assignment expressions: `x = expr` or `x = await mcp.call(...)`
+        if let Expr::Assign(assign) = expr_stmt.expr.as_ref() {
+            if assign.op == swc_ecma_ast::AssignOp::Assign {
+                if let Some(ident) = assign.left.as_ident() {
+                    let var_name = ident.sym.to_string();
+                    return self.compile_var_init(&var_name, &assign.right, steps);
+                }
+            }
         }
 
+        let expr = self.compile_expr(&expr_stmt.expr)?;
+        match expr {
+            // API calls at statement level are tracked as side effects
+            ValueExpr::ApiCall { method, path, body } => {
+                self.record_api_call(&method, &path);
+                steps.push(PlanStep::ApiCall {
+                    result_var: "_".into(), // Discarded result
+                    method,
+                    path,
+                    body: body.map(|b| *b),
+                });
+            },
+            // SDK calls at statement level (discarded result)
+            ValueExpr::SdkCall { operation, args } => {
+                steps.push(PlanStep::SdkCall {
+                    result_var: "_".into(), // Discarded result
+                    operation,
+                    args: args.map(|a| *a),
+                });
+            },
+            // Mutating array methods (push, concat) as statements:
+            // `items.push(x)` → assign the new array back to the variable
+            ValueExpr::ArrayMethod {
+                ref array,
+                ref method,
+            } if matches!(
+                method,
+                ArrayMethodCall::Push { .. } | ArrayMethodCall::Concat { .. }
+            ) =>
+            {
+                if let ValueExpr::Variable(var_name) = array.as_ref() {
+                    steps.push(PlanStep::Assign {
+                        var: var_name.clone(),
+                        expr,
+                    });
+                }
+                // If array is not a simple variable (e.g., obj.arr.push(x)),
+                // silently discard — same as before.
+            },
+            // Other expressions at statement level are discarded
+            _ => {},
+        }
+        Ok(())
+    }
+
+    /// Compile `if (test) cons else alt`.
+    fn compile_if_statement(
+        &mut self,
+        if_stmt: &IfStmt,
+        steps: &mut Vec<PlanStep>,
+    ) -> Result<(), CompileError> {
+        let condition = self.compile_expr(&if_stmt.test)?;
+        let mut then_steps = Vec::new();
+        self.compile_statement(&if_stmt.cons, &mut then_steps)?;
+
+        let mut else_steps = Vec::new();
+        if let Some(alt) = &if_stmt.alt {
+            self.compile_statement(alt, &mut else_steps)?;
+        }
+
+        steps.push(PlanStep::Conditional {
+            condition,
+            then_steps,
+            else_steps,
+        });
+        Ok(())
+    }
+
+    /// Compile `for (const x of arr) { ... }` into a bounded loop.
+    fn compile_for_of_statement(
+        &mut self,
+        for_of: &ForOfStmt,
+        steps: &mut Vec<PlanStep>,
+    ) -> Result<(), CompileError> {
+        let (item_var, destructure_bindings) = match &for_of.left {
+            ForHead::VarDecl(decl) => {
+                if let Some(first) = decl.decls.first() {
+                    self.extract_loop_var(&first.name)?
+                } else {
+                    return Err(CompileError::MissingVariableName);
+                }
+            },
+            ForHead::Pat(pat) => self.extract_loop_var(pat)?,
+            _ => return Err(CompileError::MissingVariableName),
+        };
+
+        let collection = self.compile_expr(&for_of.right)?;
+
+        // Check if collection is bounded (has .slice())
+        let max_iterations = self.extract_bound(&collection).unwrap_or(100);
+
+        let mut body = destructure_bindings;
+        self.compile_statement(&for_of.body, &mut body)?;
+
+        steps.push(PlanStep::BoundedLoop {
+            item_var,
+            collection,
+            max_iterations,
+            body,
+        });
+        Ok(())
+    }
+
+    /// Compile `try { ... } catch (e) { ... } finally { ... }`.
+    fn compile_try_statement(
+        &mut self,
+        try_stmt: &TryStmt,
+        steps: &mut Vec<PlanStep>,
+    ) -> Result<(), CompileError> {
+        let mut try_steps = Vec::new();
+        self.compile_block(&try_stmt.block, &mut try_steps)?;
+
+        let (catch_var, catch_steps) = if let Some(handler) = &try_stmt.handler {
+            let var_name = handler.param.as_ref().map(|p| match p {
+                swc_ecma_ast::Pat::Ident(ident) => ident.sym.to_string(),
+                _ => "error".to_string(),
+            });
+            let mut catch_stmts = Vec::new();
+            self.compile_block(&handler.body, &mut catch_stmts)?;
+            (var_name, catch_stmts)
+        } else {
+            (None, Vec::new())
+        };
+
+        let mut finally_steps = Vec::new();
+        if let Some(finalizer) = &try_stmt.finalizer {
+            self.compile_block(finalizer, &mut finally_steps)?;
+        }
+
+        steps.push(PlanStep::TryCatch {
+            try_steps,
+            catch_var,
+            catch_steps,
+            finally_steps,
+        });
         Ok(())
     }
 
@@ -1194,109 +1213,19 @@ impl PlanCompiler {
             Expr::Ident(ident) => Ok(ValueExpr::Variable(ident.sym.to_string())),
 
             // Property access: obj.prop
-            Expr::Member(member) => {
-                let object = Box::new(self.compile_expr(&member.obj)?);
-
-                // Check if this is an array method call
-                if let MemberProp::Ident(prop) = &member.prop {
-                    let prop_name = prop.sym.to_string();
-                    if prop_name == "length" {
-                        return Ok(ValueExpr::ArrayMethod {
-                            array: object,
-                            method: ArrayMethodCall::Length,
-                        });
-                    }
-                }
-
-                match &member.prop {
-                    MemberProp::Ident(ident) => Ok(ValueExpr::PropertyAccess {
-                        object,
-                        property: ident.sym.to_string(),
-                    }),
-                    MemberProp::Computed(computed) => {
-                        let index = Box::new(self.compile_expr(&computed.expr)?);
-                        Ok(ValueExpr::ArrayIndex {
-                            array: object,
-                            index,
-                        })
-                    }
-                    _ => Err(CompileError::UnsupportedExpression("private property".into())),
-                }
-            }
+            Expr::Member(member) => self.compile_member(member),
 
             // Call expression: fn(), api.get(), arr.map(), etc.
             Expr::Call(call) => self.compile_call(call),
 
             // Object literal: { key: value, ...spread }
-            Expr::Object(obj) => {
-                let mut fields = Vec::new();
-                for prop in &obj.props {
-                    match prop {
-                        PropOrSpread::Prop(prop) => {
-                            if let Prop::KeyValue(kv) = prop.as_ref() {
-                                let key = self.prop_name_to_string(&kv.key)?;
-                                let value = self.compile_expr(&kv.value)?;
-                                fields.push(ObjectField::KeyValue { key, value });
-                            } else if let Prop::Shorthand(ident) = prop.as_ref() {
-                                let name = ident.sym.to_string();
-                                fields.push(ObjectField::KeyValue {
-                                    key: name.clone(),
-                                    value: ValueExpr::Variable(name),
-                                });
-                            }
-                        }
-                        PropOrSpread::Spread(spread) => {
-                            let expr = self.compile_expr(&spread.expr)?;
-                            fields.push(ObjectField::Spread { expr });
-                        }
-                    }
-                }
-                Ok(ValueExpr::ObjectLiteral { fields })
-            }
+            Expr::Object(obj) => self.compile_object_literal(obj),
 
             // Array literal: [1, 2, 3]
-            Expr::Array(arr) => {
-                let mut items = Vec::new();
-                for elem in arr.elems.iter().flatten() {
-                    if elem.spread.is_some() {
-                        return Err(CompileError::UnsupportedExpression("spread".into()));
-                    }
-                    items.push(self.compile_expr(&elem.expr)?);
-                }
-                Ok(ValueExpr::ArrayLiteral { items })
-            }
+            Expr::Array(arr) => self.compile_array_literal(arr),
 
             // Template literal: `Hello ${name}`
-            Expr::Tpl(tpl) => {
-                // For now, treat as string concatenation
-                // This is used primarily for path templates
-                let mut parts = Vec::new();
-                for (i, quasi) in tpl.quasis.iter().enumerate() {
-                    let raw = quasi.raw.to_string();
-                    if !raw.is_empty() {
-                        parts.push(ValueExpr::Literal(JsonValue::String(raw)));
-                    }
-                    if i < tpl.exprs.len() {
-                        parts.push(self.compile_expr(&tpl.exprs[i])?);
-                    }
-                }
-
-                // If single part, return it directly
-                if parts.len() == 1 {
-                    return Ok(parts.remove(0));
-                }
-
-                // Otherwise, build concatenation
-                let mut result = parts.remove(0);
-                for part in parts {
-                    result = ValueExpr::BinaryOp {
-                        left: Box::new(result),
-                        op: BinaryOperator::Concat,
-                        right: Box::new(part),
-                    };
-                }
-                Ok(result)
-            }
+            Expr::Tpl(tpl) => self.compile_template_literal(tpl),
 
             // Binary expression: a + b, a === b
             Expr::Bin(bin) => {
@@ -1307,17 +1236,7 @@ impl PlanCompiler {
             }
 
             // Unary expression: !a, -a
-            Expr::Unary(unary) => {
-                let operand = Box::new(self.compile_expr(&unary.arg)?);
-                let op = match unary.op {
-                    UnaryOp::Bang => UnaryOperator::Not,
-                    UnaryOp::Minus => UnaryOperator::Neg,
-                    UnaryOp::TypeOf => UnaryOperator::TypeOf,
-                    UnaryOp::Plus => UnaryOperator::Plus,
-                    _ => return Err(CompileError::UnsupportedExpression("unary op".into())),
-                };
-                Ok(ValueExpr::UnaryOp { op, operand })
-            }
+            Expr::Unary(unary) => self.compile_unary(unary),
 
             // Conditional/ternary: cond ? a : b
             Expr::Cond(cond) => {
@@ -1332,41 +1251,7 @@ impl PlanCompiler {
             }
 
             // Await expression
-            Expr::Await(await_expr) => {
-                // Check if it's an API call or SDK call
-                if let Some(extracted) = self.try_extract_api_call(&await_expr.arg)? {
-                    return match extracted {
-                        ExtractedCall::Http { method, path, body } => {
-                            self.record_api_call(&method, &path);
-                            Ok(ValueExpr::ApiCall {
-                                method,
-                                path,
-                                body: body.map(Box::new),
-                            })
-                        }
-                        ExtractedCall::Sdk { operation, args } => {
-                            Ok(ValueExpr::SdkCall {
-                                operation,
-                                args: args.map(Box::new),
-                            })
-                        }
-                    };
-                }
-                // Check if it's an MCP call
-                #[cfg(feature = "mcp-code-mode")]
-                if let Some((server_id, tool_name, args)) = self.try_extract_mcp_call(&await_expr.arg)? {
-                    return Ok(ValueExpr::McpCall {
-                        server_id,
-                        tool_name,
-                        args: args.map(Box::new),
-                    });
-                }
-                // Otherwise, just await the inner expression
-                let inner = self.compile_expr(&await_expr.arg)?;
-                Ok(ValueExpr::Await {
-                    expr: Box::new(inner),
-                })
-            }
+            Expr::Await(await_expr) => self.compile_await(await_expr),
 
             // Arrow function (for use in .map(), .filter(), etc.)
             Expr::Arrow(_) => {
@@ -1380,22 +1265,7 @@ impl PlanCompiler {
             Expr::Paren(paren) => self.compile_expr(&paren.expr),
 
             // Optional chaining: obj?.prop
-            Expr::OptChain(opt) => {
-                match opt.base.as_ref() {
-                    OptChainBase::Member(member) => {
-                        let object = Box::new(self.compile_expr(&member.obj)?);
-                        if let MemberProp::Ident(ident) = &member.prop {
-                            Ok(ValueExpr::OptionalChain {
-                                object,
-                                property: ident.sym.to_string(),
-                            })
-                        } else {
-                            Err(CompileError::UnsupportedExpression("computed optional chain".into()))
-                        }
-                    }
-                    _ => Err(CompileError::UnsupportedExpression("optional call".into())),
-                }
-            }
+            Expr::OptChain(opt) => self.compile_optional_chain(opt),
 
             Expr::This(_) => Err(CompileError::UnsupportedExpression(
                 "'this' keyword is not supported".into(),
@@ -1433,23 +1303,187 @@ impl PlanCompiler {
         }
     }
 
+    /// Compile property access: `obj.prop`, `obj.length` or `obj[index]`.
+    fn compile_member(&mut self, member: &MemberExpr) -> Result<ValueExpr, CompileError> {
+        let object = Box::new(self.compile_expr(&member.obj)?);
+
+        match &member.prop {
+            // `.length` is an array method call
+            MemberProp::Ident(prop) if prop.sym.as_ref() == "length" => {
+                Ok(ValueExpr::ArrayMethod {
+                    array: object,
+                    method: ArrayMethodCall::Length,
+                })
+            },
+            MemberProp::Ident(ident) => Ok(ValueExpr::PropertyAccess {
+                object,
+                property: ident.sym.to_string(),
+            }),
+            MemberProp::Computed(computed) => {
+                let index = Box::new(self.compile_expr(&computed.expr)?);
+                Ok(ValueExpr::ArrayIndex {
+                    array: object,
+                    index,
+                })
+            },
+            _ => Err(CompileError::UnsupportedExpression(
+                "private property".into(),
+            )),
+        }
+    }
+
+    /// Compile an object literal: `{ key: value, shorthand, ...spread }`.
+    fn compile_object_literal(&mut self, obj: &ObjectLit) -> Result<ValueExpr, CompileError> {
+        let mut fields = Vec::new();
+        for prop in &obj.props {
+            match prop {
+                PropOrSpread::Prop(prop) => {
+                    if let Prop::KeyValue(kv) = prop.as_ref() {
+                        let key = self.prop_name_to_string(&kv.key)?;
+                        let value = self.compile_expr(&kv.value)?;
+                        fields.push(ObjectField::KeyValue { key, value });
+                    } else if let Prop::Shorthand(ident) = prop.as_ref() {
+                        let name = ident.sym.to_string();
+                        fields.push(ObjectField::KeyValue {
+                            key: name.clone(),
+                            value: ValueExpr::Variable(name),
+                        });
+                    }
+                },
+                PropOrSpread::Spread(spread) => {
+                    let expr = self.compile_expr(&spread.expr)?;
+                    fields.push(ObjectField::Spread { expr });
+                },
+            }
+        }
+        Ok(ValueExpr::ObjectLiteral { fields })
+    }
+
+    /// Compile an array literal. Holes are skipped; spread elements are refused.
+    fn compile_array_literal(&mut self, arr: &ArrayLit) -> Result<ValueExpr, CompileError> {
+        let mut items = Vec::new();
+        for elem in arr.elems.iter().flatten() {
+            if elem.spread.is_some() {
+                return Err(CompileError::UnsupportedExpression("spread".into()));
+            }
+            items.push(self.compile_expr(&elem.expr)?);
+        }
+        Ok(ValueExpr::ArrayLiteral { items })
+    }
+
+    /// Compile a template literal used as a value.
+    fn compile_template_literal(&mut self, tpl: &Tpl) -> Result<ValueExpr, CompileError> {
+        // For now, treat as string concatenation
+        // This is used primarily for path templates
+        let mut parts = Vec::new();
+        for (i, quasi) in tpl.quasis.iter().enumerate() {
+            let raw = quasi.raw.to_string();
+            if !raw.is_empty() {
+                parts.push(ValueExpr::Literal(JsonValue::String(raw)));
+            }
+            if i < tpl.exprs.len() {
+                parts.push(self.compile_expr(&tpl.exprs[i])?);
+            }
+        }
+
+        // If single part, return it directly
+        if parts.len() == 1 {
+            return Ok(parts.remove(0));
+        }
+
+        // Otherwise, build concatenation. An empty template has no parts.
+        let mut parts = parts.into_iter();
+        let Some(mut result) = parts.next() else {
+            return Ok(ValueExpr::Literal(JsonValue::String(String::new())));
+        };
+        for part in parts {
+            result = ValueExpr::BinaryOp {
+                left: Box::new(result),
+                op: BinaryOperator::Concat,
+                right: Box::new(part),
+            };
+        }
+        Ok(result)
+    }
+
+    /// Compile a unary expression: `!a`, `-a`, `+a`, `typeof a`.
+    fn compile_unary(&mut self, unary: &UnaryExpr) -> Result<ValueExpr, CompileError> {
+        let operand = Box::new(self.compile_expr(&unary.arg)?);
+        let op = match unary.op {
+            UnaryOp::Bang => UnaryOperator::Not,
+            UnaryOp::Minus => UnaryOperator::Neg,
+            UnaryOp::TypeOf => UnaryOperator::TypeOf,
+            UnaryOp::Plus => UnaryOperator::Plus,
+            _ => return Err(CompileError::UnsupportedExpression("unary op".into())),
+        };
+        Ok(ValueExpr::UnaryOp { op, operand })
+    }
+
+    /// Compile `await expr` in value position.
+    fn compile_await(&mut self, await_expr: &AwaitExpr) -> Result<ValueExpr, CompileError> {
+        // Check if it's an API call or SDK call
+        if let Some(extracted) = self.try_extract_api_call(&await_expr.arg)? {
+            return Ok(self.extracted_call_to_expr(extracted));
+        }
+        // Check if it's an MCP call
+        #[cfg(feature = "mcp-code-mode")]
+        if let Some((server_id, tool_name, args)) = self.try_extract_mcp_call(&await_expr.arg)? {
+            return Ok(ValueExpr::McpCall {
+                server_id,
+                tool_name,
+                args: args.map(Box::new),
+            });
+        }
+        // Otherwise, just await the inner expression
+        let inner = self.compile_expr(&await_expr.arg)?;
+        Ok(ValueExpr::Await {
+            expr: Box::new(inner),
+        })
+    }
+
+    /// Compile `obj?.prop`. Computed access and optional calls are refused.
+    fn compile_optional_chain(&mut self, opt: &OptChainExpr) -> Result<ValueExpr, CompileError> {
+        match opt.base.as_ref() {
+            OptChainBase::Member(member) => {
+                let object = Box::new(self.compile_expr(&member.obj)?);
+                if let MemberProp::Ident(ident) = &member.prop {
+                    Ok(ValueExpr::OptionalChain {
+                        object,
+                        property: ident.sym.to_string(),
+                    })
+                } else {
+                    Err(CompileError::UnsupportedExpression(
+                        "computed optional chain".into(),
+                    ))
+                }
+            },
+            _ => Err(CompileError::UnsupportedExpression("optional call".into())),
+        }
+    }
+
+    /// Turn an extracted API/SDK call into a value expression, recording HTTP
+    /// calls in the plan metadata. (SDK calls are recorded on extraction.)
+    fn extracted_call_to_expr(&mut self, extracted: ExtractedCall) -> ValueExpr {
+        match extracted {
+            ExtractedCall::Http { method, path, body } => {
+                self.record_api_call(&method, &path);
+                ValueExpr::ApiCall {
+                    method,
+                    path,
+                    body: body.map(Box::new),
+                }
+            },
+            ExtractedCall::Sdk { operation, args } => ValueExpr::SdkCall {
+                operation,
+                args: args.map(Box::new),
+            },
+        }
+    }
+
     fn compile_call(&mut self, call: &CallExpr) -> Result<ValueExpr, CompileError> {
         // Check if this is an API call (HTTP) or SDK call
         if let Some(extracted) = self.try_extract_api_call(&Expr::Call(call.clone()))? {
-            return match extracted {
-                ExtractedCall::Http { method, path, body } => {
-                    self.record_api_call(&method, &path);
-                    Ok(ValueExpr::ApiCall {
-                        method,
-                        path,
-                        body: body.map(Box::new),
-                    })
-                },
-                ExtractedCall::Sdk { operation, args } => Ok(ValueExpr::SdkCall {
-                    operation,
-                    args: args.map(Box::new),
-                }),
-            };
+            return Ok(self.extracted_call_to_expr(extracted));
         }
 
         // Check if this is an MCP call: mcp.call('server', 'tool', args)
@@ -1465,365 +1499,325 @@ impl PlanCompiler {
         }
 
         // Check if this is Promise.all
-        if let Callee::Expr(callee) = &call.callee {
-            if let Expr::Member(member) = callee.as_ref() {
-                if let Expr::Ident(obj) = member.obj.as_ref() {
-                    if obj.sym.as_ref() == "Promise" {
-                        if let MemberProp::Ident(prop) = &member.prop {
-                            if prop.sym.as_ref() == "all" {
-                                if let Some(arg) = call.args.first() {
-                                    if let Expr::Array(arr) = arg.expr.as_ref() {
-                                        let mut items = Vec::new();
-                                        for elem in arr.elems.iter().flatten() {
-                                            items.push(self.compile_expr(&elem.expr)?);
-                                        }
-                                        return Ok(ValueExpr::PromiseAll { items });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        if let Some(arr) = Self::promise_all_array(call) {
+            let mut items = Vec::new();
+            for elem in arr.elems.iter().flatten() {
+                items.push(self.compile_expr(&elem.expr)?);
             }
+            return Ok(ValueExpr::PromiseAll { items });
         }
 
         // Check if this is an array method: arr.map(), arr.filter(), etc.
         if let Callee::Expr(callee) = &call.callee {
             if let Expr::Member(member) = callee.as_ref() {
-                let array = Box::new(self.compile_expr(&member.obj)?);
-
-                if let MemberProp::Ident(method_ident) = &member.prop {
-                    let method_name = method_ident.sym.as_ref();
-
-                    match method_name {
-                        "map" => {
-                            let (item_var, body) = self.extract_arrow_callback(call)?;
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Map {
-                                    item_var,
-                                    body: Box::new(body),
-                                },
-                            });
-                        },
-                        "filter" => {
-                            let (item_var, predicate) = self.extract_arrow_callback(call)?;
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Filter {
-                                    item_var,
-                                    predicate: Box::new(predicate),
-                                },
-                            });
-                        },
-                        "find" => {
-                            let (item_var, predicate) = self.extract_arrow_callback(call)?;
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Find {
-                                    item_var,
-                                    predicate: Box::new(predicate),
-                                },
-                            });
-                        },
-                        "some" => {
-                            let (item_var, predicate) = self.extract_arrow_callback(call)?;
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Some {
-                                    item_var,
-                                    predicate: Box::new(predicate),
-                                },
-                            });
-                        },
-                        "every" => {
-                            let (item_var, predicate) = self.extract_arrow_callback(call)?;
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Every {
-                                    item_var,
-                                    predicate: Box::new(predicate),
-                                },
-                            });
-                        },
-                        "flatMap" => {
-                            let (item_var, body) = self.extract_arrow_callback(call)?;
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::FlatMap {
-                                    item_var,
-                                    body: Box::new(body),
-                                },
-                            });
-                        },
-                        "slice" => {
-                            let start = self.extract_number_arg(call, 0)?.unwrap_or(0) as usize;
-                            let end = self.extract_number_arg(call, 1)?.map(|n| n as usize);
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Slice { start, end },
-                            });
-                        },
-                        "push" => {
-                            if let Some(arg) = call.args.first() {
-                                let item = Box::new(self.compile_expr(&arg.expr)?);
-                                return Ok(ValueExpr::ArrayMethod {
-                                    array,
-                                    method: ArrayMethodCall::Push { item },
-                                });
-                            }
-                        },
-                        "concat" => {
-                            if let Some(arg) = call.args.first() {
-                                let other = Box::new(self.compile_expr(&arg.expr)?);
-                                return Ok(ValueExpr::ArrayMethod {
-                                    array,
-                                    method: ArrayMethodCall::Concat { other },
-                                });
-                            }
-                        },
-                        "includes" => {
-                            if let Some(arg) = call.args.first() {
-                                let item = Box::new(self.compile_expr(&arg.expr)?);
-                                return Ok(ValueExpr::ArrayMethod {
-                                    array,
-                                    method: ArrayMethodCall::Includes { item },
-                                });
-                            }
-                        },
-                        "indexOf" => {
-                            if let Some(arg) = call.args.first() {
-                                let item = Box::new(self.compile_expr(&arg.expr)?);
-                                return Ok(ValueExpr::ArrayMethod {
-                                    array,
-                                    method: ArrayMethodCall::IndexOf { item },
-                                });
-                            }
-                        },
-                        "join" => {
-                            let separator = if let Some(arg) = call.args.first() {
-                                if let Expr::Lit(Lit::Str(s)) = arg.expr.as_ref() {
-                                    Some(s.value.to_string_lossy().into_owned())
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            };
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Join { separator },
-                            });
-                        },
-                        "reverse" => {
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Reverse,
-                            });
-                        },
-                        "sort" => {
-                            let comparator = if !call.args.is_empty() {
-                                let (a_var, b_var, body) = self.extract_reduce_callback(call)?;
-                                Some((a_var, b_var, Box::new(body)))
-                            } else {
-                                None
-                            };
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Sort { comparator },
-                            });
-                        },
-                        "flat" => {
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Flat,
-                            });
-                        },
-                        "at" => {
-                            if let Some(n) = self.extract_number_arg(call, 0)? {
-                                if n == 0 {
-                                    return Ok(ValueExpr::ArrayMethod {
-                                        array,
-                                        method: ArrayMethodCall::First,
-                                    });
-                                } else if n == -1 {
-                                    return Ok(ValueExpr::ArrayMethod {
-                                        array,
-                                        method: ArrayMethodCall::Last,
-                                    });
-                                }
-                            }
-                        },
-                        // reduce((acc, item) => expr, initialValue)
-                        "reduce" if call.args.len() >= 2 => {
-                            let (acc_var, item_var, body) = self.extract_reduce_callback(call)?;
-                            let initial = Box::new(self.compile_expr(&call.args[1].expr)?);
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Reduce {
-                                    acc_var,
-                                    item_var,
-                                    body: Box::new(body),
-                                    initial,
-                                },
-                            });
-                        },
-                        "toFixed" => {
-                            // Number.toFixed(digits) - treat as a number method
-                            let digits = self.extract_number_arg(call, 0)?.unwrap_or(0) as usize;
-                            return Ok(ValueExpr::NumberMethod {
-                                number: array, // The "array" here is actually the number
-                                method: NumberMethodCall::ToFixed { digits },
-                            });
-                        },
-                        "toLowerCase" => {
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::ToLowerCase,
-                            });
-                        },
-                        "toUpperCase" => {
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::ToUpperCase,
-                            });
-                        },
-                        "startsWith" => {
-                            let arg = call.args.first().ok_or_else(|| {
-                                CompileError::UnsupportedExpression(
-                                    "startsWith() requires a search argument".into(),
-                                )
-                            })?;
-                            let search = Box::new(self.compile_expr(&arg.expr)?);
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::StartsWith { search },
-                            });
-                        },
-                        "endsWith" => {
-                            let arg = call.args.first().ok_or_else(|| {
-                                CompileError::UnsupportedExpression(
-                                    "endsWith() requires a search argument".into(),
-                                )
-                            })?;
-                            let search = Box::new(self.compile_expr(&arg.expr)?);
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::EndsWith { search },
-                            });
-                        },
-                        "trim" => {
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Trim,
-                            });
-                        },
-                        "replace" => {
-                            if call.args.len() < 2 {
-                                return Err(CompileError::UnsupportedExpression(
-                                    "replace() requires search and replacement arguments".into(),
-                                ));
-                            }
-                            let search = Box::new(self.compile_expr(&call.args[0].expr)?);
-                            let replacement = Box::new(self.compile_expr(&call.args[1].expr)?);
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Replace {
-                                    search,
-                                    replacement,
-                                },
-                            });
-                        },
-                        "split" => {
-                            let arg = call.args.first().ok_or_else(|| {
-                                CompileError::UnsupportedExpression(
-                                    "split() requires a separator argument".into(),
-                                )
-                            })?;
-                            let separator = Box::new(self.compile_expr(&arg.expr)?);
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Split { separator },
-                            });
-                        },
-                        "substring" => {
-                            let arg = call.args.first().ok_or_else(|| {
-                                CompileError::UnsupportedExpression(
-                                    "substring() requires a start argument".into(),
-                                )
-                            })?;
-                            let start = Box::new(self.compile_expr(&arg.expr)?);
-                            let end = if call.args.len() >= 2 {
-                                Some(Box::new(self.compile_expr(&call.args[1].expr)?))
-                            } else {
-                                None
-                            };
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::Substring { start, end },
-                            });
-                        },
-                        "toString" => {
-                            return Ok(ValueExpr::ArrayMethod {
-                                array,
-                                method: ArrayMethodCall::ToString,
-                            });
-                        },
-                        _ => {},
-                    }
+                if let Some(expr) = self.compile_method_call(member, call)? {
+                    return Ok(expr);
                 }
             }
         }
 
-        // Check for built-in global functions: parseFloat(), parseInt(), Number()
+        // Check for built-in functions: parseFloat(), Math.abs(), Object.keys(), etc.
+        if let Some(func) = Self::builtin_function(call) {
+            let args = call
+                .args
+                .iter()
+                .map(|a| self.compile_expr(&a.expr))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(ValueExpr::BuiltinCall { func, args });
+        }
+
+        Err(CompileError::UnsupportedExpression("function call".into()))
+    }
+
+    /// For a call written `object.method(...)` with a plain identifier on each
+    /// side of the dot, return `(object, method)`.
+    fn callee_object_and_method(call: &CallExpr) -> Option<(&str, &str)> {
+        let Callee::Expr(callee) = &call.callee else {
+            return None;
+        };
+        let Expr::Member(member) = callee.as_ref() else {
+            return None;
+        };
+        let Expr::Ident(obj) = member.obj.as_ref() else {
+            return None;
+        };
+        let MemberProp::Ident(method) = &member.prop else {
+            return None;
+        };
+        Some((obj.sym.as_ref(), method.sym.as_ref()))
+    }
+
+    /// The array literal in `Promise.all([...])`, if the call has that shape.
+    fn promise_all_array(call: &CallExpr) -> Option<&ArrayLit> {
+        if Self::callee_object_and_method(call) != Some(("Promise", "all")) {
+            return None;
+        }
+        match call.args.first()?.expr.as_ref() {
+            Expr::Array(arr) => Some(arr),
+            _ => None,
+        }
+    }
+
+    /// The built-in a call refers to: a global function (`parseFloat`) or a
+    /// static method (`Math.abs`, `Object.keys`).
+    fn builtin_function(call: &CallExpr) -> Option<BuiltinFunction> {
         if let Callee::Expr(callee) = &call.callee {
             if let Expr::Ident(ident) = callee.as_ref() {
-                let func = match ident.sym.as_ref() {
+                return match ident.sym.as_ref() {
                     "parseFloat" => Some(BuiltinFunction::ParseFloat),
                     "parseInt" => Some(BuiltinFunction::ParseInt),
                     "Number" => Some(BuiltinFunction::NumberCast),
                     _ => None,
                 };
-                if let Some(func) = func {
-                    let args = call
-                        .args
-                        .iter()
-                        .map(|a| self.compile_expr(&a.expr))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    return Ok(ValueExpr::BuiltinCall { func, args });
-                }
-            }
-
-            // Check for static method calls: Math.abs(), Object.keys(), etc.
-            if let Expr::Member(member) = callee.as_ref() {
-                if let Expr::Ident(obj) = member.obj.as_ref() {
-                    if let MemberProp::Ident(prop) = &member.prop {
-                        let func = match (obj.sym.as_ref(), prop.sym.as_ref()) {
-                            ("Math", "abs") => Some(BuiltinFunction::MathAbs),
-                            ("Math", "max") => Some(BuiltinFunction::MathMax),
-                            ("Math", "min") => Some(BuiltinFunction::MathMin),
-                            ("Math", "round") => Some(BuiltinFunction::MathRound),
-                            ("Math", "floor") => Some(BuiltinFunction::MathFloor),
-                            ("Math", "ceil") => Some(BuiltinFunction::MathCeil),
-                            ("Object", "keys") => Some(BuiltinFunction::ObjectKeys),
-                            ("Object", "values") => Some(BuiltinFunction::ObjectValues),
-                            ("Object", "entries") => Some(BuiltinFunction::ObjectEntries),
-                            _ => None,
-                        };
-                        if let Some(func) = func {
-                            let args = call
-                                .args
-                                .iter()
-                                .map(|a| self.compile_expr(&a.expr))
-                                .collect::<Result<Vec<_>, _>>()?;
-                            return Ok(ValueExpr::BuiltinCall { func, args });
-                        }
-                    }
-                }
             }
         }
 
-        Err(CompileError::UnsupportedExpression("function call".into()))
+        match Self::callee_object_and_method(call)? {
+            ("Math", "abs") => Some(BuiltinFunction::MathAbs),
+            ("Math", "max") => Some(BuiltinFunction::MathMax),
+            ("Math", "min") => Some(BuiltinFunction::MathMin),
+            ("Math", "round") => Some(BuiltinFunction::MathRound),
+            ("Math", "floor") => Some(BuiltinFunction::MathFloor),
+            ("Math", "ceil") => Some(BuiltinFunction::MathCeil),
+            ("Object", "keys") => Some(BuiltinFunction::ObjectKeys),
+            ("Object", "values") => Some(BuiltinFunction::ObjectValues),
+            ("Object", "entries") => Some(BuiltinFunction::ObjectEntries),
+            _ => None,
+        }
+    }
+
+    /// Compile a supported `receiver.method(...)` call.
+    ///
+    /// The receiver is compiled first, so its errors come before the method's.
+    /// Returns `None` when the method is not a supported one.
+    fn compile_method_call(
+        &mut self,
+        member: &MemberExpr,
+        call: &CallExpr,
+    ) -> Result<Option<ValueExpr>, CompileError> {
+        let receiver = Box::new(self.compile_expr(&member.obj)?);
+
+        let MemberProp::Ident(method_ident) = &member.prop else {
+            return Ok(None);
+        };
+        let method_name = method_ident.sym.as_ref();
+
+        if method_name == "toFixed" {
+            // Number.toFixed(digits) - treat as a number method
+            let digits = self.extract_number_arg(call, 0)?.unwrap_or(0) as usize;
+            return Ok(Some(ValueExpr::NumberMethod {
+                number: receiver,
+                method: NumberMethodCall::ToFixed { digits },
+            }));
+        }
+
+        // The three groups name disjoint methods, so at most one can match.
+        let mut method = self.compile_callback_method(method_name, call)?;
+        if method.is_none() {
+            method = self.compile_collection_method(method_name, call)?;
+        }
+        if method.is_none() {
+            method = self.compile_string_method(method_name, call)?;
+        }
+        Ok(method.map(|method| ValueExpr::ArrayMethod {
+            array: receiver,
+            method,
+        }))
+    }
+
+    /// Methods that take an arrow-function callback.
+    fn compile_callback_method(
+        &mut self,
+        method_name: &str,
+        call: &CallExpr,
+    ) -> Result<Option<ArrayMethodCall>, CompileError> {
+        let method = match method_name {
+            "map" => {
+                let (item_var, body) = self.extract_arrow_callback(call)?;
+                ArrayMethodCall::Map {
+                    item_var,
+                    body: Box::new(body),
+                }
+            },
+            "filter" => {
+                let (item_var, predicate) = self.extract_arrow_callback(call)?;
+                ArrayMethodCall::Filter {
+                    item_var,
+                    predicate: Box::new(predicate),
+                }
+            },
+            "find" => {
+                let (item_var, predicate) = self.extract_arrow_callback(call)?;
+                ArrayMethodCall::Find {
+                    item_var,
+                    predicate: Box::new(predicate),
+                }
+            },
+            "some" => {
+                let (item_var, predicate) = self.extract_arrow_callback(call)?;
+                ArrayMethodCall::Some {
+                    item_var,
+                    predicate: Box::new(predicate),
+                }
+            },
+            "every" => {
+                let (item_var, predicate) = self.extract_arrow_callback(call)?;
+                ArrayMethodCall::Every {
+                    item_var,
+                    predicate: Box::new(predicate),
+                }
+            },
+            "flatMap" => {
+                let (item_var, body) = self.extract_arrow_callback(call)?;
+                ArrayMethodCall::FlatMap {
+                    item_var,
+                    body: Box::new(body),
+                }
+            },
+            "sort" => {
+                let comparator = if !call.args.is_empty() {
+                    let (a_var, b_var, body) = self.extract_reduce_callback(call)?;
+                    Some((a_var, b_var, Box::new(body)))
+                } else {
+                    None
+                };
+                ArrayMethodCall::Sort { comparator }
+            },
+            // reduce((acc, item) => expr, initialValue)
+            "reduce" if call.args.len() >= 2 => {
+                let (acc_var, item_var, body) = self.extract_reduce_callback(call)?;
+                let initial = Box::new(self.compile_expr(&call.args[1].expr)?);
+                ArrayMethodCall::Reduce {
+                    acc_var,
+                    item_var,
+                    body: Box::new(body),
+                    initial,
+                }
+            },
+            _ => return Ok(None),
+        };
+        Ok(Some(method))
+    }
+
+    /// Array methods that take plain values. A method missing its required
+    /// argument counts as unsupported (`None`).
+    fn compile_collection_method(
+        &mut self,
+        method_name: &str,
+        call: &CallExpr,
+    ) -> Result<Option<ArrayMethodCall>, CompileError> {
+        let method = match method_name {
+            "slice" => {
+                let start = self.extract_number_arg(call, 0)?.unwrap_or(0) as usize;
+                let end = self.extract_number_arg(call, 1)?.map(|n| n as usize);
+                Some(ArrayMethodCall::Slice { start, end })
+            },
+            "push" => self
+                .compile_first_arg(call)?
+                .map(|item| ArrayMethodCall::Push { item }),
+            "concat" => self
+                .compile_first_arg(call)?
+                .map(|other| ArrayMethodCall::Concat { other }),
+            "includes" => self
+                .compile_first_arg(call)?
+                .map(|item| ArrayMethodCall::Includes { item }),
+            "indexOf" => self
+                .compile_first_arg(call)?
+                .map(|item| ArrayMethodCall::IndexOf { item }),
+            "join" => Some(ArrayMethodCall::Join {
+                separator: call.args.first().and_then(Self::string_literal_arg),
+            }),
+            "reverse" => Some(ArrayMethodCall::Reverse),
+            "flat" => Some(ArrayMethodCall::Flat),
+            "at" => match self.extract_number_arg(call, 0)? {
+                Some(0) => Some(ArrayMethodCall::First),
+                Some(-1) => Some(ArrayMethodCall::Last),
+                _ => None,
+            },
+            _ => None,
+        };
+        Ok(method)
+    }
+
+    /// String methods. These refuse a missing required argument by name.
+    fn compile_string_method(
+        &mut self,
+        method_name: &str,
+        call: &CallExpr,
+    ) -> Result<Option<ArrayMethodCall>, CompileError> {
+        let method = match method_name {
+            "toLowerCase" => ArrayMethodCall::ToLowerCase,
+            "toUpperCase" => ArrayMethodCall::ToUpperCase,
+            "startsWith" => ArrayMethodCall::StartsWith {
+                search: self
+                    .compile_required_first_arg(call, "startsWith() requires a search argument")?,
+            },
+            "endsWith" => ArrayMethodCall::EndsWith {
+                search: self
+                    .compile_required_first_arg(call, "endsWith() requires a search argument")?,
+            },
+            "trim" => ArrayMethodCall::Trim,
+            "replace" => {
+                if call.args.len() < 2 {
+                    return Err(CompileError::UnsupportedExpression(
+                        "replace() requires search and replacement arguments".into(),
+                    ));
+                }
+                let search = Box::new(self.compile_expr(&call.args[0].expr)?);
+                let replacement = Box::new(self.compile_expr(&call.args[1].expr)?);
+                ArrayMethodCall::Replace {
+                    search,
+                    replacement,
+                }
+            },
+            "split" => ArrayMethodCall::Split {
+                separator: self
+                    .compile_required_first_arg(call, "split() requires a separator argument")?,
+            },
+            "substring" => {
+                let start =
+                    self.compile_required_first_arg(call, "substring() requires a start argument")?;
+                let end = if call.args.len() >= 2 {
+                    Some(Box::new(self.compile_expr(&call.args[1].expr)?))
+                } else {
+                    None
+                };
+                ArrayMethodCall::Substring { start, end }
+            },
+            "toString" => ArrayMethodCall::ToString,
+            _ => return Ok(None),
+        };
+        Ok(Some(method))
+    }
+
+    /// Compile the first argument, if there is one.
+    fn compile_first_arg(
+        &mut self,
+        call: &CallExpr,
+    ) -> Result<Option<Box<ValueExpr>>, CompileError> {
+        match call.args.first() {
+            Some(arg) => Ok(Some(Box::new(self.compile_expr(&arg.expr)?))),
+            None => Ok(None),
+        }
+    }
+
+    /// Compile the first argument, refusing with `missing` if there is none.
+    fn compile_required_first_arg(
+        &mut self,
+        call: &CallExpr,
+        missing: &str,
+    ) -> Result<Box<ValueExpr>, CompileError> {
+        self.compile_first_arg(call)?
+            .ok_or_else(|| CompileError::UnsupportedExpression(missing.into()))
+    }
+
+    /// The value of an argument written as a string literal.
+    fn string_literal_arg(arg: &ExprOrSpread) -> Option<String> {
+        if let Expr::Lit(Lit::Str(s)) = arg.expr.as_ref() {
+            Some(s.value.to_string_lossy().into_owned())
+        } else {
+            None
+        }
     }
 
     fn try_extract_api_call(&mut self, expr: &Expr) -> Result<Option<ExtractedCall>, CompileError> {
@@ -1832,76 +1826,84 @@ impl PlanCompiler {
             _ => return Ok(None),
         };
 
-        if let Callee::Expr(callee) = &call.callee {
-            if let Expr::Member(member) = callee.as_ref() {
-                if let Expr::Ident(obj) = member.obj.as_ref() {
-                    if obj.sym.as_ref() == "api" {
-                        if let MemberProp::Ident(method_ident) = &member.prop {
-                            let method_name = method_ident.sym.as_ref();
+        let Some(("api", method_name)) = Self::callee_object_and_method(call) else {
+            return Ok(None);
+        };
 
-                            if !self.sdk_operations.is_empty() {
-                                // SDK mode: validate against allowed operation names
-                                if !self.sdk_operations.contains(method_name) {
-                                    return Err(CompileError::InvalidApiCall(format!(
-                                        "Unknown SDK operation: api.{}(). Check the code mode schema resource for available operations.",
-                                        method_name
-                                    )));
-                                }
-                                let args = if let Some(arg) = call.args.first() {
-                                    Some(self.compile_expr(&arg.expr)?)
-                                } else {
-                                    None
-                                };
-                                self.api_call_count += 1;
-                                let op_endpoint = format!("sdk:{}", method_name);
-                                if !self.endpoints.contains(&op_endpoint) {
-                                    self.endpoints.push(op_endpoint);
-                                }
-                                if !self.methods_used.contains(&method_name.to_string()) {
-                                    self.methods_used.push(method_name.to_string());
-                                }
-                                return Ok(Some(ExtractedCall::Sdk {
-                                    operation: method_name.to_string(),
-                                    args,
-                                }));
-                            }
+        if !self.sdk_operations.is_empty() {
+            self.extract_sdk_call(method_name, call).map(Some)
+        } else {
+            self.extract_http_call(method_name, call).map(Some)
+        }
+    }
 
-                            // HTTP mode: validate it's a known HTTP method
-                            if HttpMethod::from_str(method_name).is_none() {
-                                return Err(CompileError::InvalidApiCall(format!(
-                                    "Unknown method: api.{}",
-                                    method_name
-                                )));
-                            }
+    /// SDK mode: compile `api.<operation>(args)` and record it in the metadata.
+    fn extract_sdk_call(
+        &mut self,
+        method_name: &str,
+        call: &CallExpr,
+    ) -> Result<ExtractedCall, CompileError> {
+        // SDK mode: validate against allowed operation names
+        if !self.sdk_operations.contains(method_name) {
+            return Err(CompileError::InvalidApiCall(format!(
+                "Unknown SDK operation: api.{}(). Check the code mode schema resource for available operations.",
+                method_name
+            )));
+        }
+        let args = if let Some(arg) = call.args.first() {
+            Some(self.compile_expr(&arg.expr)?)
+        } else {
+            None
+        };
+        self.api_call_count += 1;
+        let op_endpoint = format!("sdk:{}", method_name);
+        if !self.endpoints.contains(&op_endpoint) {
+            self.endpoints.push(op_endpoint);
+        }
+        if !self.methods_used.contains(&method_name.to_string()) {
+            self.methods_used.push(method_name.to_string());
+        }
+        Ok(ExtractedCall::Sdk {
+            operation: method_name.to_string(),
+            args,
+        })
+    }
 
-                            // Extract path from first argument
-                            let path = if let Some(arg) = call.args.first() {
-                                self.extract_path_template(&arg.expr)?
-                            } else {
-                                return Err(CompileError::InvalidApiCall(
-                                    "API call requires path".into(),
-                                ));
-                            };
-
-                            // Extract body from second argument (for POST, PUT, PATCH)
-                            let body = if let Some(arg) = call.args.get(1) {
-                                Some(self.compile_expr(&arg.expr)?)
-                            } else {
-                                None
-                            };
-
-                            return Ok(Some(ExtractedCall::Http {
-                                method: method_name.to_uppercase(),
-                                path,
-                                body,
-                            }));
-                        }
-                    }
-                }
-            }
+    /// HTTP mode: compile `api.<method>(path, body)`. The caller records it.
+    fn extract_http_call(
+        &mut self,
+        method_name: &str,
+        call: &CallExpr,
+    ) -> Result<ExtractedCall, CompileError> {
+        // HTTP mode: validate it's a known HTTP method
+        if HttpMethod::from_str(method_name).is_none() {
+            return Err(CompileError::InvalidApiCall(format!(
+                "Unknown method: api.{}",
+                method_name
+            )));
         }
 
-        Ok(None)
+        // Extract path from first argument
+        let path = if let Some(arg) = call.args.first() {
+            self.extract_path_template(&arg.expr)?
+        } else {
+            return Err(CompileError::InvalidApiCall(
+                "API call requires path".into(),
+            ));
+        };
+
+        // Extract body from second argument (for POST, PUT, PATCH)
+        let body = if let Some(arg) = call.args.get(1) {
+            Some(self.compile_expr(&arg.expr)?)
+        } else {
+            None
+        };
+
+        Ok(ExtractedCall::Http {
+            method: method_name.to_uppercase(),
+            path,
+            body,
+        })
     }
 
     /// Try to extract an MCP call: `mcp.call('server', 'tool', { args })`
@@ -1917,54 +1919,40 @@ impl PlanCompiler {
             _ => return Ok(None),
         };
 
-        if let Callee::Expr(callee) = &call.callee {
-            if let Expr::Member(member) = callee.as_ref() {
-                if let Expr::Ident(obj) = member.obj.as_ref() {
-                    if obj.sym.as_ref() == "mcp" {
-                        if let MemberProp::Ident(method_ident) = &member.prop {
-                            if method_ident.sym.as_ref() == "call" {
-                                // Extract server_id from first arg (string literal)
-                                let server_id = call.args.first()
-                                    .and_then(|a| {
-                                        if let Expr::Lit(Lit::Str(s)) = a.expr.as_ref() {
-                                            Some(s.value.to_string_lossy().into_owned())
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .ok_or_else(|| CompileError::UnsupportedExpression(
-                                        "mcp.call() first argument must be a string literal (server_id)".into(),
-                                    ))?;
-
-                                // Extract tool_name from second arg (string literal)
-                                let tool_name = call.args.get(1)
-                                    .and_then(|a| {
-                                        if let Expr::Lit(Lit::Str(s)) = a.expr.as_ref() {
-                                            Some(s.value.to_string_lossy().into_owned())
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .ok_or_else(|| CompileError::UnsupportedExpression(
-                                        "mcp.call() second argument must be a string literal (tool_name)".into(),
-                                    ))?;
-
-                                // Extract args from third arg (optional object expression)
-                                let args = call
-                                    .args
-                                    .get(2)
-                                    .map(|a| self.compile_expr(&a.expr))
-                                    .transpose()?;
-
-                                return Ok(Some((server_id, tool_name, args)));
-                            }
-                        }
-                    }
-                }
-            }
+        if Self::callee_object_and_method(call) != Some(("mcp", "call")) {
+            return Ok(None);
         }
 
-        Ok(None)
+        // Extract server_id from first arg (string literal)
+        let server_id = call
+            .args
+            .first()
+            .and_then(Self::string_literal_arg)
+            .ok_or_else(|| {
+                CompileError::UnsupportedExpression(
+                    "mcp.call() first argument must be a string literal (server_id)".into(),
+                )
+            })?;
+
+        // Extract tool_name from second arg (string literal)
+        let tool_name = call
+            .args
+            .get(1)
+            .and_then(Self::string_literal_arg)
+            .ok_or_else(|| {
+                CompileError::UnsupportedExpression(
+                    "mcp.call() second argument must be a string literal (tool_name)".into(),
+                )
+            })?;
+
+        // Extract args from third arg (optional object expression)
+        let args = call
+            .args
+            .get(2)
+            .map(|a| self.compile_expr(&a.expr))
+            .transpose()?;
+
+        Ok(Some((server_id, tool_name, args)))
     }
 
     fn extract_path_template(&mut self, expr: &Expr) -> Result<PathTemplate, CompileError> {
@@ -2002,81 +1990,102 @@ impl PlanCompiler {
         }
     }
 
-    fn extract_arrow_callback(
-        &mut self,
-        call: &CallExpr,
-    ) -> Result<(String, ValueExpr), CompileError> {
+    /// The arrow function passed as a call's first argument.
+    fn arrow_argument(call: &CallExpr) -> Result<&ArrowExpr, CompileError> {
         let arg = call
             .args
             .first()
             .ok_or_else(|| CompileError::UnsupportedExpression("missing callback".into()))?;
 
-        if let Expr::Arrow(arrow) = arg.expr.as_ref() {
-            // Get parameter name
-            let param_name = if let Some(Pat::Ident(ident)) = arrow.params.first() {
-                ident.id.sym.to_string()
-            } else {
-                return Err(CompileError::UnsupportedExpression(
-                    "complex callback parameter".into(),
-                ));
-            };
-
-            // Compile body
-            let body = match &*arrow.body {
-                BlockStmtOrExpr::Expr(expr) => self.compile_expr(expr)?,
-                BlockStmtOrExpr::BlockStmt(block) => {
-                    // For block bodies, collect variable bindings and find return statement
-                    let mut bindings: Vec<(String, ValueExpr)> = Vec::new();
-                    let mut return_expr: Option<ValueExpr> = None;
-
-                    for stmt in &block.stmts {
-                        match stmt {
-                            // Variable declaration: const x = ...; or let x = ...;
-                            Stmt::Decl(Decl::Var(var_decl)) => {
-                                for decl in &var_decl.decls {
-                                    let var_name = self.get_var_name(&decl.name)?;
-                                    if let Some(init) = &decl.init {
-                                        let expr = self.compile_expr(init)?;
-                                        bindings.push((var_name, expr));
-                                    }
-                                }
-                            },
-                            // Return statement
-                            Stmt::Return(ret) => {
-                                if let Some(arg) = &ret.arg {
-                                    return_expr = Some(self.compile_expr(arg)?);
-                                }
-                                break; // Stop processing after return
-                            },
-                            // Expression statement (e.g., a side effect)
-                            Stmt::Expr(_) => {
-                                // Ignore expression statements in arrow body for now
-                            },
-                            _ => {},
-                        }
-                    }
-
-                    match return_expr {
-                        Some(result) if bindings.is_empty() => result,
-                        Some(result) => ValueExpr::Block {
-                            bindings,
-                            result: Box::new(result),
-                        },
-                        None => {
-                            return Err(CompileError::UnsupportedExpression(
-                                "callback block without return".into(),
-                            ));
-                        },
-                    }
-                },
-            };
-
-            Ok((param_name, body))
-        } else {
-            Err(CompileError::UnsupportedExpression(
+        match arg.expr.as_ref() {
+            Expr::Arrow(arrow) => Ok(arrow),
+            _ => Err(CompileError::UnsupportedExpression(
                 "callback must be arrow function".into(),
-            ))
+            )),
         }
+    }
+
+    /// The name of a callback parameter; anything but a plain identifier is refused.
+    fn callback_param_name(param: Option<&Pat>) -> Result<String, CompileError> {
+        match param {
+            Some(Pat::Ident(ident)) => Ok(ident.id.sym.to_string()),
+            _ => Err(CompileError::UnsupportedExpression(
+                "complex callback parameter".into(),
+            )),
+        }
+    }
+
+    fn extract_arrow_callback(
+        &mut self,
+        call: &CallExpr,
+    ) -> Result<(String, ValueExpr), CompileError> {
+        let arrow = Self::arrow_argument(call)?;
+
+        // Get parameter name
+        let param_name = Self::callback_param_name(arrow.params.first())?;
+
+        // Compile body
+        let body = match &*arrow.body {
+            ArrowFunctionBody::Expr(expr) => self.compile_expr(expr)?,
+            ArrowFunctionBody::FunctionBody(block) => self.compile_callback_block(block)?,
+        };
+
+        Ok((param_name, body))
+    }
+
+    /// Compile a callback's block body to the value it returns.
+    fn compile_callback_block(&mut self, block: &FunctionBody) -> Result<ValueExpr, CompileError> {
+        // For block bodies, collect variable bindings and find return statement
+        let mut bindings: Vec<(String, ValueExpr)> = Vec::new();
+        let mut return_expr: Option<ValueExpr> = None;
+
+        for stmt in &block.stmts {
+            match stmt {
+                // Variable declaration: const x = ...; or let x = ...;
+                Stmt::Decl(Decl::Var(var_decl)) => {
+                    self.collect_callback_bindings(var_decl, &mut bindings)?;
+                },
+                // Return statement
+                Stmt::Return(ret) => {
+                    if let Some(arg) = &ret.arg {
+                        return_expr = Some(self.compile_expr(arg)?);
+                    }
+                    break; // Stop processing after return
+                },
+                // Expression statement (e.g., a side effect)
+                Stmt::Expr(_) => {
+                    // Ignore expression statements in arrow body for now
+                },
+                _ => {},
+            }
+        }
+
+        match return_expr {
+            Some(result) if bindings.is_empty() => Ok(result),
+            Some(result) => Ok(ValueExpr::Block {
+                bindings,
+                result: Box::new(result),
+            }),
+            None => Err(CompileError::UnsupportedExpression(
+                "callback block without return".into(),
+            )),
+        }
+    }
+
+    /// Append the `name = init` pairs of a declaration inside a callback block.
+    fn collect_callback_bindings(
+        &mut self,
+        var_decl: &VarDecl,
+        bindings: &mut Vec<(String, ValueExpr)>,
+    ) -> Result<(), CompileError> {
+        for decl in &var_decl.decls {
+            let var_name = self.get_var_name(&decl.name)?;
+            if let Some(init) = &decl.init {
+                let expr = self.compile_expr(init)?;
+                bindings.push((var_name, expr));
+            }
+        }
+        Ok(())
     }
 
     /// Extract reduce callback: (acc, item) => expr
@@ -2084,59 +2093,40 @@ impl PlanCompiler {
         &mut self,
         call: &CallExpr,
     ) -> Result<(String, String, ValueExpr), CompileError> {
-        let arg = call
-            .args
-            .first()
-            .ok_or_else(|| CompileError::UnsupportedExpression("missing callback".into()))?;
+        let arrow = Self::arrow_argument(call)?;
 
-        if let Expr::Arrow(arrow) = arg.expr.as_ref() {
-            // Reduce callback should have 2 parameters: (acc, item)
-            if arrow.params.len() < 2 {
-                return Err(CompileError::UnsupportedExpression(
-                    "reduce callback must have 2 parameters".into(),
-                ));
-            }
-
-            let acc_name = if let Pat::Ident(ident) = &arrow.params[0] {
-                ident.id.sym.to_string()
-            } else {
-                return Err(CompileError::UnsupportedExpression(
-                    "complex callback parameter".into(),
-                ));
-            };
-
-            let item_name = if let Pat::Ident(ident) = &arrow.params[1] {
-                ident.id.sym.to_string()
-            } else {
-                return Err(CompileError::UnsupportedExpression(
-                    "complex callback parameter".into(),
-                ));
-            };
-
-            // Compile body
-            let body = match &*arrow.body {
-                BlockStmtOrExpr::Expr(expr) => self.compile_expr(expr)?,
-                BlockStmtOrExpr::BlockStmt(block) => {
-                    // For block bodies, look for return statement
-                    for stmt in &block.stmts {
-                        if let Stmt::Return(ret) = stmt {
-                            if let Some(arg) = &ret.arg {
-                                return Ok((acc_name, item_name, self.compile_expr(arg)?));
-                            }
-                        }
-                    }
-                    return Err(CompileError::UnsupportedExpression(
-                        "callback block without return".into(),
-                    ));
-                },
-            };
-
-            Ok((acc_name, item_name, body))
-        } else {
-            Err(CompileError::UnsupportedExpression(
-                "callback must be arrow function".into(),
-            ))
+        // Reduce callback should have 2 parameters: (acc, item)
+        if arrow.params.len() < 2 {
+            return Err(CompileError::UnsupportedExpression(
+                "reduce callback must have 2 parameters".into(),
+            ));
         }
+
+        let acc_name = Self::callback_param_name(arrow.params.first())?;
+        let item_name = Self::callback_param_name(arrow.params.get(1))?;
+
+        // Compile body
+        let body = match &*arrow.body {
+            ArrowFunctionBody::Expr(expr) => self.compile_expr(expr)?,
+            ArrowFunctionBody::FunctionBody(block) => self.compile_reduce_block(block)?,
+        };
+
+        Ok((acc_name, item_name, body))
+    }
+
+    /// Compile a reduce callback's block body: its first `return` with a value.
+    fn compile_reduce_block(&mut self, block: &FunctionBody) -> Result<ValueExpr, CompileError> {
+        // For block bodies, look for return statement
+        for stmt in &block.stmts {
+            if let Stmt::Return(ret) = stmt {
+                if let Some(arg) = &ret.arg {
+                    return self.compile_expr(arg);
+                }
+            }
+        }
+        Err(CompileError::UnsupportedExpression(
+            "callback block without return".into(),
+        ))
     }
 
     fn extract_number_arg(
@@ -2249,25 +2239,7 @@ impl PlanCompiler {
                     bindings.push((name.clone(), name));
                 },
                 ObjectPatProp::KeyValue(kv) => {
-                    // Renamed: `{ id: userId }`
-                    let key = match &kv.key {
-                        PropName::Ident(ident) => ident.sym.to_string(),
-                        PropName::Str(s) => s.value.to_string_lossy().into_owned(),
-                        _ => {
-                            return Err(CompileError::UnsupportedExpression(
-                                "computed destructuring key".into(),
-                            ));
-                        },
-                    };
-                    let var_name = match kv.value.as_ref() {
-                        Pat::Ident(ident) => ident.id.sym.to_string(),
-                        _ => {
-                            return Err(CompileError::UnsupportedExpression(
-                                "nested destructuring".into(),
-                            ));
-                        },
-                    };
-                    bindings.push((var_name, key));
+                    bindings.push(Self::extract_renamed_binding(kv)?);
                 },
                 ObjectPatProp::Rest(_) => {
                     return Err(CompileError::UnsupportedExpression(
@@ -2277,6 +2249,28 @@ impl PlanCompiler {
             }
         }
         Ok(bindings)
+    }
+
+    /// Extract the (var_name, property_key) binding of a renamed property: `{ id: userId }`.
+    fn extract_renamed_binding(kv: &KeyValuePatProp) -> Result<(String, String), CompileError> {
+        let key = match &kv.key {
+            PropName::Ident(ident) => ident.sym.to_string(),
+            PropName::Str(s) => s.value.to_string_lossy().into_owned(),
+            _ => {
+                return Err(CompileError::UnsupportedExpression(
+                    "computed destructuring key".into(),
+                ));
+            },
+        };
+        let var_name = match kv.value.as_ref() {
+            Pat::Ident(ident) => ident.id.sym.to_string(),
+            _ => {
+                return Err(CompileError::UnsupportedExpression(
+                    "nested destructuring".into(),
+                ));
+            },
+        };
+        Ok((var_name, key))
     }
 
     /// Compile object destructuring: `const { a, b } = expr`
@@ -3221,62 +3215,8 @@ impl<H: HttpExecutor> PlanExecutor<H> {
                     path,
                     body,
                 } => {
-                    self.api_call_count += 1;
-                    if self.api_call_count > self.config.max_api_calls {
-                        return Err(ExecutionError::RuntimeError {
-                            message: format!(
-                                "Too many API calls: {} (max: {})",
-                                self.api_call_count, self.config.max_api_calls
-                            ),
-                        });
-                    }
-
-                    // LAYER 1 — `${var}` / `${expr}` interpolation, each
-                    // contribution floored inside `resolve_path` (FORK 2).
-                    let templated_path = self.resolve_path(path)?;
-                    let evaluated_body = match body {
-                        Some(expr) => Some(self.evaluate(expr)?),
-                        None => None,
-                    };
-                    // LAYER 2 — `{key}` resolution, moved ahead of dispatch (D-09).
-                    let (resolved_path, resolved_body) = resolve_layer_two_placeholders(
-                        &self.http,
-                        method,
-                        &templated_path,
-                        evaluated_body,
-                    )?;
-                    // THE COMPOSED CHECK — the only check that can see an
-                    // adjacency (T-128-20b). `.` + `.` composes to a traversal and
-                    // 180 + 200 code points compose over the cap, from values that
-                    // each passed both per-value checks above; a residual `{`/`}`
-                    // from an unsubstituted placeholder is refused here too.
-                    let checked_path = ResolvedPath::from_checked(&resolved_path)
-                        .map_err(refusal_to_execution_error)?;
-
-                    let call_start = std::time::Instant::now();
-                    let raw_response = self
-                        .http
-                        .execute_request(method, checked_path, resolved_body.clone())
+                    self.execute_api_call(result_var, method, path, body.as_ref())
                         .await
-                        .map_err(|e| api_call_error(method, &result_var, e))?;
-                    let duration_ms = call_start.elapsed().as_millis() as u64;
-
-                    // Filter blocked fields from API response before scripts can access them.
-                    // This implements the "internal blocklist" - fields that are never accessible.
-                    let response = filter_blocked_fields(raw_response, &self.config.blocked_fields);
-
-                    self.api_calls.push(ApiCallLog {
-                        method: method.clone(),
-                        path: resolved_path,
-                        body: resolved_body,
-                        response: response.clone(),
-                        duration_ms,
-                    });
-
-                    if result_var != "_" {
-                        self.variables.insert(result_var.clone(), response);
-                    }
-                    Ok(StepOutcome::None)
                 },
 
                 PlanStep::Assign { var, expr } => {
@@ -3296,14 +3236,7 @@ impl<H: HttpExecutor> PlanExecutor<H> {
                     } else {
                         else_steps
                     };
-
-                    for step in steps {
-                        match self.execute_step(step).await? {
-                            StepOutcome::None => {},
-                            outcome => return Ok(outcome),
-                        }
-                    }
-                    Ok(StepOutcome::None)
+                    self.execute_steps(steps).await
                 },
 
                 PlanStep::BoundedLoop {
@@ -3312,32 +3245,8 @@ impl<H: HttpExecutor> PlanExecutor<H> {
                     max_iterations,
                     body,
                 } => {
-                    let collection_value = self.evaluate(collection)?;
-                    let items = match collection_value {
-                        JsonValue::Array(arr) => arr,
-                        _ => {
-                            return Err(ExecutionError::RuntimeError {
-                                message: "Loop collection must be an array".into(),
-                            })
-                        },
-                    };
-
-                    let limit = (*max_iterations).min(self.config.max_loop_iterations);
-                    'outer: for item in items.into_iter().take(limit) {
-                        self.variables.insert(item_var.clone(), item);
-
-                        for step in body {
-                            match self.execute_step(step).await? {
-                                StepOutcome::Return(value) => {
-                                    return Ok(StepOutcome::Return(value))
-                                },
-                                StepOutcome::None => {},
-                                StepOutcome::Continue => continue 'outer,
-                                StepOutcome::Break => break 'outer,
-                            }
-                        }
-                    }
-                    Ok(StepOutcome::None)
+                    self.execute_bounded_loop(item_var, collection, *max_iterations, body)
+                        .await
                 },
 
                 PlanStep::Return { value } => {
@@ -3351,114 +3260,18 @@ impl<H: HttpExecutor> PlanExecutor<H> {
                     catch_steps,
                     finally_steps,
                 } => {
-                    // Execute try block
-                    let try_result = async {
-                        for step in try_steps {
-                            match self.execute_step(step).await? {
-                                StepOutcome::None => {},
-                                outcome => return Ok::<StepOutcome, ExecutionError>(outcome),
-                            }
-                        }
-                        Ok(StepOutcome::None)
-                    }
-                    .await;
-
-                    // If try succeeded, just run finally
-                    let result = match try_result {
-                        Ok(outcome) => {
-                            // Try block succeeded
-                            outcome
-                        },
-                        Err(error) => {
-                            // Try block failed, run catch
-                            if let Some(var) = catch_var {
-                                // Store the error in the catch variable
-                                let error_obj = JsonValue::Object(serde_json::Map::from_iter([(
-                                    "message".to_string(),
-                                    JsonValue::String(format!("{}", error)),
-                                )]));
-                                self.variables.insert(var.clone(), error_obj);
-                            }
-
-                            // Execute catch block
-                            let mut catch_outcome = StepOutcome::None;
-                            for step in catch_steps {
-                                match self.execute_step(step).await? {
-                                    StepOutcome::None => {},
-                                    outcome => {
-                                        catch_outcome = outcome;
-                                        break;
-                                    },
-                                }
-                            }
-                            catch_outcome
-                        },
-                    };
-
-                    // Execute finally block (always runs)
-                    for step in finally_steps {
-                        match self.execute_step(step).await? {
-                            StepOutcome::None => {},
-                            outcome => return Ok(outcome),
-                        }
-                    }
-
-                    Ok(result)
+                    self.execute_try_catch(
+                        try_steps,
+                        catch_var.as_deref(),
+                        catch_steps,
+                        finally_steps,
+                    )
+                    .await
                 },
 
                 // Parallel API calls: await Promise.all([api.get(...), ...])
-                // Executed sequentially (true parallelism isn't needed for correctness),
-                // results collected into an array assigned to result_var.
                 PlanStep::ParallelApiCalls { result_var, calls } => {
-                    let mut results = Vec::with_capacity(calls.len());
-                    for (temp_var, method, path, body) in calls {
-                        self.api_call_count += 1;
-                        if self.api_call_count > self.config.max_api_calls {
-                            return Err(ExecutionError::RuntimeError {
-                                message: format!(
-                                    "Maximum API calls exceeded ({})",
-                                    self.config.max_api_calls
-                                ),
-                            });
-                        }
-
-                        // LAYER 1, then LAYER 2, then the COMPOSED check — the same
-                        // three steps as the single `ApiCall` arm. See that arm's
-                        // comments; both arms must carry all three or the class is
-                        // closed on only one of them.
-                        let templated_path = self.resolve_path(path)?;
-                        let evaluated_body = body.as_ref().map(|b| self.evaluate(b)).transpose()?;
-                        let (resolved_path, resolved_body) = resolve_layer_two_placeholders(
-                            &self.http,
-                            method,
-                            &templated_path,
-                            evaluated_body,
-                        )?;
-                        let checked_path = ResolvedPath::from_checked(&resolved_path)
-                            .map_err(refusal_to_execution_error)?;
-                        let call_start = std::time::Instant::now();
-                        let raw_response = self
-                            .http
-                            .execute_request(method, checked_path, resolved_body.clone())
-                            .await
-                            .map_err(|e| api_call_error(method, &temp_var, e))?;
-                        let duration_ms = call_start.elapsed().as_millis() as u64;
-                        let response =
-                            filter_blocked_fields(raw_response, &self.config.blocked_fields);
-
-                        self.api_calls.push(ApiCallLog {
-                            method: method.clone(),
-                            path: resolved_path,
-                            body: resolved_body,
-                            response: response.clone(),
-                            duration_ms,
-                        });
-
-                        results.push(response);
-                    }
-                    self.variables
-                        .insert(result_var.clone(), JsonValue::Array(results));
-                    Ok(StepOutcome::None)
+                    self.execute_parallel_api_calls(result_var, calls).await
                 },
 
                 // Continue: signal to skip to next loop iteration
@@ -3475,46 +3288,8 @@ impl<H: HttpExecutor> PlanExecutor<H> {
                     tool_name,
                     args,
                 } => {
-                    self.api_call_count += 1;
-                    if self.api_call_count > self.config.max_api_calls {
-                        return Err(ExecutionError::RuntimeError {
-                            message: format!(
-                                "Too many calls: {} (max: {})",
-                                self.api_call_count, self.config.max_api_calls
-                            ),
-                        });
-                    }
-
-                    let resolved_args = match args {
-                        Some(expr) => self.evaluate(expr)?,
-                        None => JsonValue::Object(Default::default()),
-                    };
-
-                    let mcp_executor =
-                        self.mcp
-                            .as_ref()
-                            .ok_or_else(|| ExecutionError::RuntimeError {
-                                message: "MCP executor not configured".into(),
-                            })?;
-
-                    let call_start = std::time::Instant::now();
-                    let result = mcp_executor
-                        .call_tool(server_id, tool_name, resolved_args.clone())
-                        .await?;
-                    let duration_ms = call_start.elapsed().as_millis() as u64;
-
-                    self.api_calls.push(ApiCallLog {
-                        method: format!("MCP:{}.{}", server_id, tool_name),
-                        path: format!("{}/{}", server_id, tool_name),
-                        body: Some(resolved_args),
-                        response: result.clone(),
-                        duration_ms,
-                    });
-
-                    if result_var != "_" {
-                        self.variables.insert(result_var.clone(), result);
-                    }
-                    Ok(StepOutcome::None)
+                    self.execute_mcp_call(result_var, server_id, tool_name, args.as_ref())
+                        .await
                 },
 
                 // SDK call: await api.getCostAndUsage({ ... })
@@ -3523,47 +3298,292 @@ impl<H: HttpExecutor> PlanExecutor<H> {
                     operation,
                     args,
                 } => {
-                    self.api_call_count += 1;
-                    if self.api_call_count > self.config.max_api_calls {
-                        return Err(ExecutionError::RuntimeError {
-                            message: format!(
-                                "Too many calls: {} (max: {})",
-                                self.api_call_count, self.config.max_api_calls
-                            ),
-                        });
-                    }
-
-                    let resolved_args =
-                        args.as_ref().map(|expr| self.evaluate(expr)).transpose()?;
-
-                    let sdk_executor =
-                        self.sdk
-                            .as_ref()
-                            .ok_or_else(|| ExecutionError::RuntimeError {
-                                message: "SDK executor not configured".into(),
-                            })?;
-
-                    let call_start = std::time::Instant::now();
-                    let result = sdk_executor
-                        .execute_operation(operation, resolved_args.clone())
-                        .await?;
-                    let duration_ms = call_start.elapsed().as_millis() as u64;
-
-                    self.api_calls.push(ApiCallLog {
-                        method: operation.clone(),
-                        path: format!("sdk:{}", operation),
-                        body: resolved_args,
-                        response: result.clone(),
-                        duration_ms,
-                    });
-
-                    if result_var != "_" {
-                        self.variables.insert(result_var.clone(), result);
-                    }
-                    Ok(StepOutcome::None)
+                    self.execute_sdk_call(result_var, operation, args.as_ref())
+                        .await
                 },
             }
         })
+    }
+
+    /// Execute steps in order, stopping at the first one that returns, continues
+    /// or breaks, and passing that outcome up.
+    async fn execute_steps(&mut self, steps: &[PlanStep]) -> Result<StepOutcome, ExecutionError> {
+        for step in steps {
+            match self.execute_step(step).await? {
+                StepOutcome::None => {},
+                outcome => return Ok(outcome),
+            }
+        }
+        Ok(StepOutcome::None)
+    }
+
+    /// Execute a `PlanStep::ApiCall`: count it, send it, store the response.
+    async fn execute_api_call(
+        &mut self,
+        result_var: &str,
+        method: &str,
+        path: &PathTemplate,
+        body: Option<&ValueExpr>,
+    ) -> Result<StepOutcome, ExecutionError> {
+        self.api_call_count += 1;
+        if self.api_call_count > self.config.max_api_calls {
+            return Err(ExecutionError::RuntimeError {
+                message: format!(
+                    "Too many API calls: {} (max: {})",
+                    self.api_call_count, self.config.max_api_calls
+                ),
+            });
+        }
+
+        let response = self
+            .send_api_request(result_var, method, path, body)
+            .await?;
+
+        if result_var != "_" {
+            self.variables.insert(result_var.to_string(), response);
+        }
+        Ok(StepOutcome::None)
+    }
+
+    /// Resolve, check, send and log one HTTP request, returning the response
+    /// with the blocked fields removed.
+    ///
+    /// Both the single and the `Promise.all` call steps go through here, so
+    /// neither can miss one of the three path checks. The CALLER enforces the
+    /// call limit first. `result_var` only names the call in an error.
+    async fn send_api_request(
+        &mut self,
+        result_var: &str,
+        method: &str,
+        path: &PathTemplate,
+        body: Option<&ValueExpr>,
+    ) -> Result<JsonValue, ExecutionError> {
+        // LAYER 1 — `${var}` / `${expr}` interpolation, each
+        // contribution floored inside `resolve_path` (FORK 2).
+        let templated_path = self.resolve_path(path)?;
+        let evaluated_body = body.map(|expr| self.evaluate(expr)).transpose()?;
+        // LAYER 2 — `{key}` resolution, moved ahead of dispatch (D-09).
+        let (resolved_path, resolved_body) =
+            resolve_layer_two_placeholders(&self.http, method, &templated_path, evaluated_body)?;
+        // THE COMPOSED CHECK — the only check that can see an
+        // adjacency (T-128-20b). `.` + `.` composes to a traversal and
+        // 180 + 200 code points compose over the cap, from values that
+        // each passed both per-value checks above; a residual `{`/`}`
+        // from an unsubstituted placeholder is refused here too.
+        let checked_path =
+            ResolvedPath::from_checked(&resolved_path).map_err(refusal_to_execution_error)?;
+
+        let call_start = std::time::Instant::now();
+        let raw_response = self
+            .http
+            .execute_request(method, checked_path, resolved_body.clone())
+            .await
+            .map_err(|e| api_call_error(method, result_var, e))?;
+        let duration_ms = call_start.elapsed().as_millis() as u64;
+
+        // Filter blocked fields from API response before scripts can access them.
+        // This implements the "internal blocklist" - fields that are never accessible.
+        let response = filter_blocked_fields(raw_response, &self.config.blocked_fields);
+
+        self.api_calls.push(ApiCallLog {
+            method: method.to_string(),
+            path: resolved_path,
+            body: resolved_body,
+            response: response.clone(),
+            duration_ms,
+        });
+
+        Ok(response)
+    }
+
+    /// Execute a `PlanStep::ParallelApiCalls`.
+    ///
+    /// Executed sequentially (true parallelism isn't needed for correctness),
+    /// results collected into an array assigned to result_var.
+    async fn execute_parallel_api_calls(
+        &mut self,
+        result_var: &str,
+        calls: &[(String, String, PathTemplate, Option<ValueExpr>)],
+    ) -> Result<StepOutcome, ExecutionError> {
+        let mut results = Vec::with_capacity(calls.len());
+        for (temp_var, method, path, body) in calls {
+            self.api_call_count += 1;
+            if self.api_call_count > self.config.max_api_calls {
+                return Err(ExecutionError::RuntimeError {
+                    message: format!("Maximum API calls exceeded ({})", self.config.max_api_calls),
+                });
+            }
+
+            let response = self
+                .send_api_request(temp_var, method, path, body.as_ref())
+                .await?;
+            results.push(response);
+        }
+        self.variables
+            .insert(result_var.to_string(), JsonValue::Array(results));
+        Ok(StepOutcome::None)
+    }
+
+    /// Execute a `PlanStep::BoundedLoop`, capped by both the plan's own bound
+    /// and the configured maximum.
+    async fn execute_bounded_loop(
+        &mut self,
+        item_var: &str,
+        collection: &ValueExpr,
+        max_iterations: usize,
+        body: &[PlanStep],
+    ) -> Result<StepOutcome, ExecutionError> {
+        let collection_value = self.evaluate(collection)?;
+        let items = match collection_value {
+            JsonValue::Array(arr) => arr,
+            _ => {
+                return Err(ExecutionError::RuntimeError {
+                    message: "Loop collection must be an array".into(),
+                })
+            },
+        };
+
+        let limit = max_iterations.min(self.config.max_loop_iterations);
+        for item in items.into_iter().take(limit) {
+            self.variables.insert(item_var.to_string(), item);
+
+            match self.execute_steps(body).await? {
+                StepOutcome::Return(value) => return Ok(StepOutcome::Return(value)),
+                StepOutcome::None | StepOutcome::Continue => {},
+                StepOutcome::Break => break,
+            }
+        }
+        Ok(StepOutcome::None)
+    }
+
+    /// Execute a `PlanStep::TryCatch`.
+    async fn execute_try_catch(
+        &mut self,
+        try_steps: &[PlanStep],
+        catch_var: Option<&str>,
+        catch_steps: &[PlanStep],
+        finally_steps: &[PlanStep],
+    ) -> Result<StepOutcome, ExecutionError> {
+        // Execute try block; if it succeeded, just run finally
+        let result = match self.execute_steps(try_steps).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // Try block failed, run catch
+                if let Some(var) = catch_var {
+                    // Store the error in the catch variable
+                    let error_obj = JsonValue::Object(serde_json::Map::from_iter([(
+                        "message".to_string(),
+                        JsonValue::String(format!("{}", error)),
+                    )]));
+                    self.variables.insert(var.to_string(), error_obj);
+                }
+
+                // Execute catch block. An error here leaves the step at once,
+                // without running the finally block.
+                self.execute_steps(catch_steps).await?
+            },
+        };
+
+        // Execute finally block; its own return/continue/break wins
+        match self.execute_steps(finally_steps).await? {
+            StepOutcome::None => Ok(result),
+            outcome => Ok(outcome),
+        }
+    }
+
+    /// Execute a `PlanStep::McpCall`.
+    #[cfg(feature = "mcp-code-mode")]
+    async fn execute_mcp_call(
+        &mut self,
+        result_var: &str,
+        server_id: &str,
+        tool_name: &str,
+        args: Option<&ValueExpr>,
+    ) -> Result<StepOutcome, ExecutionError> {
+        self.count_backend_call()?;
+
+        let resolved_args = match args {
+            Some(expr) => self.evaluate(expr)?,
+            None => JsonValue::Object(Default::default()),
+        };
+
+        let mcp_executor = self
+            .mcp
+            .as_ref()
+            .ok_or_else(|| ExecutionError::RuntimeError {
+                message: "MCP executor not configured".into(),
+            })?;
+
+        let call_start = std::time::Instant::now();
+        let result = mcp_executor
+            .call_tool(server_id, tool_name, resolved_args.clone())
+            .await?;
+        let duration_ms = call_start.elapsed().as_millis() as u64;
+
+        self.api_calls.push(ApiCallLog {
+            method: format!("MCP:{}.{}", server_id, tool_name),
+            path: format!("{}/{}", server_id, tool_name),
+            body: Some(resolved_args),
+            response: result.clone(),
+            duration_ms,
+        });
+
+        if result_var != "_" {
+            self.variables.insert(result_var.to_string(), result);
+        }
+        Ok(StepOutcome::None)
+    }
+
+    /// Execute a `PlanStep::SdkCall`.
+    async fn execute_sdk_call(
+        &mut self,
+        result_var: &str,
+        operation: &str,
+        args: Option<&ValueExpr>,
+    ) -> Result<StepOutcome, ExecutionError> {
+        self.count_backend_call()?;
+
+        let resolved_args = args.map(|expr| self.evaluate(expr)).transpose()?;
+
+        let sdk_executor = self
+            .sdk
+            .as_ref()
+            .ok_or_else(|| ExecutionError::RuntimeError {
+                message: "SDK executor not configured".into(),
+            })?;
+
+        let call_start = std::time::Instant::now();
+        let result = sdk_executor
+            .execute_operation(operation, resolved_args.clone())
+            .await?;
+        let duration_ms = call_start.elapsed().as_millis() as u64;
+
+        self.api_calls.push(ApiCallLog {
+            method: operation.to_string(),
+            path: format!("sdk:{}", operation),
+            body: resolved_args,
+            response: result.clone(),
+            duration_ms,
+        });
+
+        if result_var != "_" {
+            self.variables.insert(result_var.to_string(), result);
+        }
+        Ok(StepOutcome::None)
+    }
+
+    /// Count an MCP or SDK call against the shared call limit.
+    fn count_backend_call(&mut self) -> Result<(), ExecutionError> {
+        self.api_call_count += 1;
+        if self.api_call_count > self.config.max_api_calls {
+            return Err(ExecutionError::RuntimeError {
+                message: format!(
+                    "Too many calls: {} (max: {})",
+                    self.api_call_count, self.config.max_api_calls
+                ),
+            });
+        }
+        Ok(())
     }
 
     /// Resolve a path template to a concrete path string — LAYER 1.

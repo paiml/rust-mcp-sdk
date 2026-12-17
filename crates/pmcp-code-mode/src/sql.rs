@@ -6,12 +6,14 @@
 //!
 //! Gated behind the `sql-code-mode` feature.
 
+use crate::parser_stack;
 use crate::types::{
     CodeType, Complexity, SecurityAnalysis, SecurityIssue, SecurityIssueType, ValidationError,
 };
 use sqlparser::ast::{
-    AssignmentTarget, Expr, FromTable, GroupByExpr, Join, LimitClause, ObjectName, Query, Select,
-    SelectItem, SetExpr, Statement, TableFactor, TableObject, TableWithJoins,
+    AssignmentTarget, Delete, Expr, FromTable, GroupByExpr, Insert, Join, LimitClause, ObjectName,
+    Query, Select, SelectItem, SetExpr, Statement, TableFactor, TableObject, TableWithJoins,
+    Update,
 };
 use sqlparser::dialect::{Dialect, GenericDialect};
 use sqlparser::parser::Parser;
@@ -146,6 +148,10 @@ impl SqlValidator {
             });
         }
 
+        parser_stack::sized_for(trimmed, || self.parse_and_analyze(trimmed))
+    }
+
+    fn parse_and_analyze(&self, trimmed: &str) -> Result<SqlStatementInfo, ValidationError> {
         let statements = Parser::parse_sql(self.dialect.as_dialect(), trimmed).map_err(|e| {
             ValidationError::ParseError {
                 message: format!("SQL parse error: {}", e),
@@ -260,59 +266,9 @@ impl SqlValidator {
                 info.statement_type = SqlStatementType::Select;
                 self.analyze_query(query, &mut info);
             },
-            Statement::Insert(insert) => {
-                info.statement_type = SqlStatementType::Insert;
-                if let TableObject::TableName(name) = &insert.table {
-                    add_object_name(&mut info.tables, name);
-                }
-                for col in &insert.columns {
-                    // sqlparser 0.62 changed insert column items: use Display
-                    // instead of the removed `.value` field on ObjectName/Ident.
-                    info.columns.insert(col.to_string());
-                }
-                if let Some(source) = &insert.source {
-                    self.analyze_query(source, &mut info);
-                }
-            },
-            Statement::Update(update) => {
-                info.statement_type = SqlStatementType::Update;
-                self.analyze_table_with_joins(&update.table, &mut info);
-                for assignment in &update.assignments {
-                    match &assignment.target {
-                        AssignmentTarget::ColumnName(name) => {
-                            add_object_name(&mut info.columns, name);
-                        },
-                        AssignmentTarget::Tuple(names) => {
-                            for n in names {
-                                add_object_name(&mut info.columns, n);
-                            }
-                        },
-                    }
-                    self.analyze_expr(&assignment.value, &mut info);
-                }
-                if let Some(expr) = &update.selection {
-                    info.has_where = true;
-                    self.analyze_expr(expr, &mut info);
-                }
-            },
-            Statement::Delete(delete) => {
-                info.statement_type = SqlStatementType::Delete;
-                match &delete.from {
-                    FromTable::WithFromKeyword(tables) | FromTable::WithoutKeyword(tables) => {
-                        for t in tables {
-                            self.analyze_table_with_joins(t, &mut info);
-                        }
-                    },
-                }
-                // Multi-table delete names
-                for t in &delete.tables {
-                    add_object_name(&mut info.tables, t);
-                }
-                if let Some(expr) = &delete.selection {
-                    info.has_where = true;
-                    self.analyze_expr(expr, &mut info);
-                }
-            },
+            Statement::Insert(insert) => self.analyze_insert(insert, &mut info),
+            Statement::Update(update) => self.analyze_update(update, &mut info),
+            Statement::Delete(delete) => self.analyze_delete(delete, &mut info),
             Statement::Truncate(truncate) => {
                 info.statement_type = SqlStatementType::Delete;
                 for tn in &truncate.table_names {
@@ -340,6 +296,62 @@ impl SqlValidator {
         }
 
         info
+    }
+
+    fn analyze_insert(&self, insert: &Insert, info: &mut SqlStatementInfo) {
+        info.statement_type = SqlStatementType::Insert;
+        if let TableObject::TableName(name) = &insert.table {
+            add_object_name(&mut info.tables, name);
+        }
+        for col in &insert.columns {
+            // sqlparser 0.62 changed insert column items: use Display
+            // instead of the removed `.value` field on ObjectName/Ident.
+            info.columns.insert(col.to_string());
+        }
+        if let Some(source) = &insert.source {
+            self.analyze_query(source, info);
+        }
+    }
+
+    fn analyze_update(&self, update: &Update, info: &mut SqlStatementInfo) {
+        info.statement_type = SqlStatementType::Update;
+        self.analyze_table_with_joins(&update.table, info);
+        for assignment in &update.assignments {
+            match &assignment.target {
+                AssignmentTarget::ColumnName(name) => {
+                    add_object_name(&mut info.columns, name);
+                },
+                AssignmentTarget::Tuple(names) => {
+                    for n in names {
+                        add_object_name(&mut info.columns, n);
+                    }
+                },
+            }
+            self.analyze_expr(&assignment.value, info);
+        }
+        if let Some(expr) = &update.selection {
+            info.has_where = true;
+            self.analyze_expr(expr, info);
+        }
+    }
+
+    fn analyze_delete(&self, delete: &Delete, info: &mut SqlStatementInfo) {
+        info.statement_type = SqlStatementType::Delete;
+        match &delete.from {
+            FromTable::WithFromKeyword(tables) | FromTable::WithoutKeyword(tables) => {
+                for t in tables {
+                    self.analyze_table_with_joins(t, info);
+                }
+            },
+        }
+        // Multi-table delete names
+        for t in &delete.tables {
+            add_object_name(&mut info.tables, t);
+        }
+        if let Some(expr) = &delete.selection {
+            info.has_where = true;
+            self.analyze_expr(expr, info);
+        }
     }
 
     fn analyze_query(&self, query: &Query, info: &mut SqlStatementInfo) {

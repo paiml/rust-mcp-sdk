@@ -1,6 +1,6 @@
 [package]
 name = "pmcp-code-mode"
-version = "0.7.4"
+version = "0.7.5"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/paiml/rust-mcp-sdk"
@@ -66,14 +66,15 @@ graphql-parser = "0.4"
 toml = "1.0"
 
 # JavaScript parsing (optional, for OpenAPI Code Mode).
-# Aligned to the coherent swc "41" generation (parser 41, ast 25, visit 25,
-# common 23). These four crates share generated AST/visitor types and MUST move
-# together — a mixed set (e.g. parser 41 + ast 23) resolves two copies of
+# Aligned to the coherent swc "47" generation (parser 47, ast 30, visit 30,
+# common 27). These four crates share generated AST/visitor types and MUST move
+# together — a mixed set (e.g. parser 47 + ast 25) resolves two copies of
 # swc_ecma_ast and breaks the `Visit` impl in javascript.rs with E0053.
-swc_ecma_parser = { version = "41", optional = true }
-swc_ecma_ast = { version = "25", optional = true }
-swc_ecma_visit = { version = "25", optional = true }
-swc_common = { version = "23", optional = true }
+swc_ecma_parser = { version = "47", optional = true }
+stacker = { version = "0.1", optional = true }
+swc_ecma_ast = { version = "30", optional = true }
+swc_ecma_visit = { version = "30", optional = true }
+swc_common = { version = "27", optional = true }
 
 # SQL parsing (optional, for SQL Code Mode)
 sqlparser = { version = "0.62", optional = true }
@@ -91,8 +92,8 @@ aws-sdk-verifiedpermissions = { version = "1", default-features = false, feature
 
 [features]
 default = []
-openapi-code-mode = ["dep:swc_ecma_parser", "dep:swc_ecma_ast", "dep:swc_ecma_visit", "dep:swc_common"]
-sql-code-mode = ["dep:sqlparser"]
+openapi-code-mode = ["dep:stacker", "dep:swc_ecma_parser", "dep:swc_ecma_ast", "dep:swc_ecma_visit", "dep:swc_common"]
+sql-code-mode = ["dep:sqlparser", "dep:stacker"]
 js-runtime = ["openapi-code-mode"]
 mcp-code-mode = ["js-runtime"]
 cedar = ["dep:cedar-policy"]

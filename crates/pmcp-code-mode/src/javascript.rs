@@ -33,6 +33,7 @@
 //! - delete operator
 //! - Prototype manipulation
 
+use crate::script_parser::{self, ParseFailure};
 use crate::types::{
     CodeLocation, CodeType, Complexity, SecurityAnalysis, SecurityIssue, SecurityIssueType,
     ValidationError,
@@ -40,7 +41,6 @@ use crate::types::{
 use std::collections::HashSet;
 use swc_common::{sync::Lrc, SourceMap, Span};
 use swc_ecma_ast::*;
-use swc_ecma_parser::{lexer::Lexer, Parser, StringInput, Syntax};
 use swc_ecma_visit::{Visit, VisitWith};
 
 /// HTTP methods that can be called via the api object.
@@ -303,49 +303,40 @@ impl JavaScriptValidator {
 
         // Try to find @returns annotation in comments
         for line in code.lines() {
-            let trimmed = line.trim();
-
-            // Check for triple-slash comment: /// @returns { ... }
-            // Must check before double-slash since /// starts with //
-            if let Some(rest) = trimmed.strip_prefix("///") {
-                if let Some(returns_content) = Self::extract_returns_content(rest) {
-                    declaration.has_declaration = true;
-                    declaration.type_string = Some(returns_content.clone());
-                    declaration.declared_fields = Self::extract_fields_from_type(&returns_content);
-                    declaration.has_spread_risk = returns_content.contains("...");
-                    return declaration;
-                }
-            }
-            // Check for double-slash comment: // @returns { ... }
-            else if let Some(rest) = trimmed.strip_prefix("//") {
-                if let Some(returns_content) = Self::extract_returns_content(rest) {
-                    declaration.has_declaration = true;
-                    declaration.type_string = Some(returns_content.clone());
-                    declaration.declared_fields = Self::extract_fields_from_type(&returns_content);
-                    declaration.has_spread_risk = returns_content.contains("...");
-                    return declaration;
-                }
-            }
-
-            // Check for JSDoc comment start: /** @returns { ... } */ or /** ... @returns ... */
-            if trimmed.starts_with("/**") || trimmed.starts_with("*") {
-                let content = trimmed
-                    .trim_start_matches("/**")
-                    .trim_start_matches('*')
-                    .trim_end_matches("*/")
-                    .trim();
-
-                if let Some(returns_content) = Self::extract_returns_content(content) {
-                    declaration.has_declaration = true;
-                    declaration.type_string = Some(returns_content.clone());
-                    declaration.declared_fields = Self::extract_fields_from_type(&returns_content);
-                    declaration.has_spread_risk = returns_content.contains("...");
-                    return declaration;
-                }
+            if let Some(returns_content) = Self::returns_content_in_line(line.trim()) {
+                declaration.has_declaration = true;
+                declaration.declared_fields = Self::extract_fields_from_type(&returns_content);
+                declaration.has_spread_risk = returns_content.contains("...");
+                declaration.type_string = Some(returns_content);
+                return declaration;
             }
         }
 
         declaration
+    }
+
+    /// The @returns content of one trimmed source line, if it is a comment that has one.
+    fn returns_content_in_line(trimmed: &str) -> Option<String> {
+        // Check for triple-slash comment: /// @returns { ... }
+        // Must check before double-slash since /// starts with //
+        let line_comment = trimmed
+            .strip_prefix("///")
+            .or_else(|| trimmed.strip_prefix("//"));
+        if let Some(returns_content) = line_comment.and_then(Self::extract_returns_content) {
+            return Some(returns_content);
+        }
+
+        // Check for JSDoc comment start: /** @returns { ... } */ or /** ... @returns ... */
+        if trimmed.starts_with("/**") || trimmed.starts_with("*") {
+            let content = trimmed
+                .trim_start_matches("/**")
+                .trim_start_matches('*')
+                .trim_end_matches("*/")
+                .trim();
+            return Self::extract_returns_content(content);
+        }
+
+        None
     }
 
     /// Extract the content after @returns.
@@ -360,30 +351,30 @@ impl JavaScriptValidator {
         let content_start = after_tag.find(['{', '('])?;
 
         // Find the matching closing bracket
-        let chars: Vec<char> = after_tag[content_start..].chars().collect();
-        let open_char = chars[0];
+        let content = &after_tag[content_start..];
+        let open_char = if content.starts_with('{') { '{' } else { '(' };
         let close_char = if open_char == '{' { '}' } else { ')' };
 
         let mut depth = 0;
         let mut end_pos = 0;
 
-        for (i, c) in chars.iter().enumerate() {
-            if *c == open_char {
+        for (i, c) in content.char_indices() {
+            if c == open_char {
                 depth += 1;
-            } else if *c == close_char {
+            } else if c == close_char {
                 depth -= 1;
                 if depth == 0 {
-                    end_pos = i + 1;
+                    end_pos = i + c.len_utf8();
                     break;
                 }
             }
         }
 
         if end_pos > 0 {
-            Some(after_tag[content_start..content_start + end_pos].to_string())
+            Some(content[..end_pos].to_string())
         } else {
             // If no closing bracket found, take the rest of the line
-            Some(after_tag[content_start..].trim().to_string())
+            Some(content.trim().to_string())
         }
     }
 
@@ -462,22 +453,17 @@ impl JavaScriptValidator {
             code.to_string(),
         );
 
-        let lexer = Lexer::new(
-            Syntax::Es(Default::default()),
-            EsVersion::Es2022,
-            StringInput::from(&*fm),
-            None,
-        );
-
-        let mut parser = Parser::new_from(lexer);
-
-        let module = parser
-            .parse_module()
-            .map_err(|e| ValidationError::ParseError {
-                message: format!("JavaScript parse error: {:?}", e.into_kind()),
+        let module = script_parser::parse(&fm).map_err(|failure| match failure {
+            ParseFailure::Syntax(message) => ValidationError::ParseError {
+                message,
                 line: 0,
                 column: 0,
-            })?;
+            },
+            ParseFailure::TooDeep => ValidationError::SecurityError {
+                message: script_parser::TOO_DEEP.into(),
+                issue: SecurityIssueType::DeepNesting,
+            },
+        })?;
 
         // Visit the AST to extract information and check safety
         let mut visitor = SafetyVisitor::new(&cm).with_sdk_operations(self.sdk_operations.clone());
@@ -732,65 +718,77 @@ impl SafetyVisitor {
 
     fn check_api_call(&mut self, call: &CallExpr) {
         // Check for api.method() pattern
-        if let Callee::Expr(expr) = &call.callee {
-            if let Expr::Member(member) = &**expr {
-                if let Expr::Ident(obj) = &*member.obj {
-                    if obj.sym.as_ref() == "api" {
-                        if let MemberProp::Ident(method_ident) = &member.prop {
-                            let method_name = method_ident.sym.as_ref();
+        let Callee::Expr(expr) = &call.callee else {
+            return;
+        };
+        let Expr::Member(member) = &**expr else {
+            return;
+        };
+        let Expr::Ident(obj) = &*member.obj else {
+            return;
+        };
+        if obj.sym.as_ref() != "api" {
+            return;
+        }
+        let MemberProp::Ident(method_ident) = &member.prop else {
+            return;
+        };
+        let method_name = method_ident.sym.as_ref();
 
-                            if !self.sdk_operations.is_empty() {
-                                // SDK mode: validate against allowed operation names
-                                if self.sdk_operations.contains(method_name) {
-                                    self.methods_used.insert(method_name.to_string());
-                                    self.endpoints_accessed
-                                        .insert(format!("sdk:{}", method_name));
-                                    // No path extraction needed for SDK calls
-                                } else {
-                                    self.add_violation(
-                                        SafetyViolationType::UnknownApiCall,
-                                        &format!(
-                                            "Unknown SDK operation: api.{}(). Check the code mode schema resource for available operations.",
-                                            method_name
-                                        ),
-                                        call.span,
-                                    );
-                                }
-                                return;
-                            }
+        if !self.sdk_operations.is_empty() {
+            self.check_sdk_call(method_name, call);
+        } else {
+            self.check_http_call(method_name, call);
+        }
+    }
 
-                            // HTTP mode: validate against known HTTP methods
-                            if let Some(method) = HttpMethod::from_str(method_name) {
-                                self.methods_used.insert(method_name.to_uppercase());
+    /// SDK mode: validate against allowed operation names.
+    fn check_sdk_call(&mut self, method_name: &str, call: &CallExpr) {
+        if self.sdk_operations.contains(method_name) {
+            self.methods_used.insert(method_name.to_string());
+            self.endpoints_accessed
+                .insert(format!("sdk:{}", method_name));
+            // No path extraction needed for SDK calls
+        } else {
+            self.add_violation(
+                SafetyViolationType::UnknownApiCall,
+                &format!(
+                    "Unknown SDK operation: api.{}(). Check the code mode schema resource for available operations.",
+                    method_name
+                ),
+                call.span,
+            );
+        }
+    }
 
-                                // Extract path from first argument
-                                let (path, is_dynamic) = if let Some(arg) = call.args.first() {
-                                    self.extract_path(&arg.expr)
-                                } else {
-                                    ("unknown".into(), false)
-                                };
+    /// HTTP mode: validate against known HTTP methods.
+    fn check_http_call(&mut self, method_name: &str, call: &CallExpr) {
+        if let Some(method) = HttpMethod::from_str(method_name) {
+            self.methods_used.insert(method_name.to_uppercase());
 
-                                self.endpoints_accessed.insert(path.clone());
+            // Extract path from first argument
+            let (path, is_dynamic) = if let Some(arg) = call.args.first() {
+                self.extract_path(&arg.expr)
+            } else {
+                ("unknown".into(), false)
+            };
 
-                                let loc = self.span_to_location(call.span);
-                                self.api_calls.push(ApiCall {
-                                    method,
-                                    path,
-                                    is_dynamic_path: is_dynamic,
-                                    line: loc.line,
-                                    column: loc.column,
-                                });
-                            } else {
-                                self.add_violation(
-                                    SafetyViolationType::UnknownApiCall,
-                                    &format!("Unknown api method: api.{}()", method_name),
-                                    call.span,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+            self.endpoints_accessed.insert(path.clone());
+
+            let loc = self.span_to_location(call.span);
+            self.api_calls.push(ApiCall {
+                method,
+                path,
+                is_dynamic_path: is_dynamic,
+                line: loc.line,
+                column: loc.column,
+            });
+        } else {
+            self.add_violation(
+                SafetyViolationType::UnknownApiCall,
+                &format!("Unknown api method: api.{}()", method_name),
+                call.span,
+            );
         }
     }
 
@@ -837,6 +835,14 @@ impl SafetyVisitor {
 impl Visit for SafetyVisitor {
     // Track depth
     fn visit_block_stmt(&mut self, n: &BlockStmt) {
+        self.current_depth += 1;
+        self.max_depth = self.max_depth.max(self.current_depth);
+        n.visit_children_with(self);
+        self.current_depth -= 1;
+    }
+
+    // A function's braces nest like any others, but swc gives them their own node.
+    fn visit_function_body(&mut self, n: &FunctionBody) {
         self.current_depth += 1;
         self.max_depth = self.max_depth.max(self.current_depth);
         n.visit_children_with(self);
@@ -1094,6 +1100,27 @@ fn violation_to_security_issue(violation: SafetyViolationType) -> SecurityIssueT
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every pair of braces is one level, a function's own included.
+    #[test]
+    fn arrow_function_bodies_count_toward_the_nesting_limit() {
+        let nested = |levels: usize| {
+            let (open, close) = (
+                "[1].map((x) => { return ".repeat(levels),
+                "; })".repeat(levels),
+            );
+            format!("const r = {open}x{close}; return r;")
+        };
+        let validator = JavaScriptValidator::default();
+        let depth = |levels| {
+            validator
+                .validate(&nested(levels))
+                .map(|info| info.max_depth)
+        };
+        assert_eq!(depth(3).unwrap(), 3);
+        assert_eq!(depth(10).unwrap(), 10);
+        assert!(depth(11).is_err(), "the default limit is 10");
+    }
 
     #[test]
     fn test_simple_api_call() {
