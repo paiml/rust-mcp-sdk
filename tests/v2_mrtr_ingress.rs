@@ -170,6 +170,11 @@ impl AuthProvider for FixedSubjectAuth {
     async fn validate_request(&self, header: Option<&str>) -> pmcp::Result<Option<AuthContext>> {
         Ok(header.map(|_| AuthContext::new(self.0)))
     }
+
+    // Anonymous requests get past the transport, so the MRTR refusal is tested.
+    fn is_required(&self) -> bool {
+        false
+    }
 }
 
 // ===========================================================================

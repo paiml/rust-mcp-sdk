@@ -200,7 +200,7 @@ impl AuthProvider for RejectingAuth {
         authorization_header: Option<&str>,
     ) -> pmcp::Result<Option<AuthContext>> {
         match authorization_header {
-            Some("Bearer good-token") => Ok(None),
+            Some("Bearer good-token") => Ok(Some(AuthContext::new("alice"))),
             _ => Err(pmcp::Error::authentication("missing or invalid token")),
         }
     }

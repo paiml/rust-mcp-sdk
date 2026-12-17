@@ -672,6 +672,36 @@ fn build_cached_payload_server() -> Server {
         .expect("server builds")
 }
 
+/// The event [`spawn_resumable`] stores on its session before any request.
+#[cfg(feature = "v1-compat")]
+const SEEDED_EVENT: &str = "seeded-event";
+
+/// The default config, with one known event to resume from: a cursor that names
+/// no event replays nothing.
+#[cfg(feature = "v1-compat")]
+async fn spawn_resumable() -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    use common::v2::spawn_with;
+    use pmcp::server::streamable_http_server::{
+        EventStore, InMemoryEventStore, StreamableHttpServerConfig,
+    };
+    use pmcp::types::{Notification, ProgressNotification, ProgressToken};
+
+    const SESSION: &str = "resumable-session";
+    let seed = ProgressNotification::new(ProgressToken::String("seed".to_string()), 0.0, None);
+    let seed = pmcp::shared::TransportMessage::Notification(Notification::Progress(seed));
+    let store = InMemoryEventStore::default();
+    store
+        .store_event(SESSION, SEEDED_EVENT, &seed)
+        .await
+        .expect("the in-memory store accepts an event");
+    let config = StreamableHttpServerConfig {
+        session_id_generator: Some(Box::new(|| SESSION.to_string())),
+        event_store: Some(Arc::new(store)),
+        ..Default::default()
+    };
+    spawn_with(build_v2_server(), config).await
+}
+
 /// Read a LIVE SSE stream until its first `data:` frame, or give up.
 ///
 /// The shared harness's `get()` reads the body to EOF, which a live SSE stream
@@ -946,7 +976,7 @@ async fn last_event_id_ignored() {
 #[cfg(feature = "v1-compat")]
 #[tokio::test]
 async fn v1_resumability_unchanged() {
-    let (addr, handle) = spawn_default_config(build_v2_server()).await;
+    let (addr, handle) = spawn_resumable().await;
 
     let init = post(addr, &[], &v1_initialize_body()).await;
     let session = init
@@ -958,7 +988,7 @@ async fn v1_resumability_unchanged() {
         addr,
         &[
             header("mcp-session-id", &session),
-            header("last-event-id", "no-such-event"),
+            header("last-event-id", SEEDED_EVENT),
         ],
     )
     .await;
@@ -991,7 +1021,7 @@ async fn v1_resumability_unchanged() {
 #[cfg(feature = "v1-compat")]
 #[tokio::test]
 async fn v1_replayed_event_retains_original_id() {
-    let (addr, handle) = spawn_default_config(build_v2_server()).await;
+    let (addr, handle) = spawn_resumable().await;
 
     // The ORIGINAL request whose response gets stored, at a distinctive id.
     let init = post(
@@ -1029,7 +1059,7 @@ async fn v1_replayed_event_retains_original_id() {
         addr,
         &[
             header("mcp-session-id", &session),
-            header("last-event-id", "no-such-event"),
+            header("last-event-id", SEEDED_EVENT),
         ],
     )
     .await;
