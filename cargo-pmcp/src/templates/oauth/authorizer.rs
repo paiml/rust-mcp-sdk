@@ -89,7 +89,7 @@ async fn handler(event: LambdaEvent<AuthorizerRequest>) -> Result<AuthorizerResp
             context.insert("authenticated".to_string(), json!(auth_context.authenticated));
 
             // Add email if present
-            if let Some(email) = &auth_context.email {{
+            if let Some(email) = auth_context.email() {{
                 context.insert("email".to_string(), json!(email));
             }}
 
@@ -99,8 +99,8 @@ async fn handler(event: LambdaEvent<AuthorizerRequest>) -> Result<AuthorizerResp
             }}
 
             // Add groups
-            if !auth_context.groups.is_empty() {{
-                context.insert("groups".to_string(), json!(auth_context.groups));
+            if !auth_context.groups().is_empty() {{
+                context.insert("groups".to_string(), json!(auth_context.groups()));
             }}
 
             tracing::info!(
@@ -213,7 +213,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-pmcp = {{ version = "0.3", features = ["full"] }}
+pmcp = {{ version = "2.27", features = ["full"] }}
 lambda_runtime = "0.13"
 tokio = {{ version = "1", features = ["full"] }}
 serde = {{ version = "1.0", features = ["derive"] }}

@@ -364,6 +364,10 @@ impl pmcp::server::auth::AuthProvider for OptionalBearer {
             .filter(|subject| !subject.is_empty())
             .map(pmcp::server::auth::AuthContext::new))
     }
+
+    fn is_required(&self) -> bool {
+        false
+    }
 }
 
 // ===========================================================================
@@ -979,18 +983,23 @@ pub fn result_of(response: &Resp) -> &Value {
 /// `client_name` is a parameter and not a constant so a red names the file that
 /// opened the session; every other line of this handshake was identical across
 /// the callers that used to keep private copies.
+/// `headers` carry the credentials: a session belongs to whoever opened it.
 ///
 /// A `--no-default-features --features full-v2` build mints nothing and
 /// validates nothing — the transport spec's "an inbound `Mcp-Session-Id` is
 /// IGNORED" is structural there. Returning a placeholder exercises exactly that
 /// and keeps every v1 leg RUNNING on the severed build instead of skipping.
-pub async fn v1_session(addr: SocketAddr, client_name: &str) -> String {
+pub async fn v1_session(
+    addr: SocketAddr,
+    headers: &[(String, String)],
+    client_name: &str,
+) -> String {
     if !cfg!(feature = "v1-compat") {
         return "no-session-on-a-severed-build".to_string();
     }
     let init = post(
         addr,
-        &[],
+        headers,
         &v1_body(
             "initialize",
             json!(1),

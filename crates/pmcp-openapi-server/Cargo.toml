@@ -1,6 +1,6 @@
 [package]
 name = "pmcp-openapi-server"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/paiml/rust-mcp-sdk"
@@ -37,14 +37,14 @@ name = "pmcp-openapi-server"
 path = "src/main.rs"
 
 [dependencies]
-pmcp = { version = "2.23.0", path = "../..", features = ["streamable-http"] }
+pmcp = { version = "2.27.0", path = "../..", features = ["streamable-http"] }
 # Why (Plan 90-01 Task 1): the `openapi-code-mode` UMBRELLA feature composes
 # `http` + `code-mode` + `pmcp-code-mode/js-runtime`. The bare `["code-mode",
 # "http"]` pair does NOT forward `pmcp-code-mode/js-runtime`, so the
 # `ScriptToolHandler` + code-mode engine path (gated `openapi-code-mode` in
 # Plans 90-04/90-05) would compile out and the binary's script-tool/code-mode
 # wiring would break (RESEARCH Pitfall 4). The binary serves the full surface.
-pmcp-server-toolkit = { version = "0.4.1", path = "../pmcp-server-toolkit", features = ["openapi-code-mode"] }
+pmcp-server-toolkit = { version = "0.4.3", path = "../pmcp-server-toolkit", features = ["openapi-code-mode"] }
 clap = { version = "4", features = ["derive", "env"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tracing = "0.1"
@@ -53,6 +53,8 @@ tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 # config → connector dispatch + assembly seams (matches the toolkit's error
 # style and pmcp-sql-server).
 thiserror = "2"
+sha2 = "0.11"
+hex = "0.4"
 # Why: dispatch builds a shared reqwest::Client (lazy — no network at startup,
 # CF-2) that both the HttpClient connector and the HttpCodeExecutor reuse. MUST
 # match pmcp-server-toolkit's reqwest 0.13 so the shared `reqwest::Client` type

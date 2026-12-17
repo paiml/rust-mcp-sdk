@@ -12,7 +12,7 @@
 //! unit test without terminal access.
 //!
 //! Color coding is applied via the `colored` crate, which respects
-//! the global override set by [`colored::control::set_override(false)`]
+//! the global override set by `colored::control::set_override(false)`
 //! when `--no-color` is active or stdout is piped.
 
 use colored::Colorize;

@@ -18,7 +18,7 @@
 //!   reaches the allocator-heavy decode path (DoS mitigation).
 //! - **Total, panic-free decode (T-92-17):** every malformed / truncated / garbage
 //!   input returns `Err(WorkbookToolError)`, NEVER a panic. The crate `deny(panic)`
-//!   lint plus the [`prop_decode_total`](tests) proptest enforce totality over
+//!   lint plus the `prop_decode_total` proptest enforce totality over
 //!   arbitrary/adversarial input.
 //!
 //! Provenance verification (decoded stamp == bundle stamp) and input re-validation

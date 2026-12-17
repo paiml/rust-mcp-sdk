@@ -65,6 +65,7 @@
 // shared constructor in the parent), names no event-store handle, and cannot
 // even mention an SSE event or a channel sender.
 use super::{ServerState, StreamableHttpServerConfig};
+use crate::server::auth::AuthContext;
 use crate::shared::TransportMessage;
 use crate::types::protocol::Era;
 use axum::http::HeaderMap;
@@ -94,6 +95,16 @@ impl V1State {
 // ---------------------------------------------------------------------------
 // v1 session-map operations — every answer is a constant.
 // ---------------------------------------------------------------------------
+
+/// Null twin of the real `session_owned_by`: this build has no sessions, so
+/// there is no owner to disagree with.
+pub(crate) const fn session_owned_by(
+    _state: &V1State,
+    _session_id: &str,
+    _caller: Option<&AuthContext>,
+) -> bool {
+    true
+}
 
 /// No session, so no version was ever negotiated against one.
 ///
@@ -284,6 +295,7 @@ pub(crate) const fn incoming_session_header(_headers: &HeaderMap) -> Option<Stri
 pub(crate) fn process_init_session(
     _state: &ServerState,
     _era: Option<Era>,
+    _caller: Option<&AuthContext>,
     _session_id: Option<String>,
     _protocol_version: Option<String>,
 ) -> std::result::Result<(Option<String>, bool), Response> {
@@ -298,6 +310,7 @@ pub(crate) fn process_init_session(
 pub(crate) fn validate_non_init_session(
     _state: &ServerState,
     _era: Option<Era>,
+    _caller: Option<&AuthContext>,
     _session_id: Option<String>,
 ) -> std::result::Result<Option<String>, Response> {
     Ok(None)
@@ -340,15 +353,16 @@ pub(crate) const fn validate_protocol_version_matches_session(
 pub(crate) fn resolve_session_for_request(
     state: &ServerState,
     era: Option<Era>,
+    caller: Option<&AuthContext>,
     is_init_request: bool,
     session_id: Option<String>,
     protocol_version: Option<String>,
 ) -> std::result::Result<Option<String>, Response> {
     if is_init_request {
-        let (sid, _is_new) = process_init_session(state, era, session_id, protocol_version)?;
+        let (sid, _is_new) = process_init_session(state, era, caller, session_id, protocol_version)?;
         Ok(sid)
     } else {
-        validate_non_init_session(state, era, session_id)
+        validate_non_init_session(state, era, caller, session_id)
     }
 }
 
@@ -424,7 +438,11 @@ pub(crate) async fn store_response_event(
 /// read: no `Mcp-Session-Id`, no `Accept`, no replay cursor. Stays `async`
 /// because the real half awaits its SSE replay and the shared head `.await`s the
 /// call.
-pub(crate) async fn handle_get_sse_body(_state: &ServerState, _headers: &HeaderMap) -> Response {
+pub(crate) async fn handle_get_sse_body(
+    _state: &ServerState,
+    _headers: &HeaderMap,
+    _caller: Option<&AuthContext>,
+) -> Response {
     super::method_not_allowed_for_verb("GET")
 }
 
@@ -436,6 +454,10 @@ pub(crate) async fn handle_get_sse_body(_state: &ServerState, _headers: &HeaderM
 /// deliberately, the same `405` as the GET twin rather than the real half's
 /// `404 Unknown session ID`, which would leak a session-existence oracle out of
 /// a build that tracks no sessions.
-pub(crate) fn handle_delete_body(_state: &ServerState, _headers: &HeaderMap) -> Response {
+pub(crate) fn handle_delete_body(
+    _state: &ServerState,
+    _headers: &HeaderMap,
+    _caller: Option<&AuthContext>,
+) -> Response {
     super::method_not_allowed_for_verb("DELETE")
 }

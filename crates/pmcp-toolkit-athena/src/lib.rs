@@ -6,11 +6,11 @@
 //! `feedback_avoid_docker_pure_rust_lambda` memory.
 //!
 //! [`AthenaConnector`] implements the toolkit's 3-method
-//! [`SqlConnector`](pmcp_server_toolkit::sql::SqlConnector) trait:
+//! [`SqlConnector`] trait:
 //! [`dialect`](pmcp_server_toolkit::sql::SqlConnector::dialect),
 //! [`execute`](pmcp_server_toolkit::sql::SqlConnector::execute) (canonical
 //! `:name` placeholders translated to `?` via
-//! [`translate_placeholders`](pmcp_server_toolkit::sql::translate_placeholders),
+//! [`translate_placeholders`],
 //! values threaded into `StartQueryExecution.execution_parameters`), and
 //! [`schema_text`](pmcp_server_toolkit::sql::SqlConnector::schema_text) (driven
 //! by `GetTableMetadata`, NOT the Glue catalog).
@@ -38,7 +38,7 @@
 //!
 //! [`ConnectorError`] error text NEVER contains raw AWS credentials — AKIA-shaped
 //! access-key IDs, long secret-key runs, and `Bearer` tokens are redacted via
-//! [`strip_aws_credentials`] before the error is constructed (T-84-07-02).
+//! `strip_aws_credentials` before the error is constructed (T-84-07-02).
 //!
 //! # Example
 //!

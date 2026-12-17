@@ -12,7 +12,7 @@ do not need to add it as a direct dependency.
 
 ```toml
 [dependencies]
-pmcp = { version = "2.3", features = ["macros"] }
+pmcp = { version = "2.27", features = ["macros"] }
 schemars = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 tokio = { version = "1.46", features = ["full"] }

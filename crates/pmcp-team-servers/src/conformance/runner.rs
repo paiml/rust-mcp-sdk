@@ -212,7 +212,7 @@ pub trait ConformanceTarget: Send {
 ///
 /// Construct with [`ClientTarget::in_memory`] (spawns a [`pmcp::Server`] over a
 /// [`crate::DuplexTransport`] pair) or, behind the `http` feature,
-/// [`ClientTarget::http`] (connects to a URL).
+/// `ClientTarget::http` (feature `http`) (connects to a URL).
 pub struct ClientTarget<T: pmcp::shared::Transport> {
     client: pmcp::Client<T>,
     _server_task: Option<tokio::task::JoinHandle<()>>,

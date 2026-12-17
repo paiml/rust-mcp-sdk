@@ -17,7 +17,7 @@
 //! # Pipeline ([`run`])
 //!
 //! [`run`] is the full Shape A pipeline: [`load_config_and_spec`] (parse the
-//! config; parse the spec ONLY when `--spec` is supplied — D-03) → [`dispatch`]
+//! config; parse the spec ONLY when `--spec` is supplied — D-03) → [`dispatch()`]
 //! the `(HttpConnector, HttpCodeExecutor)` pair lazily (CF-2) → [`build_server`]
 //! the [`pmcp::Server`] (single-call + script tools + Code Mode + the configured
 //! resources/prompts, with the spec merged as the `api_schema` resource when
@@ -26,7 +26,7 @@
 //! # Seams
 //!
 //! - [`cli`]: the clap [`Args`] surface (`--config` / `--spec` / `--http`).
-//! - [`dispatch`]: the `[backend]` → `(HttpConnector, HttpCodeExecutor)` pair
+//! - [`dispatch`](mod@dispatch): the `[backend]` → `(HttpConnector, HttpCodeExecutor)` pair
 //!   ([`dispatch::DispatchError`]).
 //! - [`assemble`]: config + pair + optional spec → built [`pmcp::Server`], plus
 //!   the inbound token capture for `oauth_passthrough` (H1).
@@ -185,7 +185,7 @@ pub async fn serve(
 /// Run the FULL Shape A pipeline up to (but not including) blocking on the
 /// serving task, returning the REAL bound address and the serving task handle.
 ///
-/// This is the *exact* binary path — [`load_config_and_spec`] → [`dispatch`] →
+/// This is the *exact* binary path — [`load_config_and_spec`] → [`dispatch()`] →
 /// [`build_server`] → [`serve`] — with no injection. It is the testable seam
 /// [`run`] delegates to: [`run`] calls this and awaits the handle, while
 /// integration tests call it directly to obtain the ephemeral bound address,

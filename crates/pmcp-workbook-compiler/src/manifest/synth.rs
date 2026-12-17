@@ -2,7 +2,7 @@
 //!
 //! [`synthesize`] PROPOSES a candidate [`Manifest`] from colour + the `0_Guide`
 //! legend + block headers; it marks the result `ratified = false` (D-04 — never
-//! auto-applied; ratification is [`super::ratify`]). Colour only PROPOSES, it never
+//! auto-applied; ratification is [`super::ratify()`]). Colour only PROPOSES, it never
 //! decides — the ratified manifest is canonical.
 //!
 //! # The WBCO-02 generalization fix (the §5 gap this plan closes)
@@ -227,7 +227,7 @@ fn apply_dv_fork(
 }
 
 /// Harvest the FROZEN closed-enum domain for a table-row `value` cell at
-/// `value_addr` on `sheet`, reusing the EXACT [`freeze_or_reason`] DV machinery
+/// `value_addr` on `sheet`, reusing the EXACT `freeze_or_reason` DV machinery
 /// (WBV2-02 §3.3 "enum ← data-validation list"). `Some(values)` when a covering
 /// inline-literal list DV freezes to a closed enum; `None` when there is no
 /// covering list DV OR it is ineligible (range/named/formula-backed/too-many/
@@ -506,7 +506,7 @@ pub fn harvest_tier(tier_cell: Option<&str>) -> HarvestedTier {
 }
 
 /// Project an input/output row's `value` cell content into its declared [`Dtype`]
-/// (§3.3 "type ← value cell type"). The SAME parseability witness as [`infer_dtype`]
+/// (§3.3 "type ← value cell type"). The SAME parseability witness as `infer_dtype`
 /// (a numeric-parseable value is `Number`, else `Text`) but over the raw harvested
 /// value text rather than a [`CellRecord`].
 ///
@@ -582,7 +582,7 @@ pub struct HarvestRow<'a> {
 }
 
 /// Project ONE harvested input-table [`HarvestRow`] into a candidate [`CellRole`]
-/// (§3.3), WITHOUT the DV/enum step (the caller applies [`apply_dv_fork`] when a
+/// (§3.3), WITHOUT the DV/enum step (the caller applies `apply_dv_fork` when a
 /// covering data-validation list exists, reusing the EXACT DV machinery so the
 /// enum domain harvest cannot drift). The `cell` key is the fully-qualified cell
 /// coordinate the caller supplies (`sheet!addr`).

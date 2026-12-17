@@ -1,7 +1,7 @@
 //! The four region hashes.
 //!
-//! Computes [`RegionHashes`] over a [`WorkbookMap`] partitioned by the
-//! [`Manifest`] roles. It REUSES the single length-prefixed-sha256
+//! Computes [`RegionHashes`] over a `WorkbookMap` partitioned by the
+//! `Manifest` roles. It REUSES the single length-prefixed-sha256
 //! canonicalization from the runtime ([`pmcp_workbook_runtime::update_field`]) —
 //! NOT a second hand-rolled digest — so the tab/newline boundary-forgery hazard
 //! is solved once.

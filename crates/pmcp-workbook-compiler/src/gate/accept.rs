@@ -9,14 +9,14 @@
 //!    `computed` values (the new golden becomes the computed value) — no stale
 //!    expected target is left behind a pass flag.
 //! 2. **Bind** — write a fingerprint-bound [`ApprovalRecord`]
-//!    ([`governed_artifact::write_approval`], atomic temp→rename) so the gate
+//!    (`governed_artifact::write_approval`, atomic temp→rename) so the gate
 //!    ([`super::gate`]) passes the delta ONLY because a record reproduces THIS
 //!    candidate's [`super::corpus::candidate_fingerprint`] (T-93-06-INHERIT).
 //!
 //! # CR-02 versioned non-overwriting promote (WBGV-06)
 //!
 //! [`promote`] writes the candidate bundle into a NEW `{bundle_id}@{version}/` dir
-//! via a staging-dir → atomic rename ([`governed_artifact::atomic_promote_dir`]),
+//! via a staging-dir → atomic rename (`governed_artifact::atomic_promote_dir`),
 //! refusing to overwrite an existing baseline — so a promote can NEVER destroy the
 //! prior version's audit trail (T-93-06-DESTROY). An [`EmitLane`] enforces the
 //! changelog `from_version` shape: a malformed lane writes ZERO bytes.

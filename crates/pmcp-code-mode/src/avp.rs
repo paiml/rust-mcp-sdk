@@ -23,7 +23,7 @@
 //!
 //! This module requires the `avp` feature:
 //! ```toml
-//! pmcp-code-mode = { version = "0.4.0", features = ["avp"] }
+//! pmcp-code-mode = { version = "0.7", features = ["avp"] }
 //! ```
 
 use aws_config::BehaviorVersion;

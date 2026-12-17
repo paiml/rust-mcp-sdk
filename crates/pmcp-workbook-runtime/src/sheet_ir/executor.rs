@@ -5,7 +5,7 @@
 //!
 //! Phase 11 Plan 05 boundary: this is the RUNTIME `run()` path — it re-runs an
 //! ALREADY-built+expanded `Dag` (the server deserializes a pre-built IR + DAG).
-//! Leaf arithmetic routes through the PURE-RUST [`super::scalar_eval`] via
+//! Leaf arithmetic routes through the PURE-RUST `super::scalar_eval` via
 //! [`eval_leaf`] (no SWC/JS kernel); function dispatch routes through
 //! [`semantics::apply`]; range member-keys + 2-D shape come from the public
 //! [`resolve::expand_range`]. This crate exports a silent-drop [`build_dag`]
@@ -450,7 +450,7 @@ fn record_refs(e: &Expr, env: &CellEnv, current_sheet: &str, trace: &mut EvalTra
 /// deserializes a pre-built IR and reconstructs the DAG ONCE at load).
 ///
 /// For each cell it adds a node, and one `add_edge(cell, dep)` per dependency key
-/// the cell's formula references — collected via the SAME [`collect_ref_keys`]
+/// the cell's formula references — collected via the SAME `collect_ref_keys`
 /// walk the executor's trace uses (so the DAG edges and the eval-time ref-walk
 /// agree, and `Range` edges are correctly included via `expand_range`). A literal
 /// cell is a zero-dependency node. Absent dependency endpoints are registered as

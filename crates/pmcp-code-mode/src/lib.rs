@@ -85,6 +85,11 @@ pub mod cedar_validation;
 #[cfg(feature = "openapi-code-mode")]
 mod javascript;
 
+#[cfg(any(feature = "openapi-code-mode", feature = "sql-code-mode"))]
+mod parser_stack;
+#[cfg(feature = "openapi-code-mode")]
+mod script_parser;
+
 // Static class policy for OpenAPI Code Mode (enforced without an evaluator)
 #[cfg(feature = "openapi-code-mode")]
 pub mod openapi_policy;

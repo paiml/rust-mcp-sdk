@@ -11,7 +11,7 @@
 //! cell-iteration interface — NOT the umya-produced owned cell model (which is
 //! Plan 02's concern and lands in a parallel wave). The owned model that
 //! Plan 02 produces will implement [`CellSource`] in the Plan 04 wiring; HERE
-//! the tests drive a hand-built [`TestCells`] double. This is the seam that
+//! the tests drive a hand-built `TestCells` double. This is the seam that
 //! keeps 93-02 and 93-03 genuinely parallel.
 //!
 //! # The contract is consumed, never re-declared
@@ -91,7 +91,7 @@ pub struct DefinedName {
 /// The synthetic, reader-free cell-iteration interface the linter / parser / DAG
 /// consume — the seam that keeps 93-03 parallel with 93-02 (its umya-produced
 /// owned cell model will implement this trait in the Plan 04 wiring; tests here
-/// use the hand-built [`TestCells`] double).
+/// use the hand-built `TestCells` double).
 ///
 /// Every accessor returns owned views — no umya / `quick-xml` / `zip` type
 /// crosses this boundary, so the linter can never re-open a source workbook.

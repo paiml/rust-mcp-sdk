@@ -929,7 +929,7 @@ fn is_malformed_env_reference(raw: &str) -> bool {
 /// # Scope — exactly the locations a slot can address, and no others
 ///
 /// This walks the document's TABLES, building the same dotted paths
-/// [`resolve_dotted_key`] resolves, and reports a string value that is a
+/// `resolve_dotted_key` resolves, and reports a string value that is a
 /// whole-value environment reference whose path no slot's `config_key` names.
 /// Two boundaries fall out of that, and BOTH are deliberate:
 ///
@@ -966,7 +966,7 @@ fn is_malformed_env_reference(raw: &str) -> bool {
 ///
 /// Returns [`PackageError::ConfigSlotViolation`] naming the first undeclared
 /// key in lexicographic order, with the undeclared keys listed in the reason
-/// (up to [`MAX_LISTED_UNDECLARED`], then a count of the rest) so a config with
+/// (up to `MAX_LISTED_UNDECLARED`, then a count of the rest) so a config with
 /// several is fixed in one pass rather than one per pack.
 ///
 /// Also returns [`PackageError::Serialize`] when `config_bytes` are not

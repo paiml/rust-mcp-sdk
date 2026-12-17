@@ -13,7 +13,7 @@
 //! REVIEWS M5: the mock supports multi-page simulation via
 //! [`AthenaMock::with_pages`] + [`PAGINATED_QUERY_MARKER`]. A SQL containing the
 //! marker returns the FLATTENED concatenation of every installed page — the same
-//! `Vec<Value>` the real [`paginated_get_query_results`] helper would produce
+//! `Vec<Value>` the real `paginated_get_query_results` helper would produce
 //! against a multi-page Athena response. This is the behavioural seam the
 //! pagination integration test asserts on.
 

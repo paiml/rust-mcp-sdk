@@ -88,7 +88,7 @@ fn col_to_index(col: &str) -> Option<u32> {
 ///
 /// This is the SINGLE shared A1→`(row, col)` conversion: the Plan-02 writer
 /// reuses it rather than duplicating column-letter math. Built on the existing
-/// [`parse_a1`] (which canonicalizes + rejects malformed) + [`col_to_index`]
+/// [`parse_a1`] (which canonicalizes + rejects malformed) + `col_to_index`
 /// (1-based column index). Returns `None` for any malformed address — never a
 /// panic. The returned column is `u16` and the row is `u32`, matching the
 /// writer's `ColNum`/`RowNum` (so the writer needs no second cast layer).

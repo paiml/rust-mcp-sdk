@@ -1,11 +1,11 @@
 //! `sheet_ir` skeleton + the Excel-semantics layer (CMP-03).
 //!
-//! Holds the eval-boundary value type ([`value::CellValue`], D-04), the
-//! range-capable [`eval_value::EvalValue`] (finding #4), the D-03/D-04
-//! [`eval_bridge`] (now over the PURE-RUST [`crate::scalar_eval`], Phase 11 Plan
-//! 05), the deterministic [`rounding`] helpers, the [`semantics`] bodies for all
-//! 17 whitelisted functions, and the topo-ordered [`executor`] SERVE-time
-//! [`executor::run`].
+//! Holds the eval-boundary value type (`value::CellValue`, D-04), the
+//! range-capable `eval_value::EvalValue` (finding #4), the D-03/D-04
+//! `eval_bridge` (now over the PURE-RUST [`crate::scalar_eval`], Phase 11 Plan
+//! 05), the deterministic `rounding` helpers, the `semantics` bodies for all
+//! 17 whitelisted functions, and the topo-ordered `executor` SERVE-time
+//! `executor::run`.
 //!
 //! The `Cell`/`CellExpr` skeleton below is the per-cell IR unit the topo executor
 //! fills and runs.

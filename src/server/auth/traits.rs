@@ -61,6 +61,9 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AuthContext {
     /// Subject identifier (user ID from the `sub` claim).
+    ///
+    /// Must differ between callers: a session belongs to the subject that opened
+    /// it, so callers who share a subject share their sessions.
     pub subject: String,
 
     /// Granted scopes/permissions.
@@ -399,47 +402,31 @@ impl ClaimMappings {
         &self,
         claims: &serde_json::Value,
     ) -> HashMap<String, serde_json::Value> {
-        let mut normalized = HashMap::new();
+        let Some(obj) = claims.as_object() else {
+            return HashMap::new();
+        };
+        let standard = [
+            ("sub", Some(&self.user_id)),
+            ("tenant_id", self.tenant_id.as_ref()),
+            ("email", self.email.as_ref()),
+            ("name", self.name.as_ref()),
+            ("groups", self.groups.as_ref()),
+        ];
+        let standard = standard
+            .into_iter()
+            .filter_map(|(name, claim)| Some((name, claim?)));
+        let custom = self
+            .custom
+            .iter()
+            .map(|(name, claim)| (name.as_str(), claim));
 
-        if let Some(obj) = claims.as_object() {
-            // Copy all original claims
-            for (key, value) in obj {
-                normalized.insert(key.clone(), value.clone());
-            }
-
-            // Add normalized mappings
-            if let Some(value) = obj.get(&self.user_id) {
-                normalized.insert("sub".to_string(), value.clone());
-            }
-            if let Some(ref tenant_claim) = self.tenant_id {
-                if let Some(value) = obj.get(tenant_claim) {
-                    normalized.insert("tenant_id".to_string(), value.clone());
-                }
-            }
-            if let Some(ref email_claim) = self.email {
-                if let Some(value) = obj.get(email_claim) {
-                    normalized.insert("email".to_string(), value.clone());
-                }
-            }
-            if let Some(ref name_claim) = self.name {
-                if let Some(value) = obj.get(name_claim) {
-                    normalized.insert("name".to_string(), value.clone());
-                }
-            }
-            if let Some(ref groups_claim) = self.groups {
-                if let Some(value) = obj.get(groups_claim) {
-                    normalized.insert("groups".to_string(), value.clone());
-                }
-            }
-
-            // Apply custom mappings
-            for (standard_name, provider_name) in &self.custom {
-                if let Some(value) = obj.get(provider_name) {
-                    normalized.insert(standard_name.clone(), value.clone());
-                }
+        // All original claims, then the standard names, then the custom ones.
+        let mut normalized: HashMap<_, _> = obj.clone().into_iter().collect();
+        for (name, claim) in standard.chain(custom) {
+            if let Some(value) = obj.get(claim) {
+                normalized.insert(name.to_string(), value.clone());
             }
         }
-
         normalized
     }
 }
@@ -467,7 +454,19 @@ pub trait AuthProvider: Send + Sync {
         "Bearer"
     }
 
-    /// Check if this provider requires authentication for all requests.
+    /// Whether every request must carry an identity. The default is `true`.
+    ///
+    /// When this returns `true` and [`Self::validate_request`] returns
+    /// `Ok(None)`:
+    ///
+    /// - the streamable HTTP server answers `401` on every verb (`POST`, `GET`
+    ///   and `DELETE`);
+    /// - a tool call without an identity is refused on any transport,
+    ///   stdio included.
+    ///
+    /// Return `false` from a provider that allows anonymous callers. Their
+    /// requests then go on without an identity. A configured
+    /// [`ToolAuthorizer`] still refuses them every tool.
     fn is_required(&self) -> bool {
         true
     }
@@ -523,9 +522,18 @@ pub trait SessionManager: Send + Sync {
 }
 
 /// Tool authorization trait for fine-grained access control.
+///
+/// A server with an authorizer asks it before every tool run: direct
+/// `tools/call` requests, task-augmented calls and workflow steps.
+///
+/// The authorizer only ever sees callers that have an identity. A caller
+/// without one is refused every tool while an authorizer is configured, and
+/// [`Self::can_access_tool`] is not called for it.
 #[async_trait]
 pub trait ToolAuthorizer: Send + Sync {
     /// Check if the authenticated context can access a specific tool.
+    ///
+    /// `Ok(false)` refuses the call, and the client gets an error.
     async fn can_access_tool(&self, auth: &AuthContext, tool_name: &str) -> Result<bool>;
 
     /// Get required scopes for a tool.

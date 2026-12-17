@@ -327,7 +327,7 @@ async fn skills_list_returns_a_conforming_entry_on_v2() {
 #[tokio::test]
 async fn skills_list_answers_on_v1_without_the_caching_attributes() {
     let (addr, handle) = spawn_default_config(skills_fixture_server(one_skill_registry())).await;
-    let session = v1_session(addr, V1_CLIENT_NAME).await;
+    let session = v1_session(addr, &[], V1_CLIENT_NAME).await;
 
     let response = post(
         addr,
@@ -588,7 +588,7 @@ fn skills_methods_do_not_parse_as_public_client_requests() {
 #[tokio::test]
 async fn skills_list_has_no_era_gate_and_server_discover_still_does() {
     let (addr, handle) = spawn_default_config(skills_fixture_server(one_skill_registry())).await;
-    let session = v1_session(addr, V1_CLIENT_NAME).await;
+    let session = v1_session(addr, &[], V1_CLIENT_NAME).await;
 
     let served = post(
         addr,
@@ -877,7 +877,7 @@ async fn skills_get_reference_uri_returns_invalid_params() {
 #[tokio::test]
 async fn skills_get_malformed_params_return_invalid_params() {
     let (addr, handle) = spawn_default_config(skills_fixture_server(one_skill_registry())).await;
-    let session = v1_session(addr, V1_CLIENT_NAME).await;
+    let session = v1_session(addr, &[], V1_CLIENT_NAME).await;
 
     // (a) NO `params` key at all — the `Value::Null` path.
     let absent = post_raw(
@@ -1094,7 +1094,7 @@ async fn skills_get_result_carries_no_cache_attributes_on_either_era() {
         v2.raw
     );
 
-    let session = v1_session(addr, V1_CLIENT_NAME).await;
+    let session = v1_session(addr, &[], V1_CLIENT_NAME).await;
     let v1 = post(
         addr,
         &[header(SESSION_HEADER, &session)],

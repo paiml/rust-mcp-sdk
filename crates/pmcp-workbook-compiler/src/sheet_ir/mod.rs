@@ -5,7 +5,7 @@
 //! to produce the oracle values the [`crate::reconcile`] stage grades against.
 //!
 //! The executor + rounding TYPES come from the runtime — this module only adds the
-//! compiler-side [`eval_bridge`] entry point (`eval`) and re-exports the surface the
+//! compiler-side `eval_bridge` entry point (`eval`) and re-exports the surface the
 //! reconcile classifier anchors on. `loop_exec.rs` / `RoomAggregator` are
 //! DEFERRED — not lifted here.
 

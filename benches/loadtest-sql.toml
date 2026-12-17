@@ -1,0 +1,11 @@
+# Load for the code_mode_perf_server example, with PERF_SQL=1, of mcp-e2e-tests (`make perf`).
+[settings]
+virtual_users = 20
+duration_secs = 15
+timeout_ms = 5000
+
+[[scenario]]
+type = "tools/call"
+weight = 100
+tool = "validate_code"
+arguments = { code = "SELECT id FROM lines LIMIT 1" }

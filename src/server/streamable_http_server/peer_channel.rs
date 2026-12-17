@@ -23,7 +23,7 @@
 //! holds the server mutex for the ENTIRE duration of a tool handler, so a
 //! handler awaiting `peer.sample()` holds the server mutex while it waits for
 //! the client's answer — and that answer arrives as a POST whose gate
-//! (`run_v2_header_gate`, twice) and auth (`extract_and_validate_auth`) stages
+//! (`run_v2_header_gate`, twice) and auth (`ingress_auth::authenticate`) stages
 //! all take the same mutex. Left alone that is a guaranteed deadlock, and it is
 //! also a denial-of-service control: ONE tool call would otherwise take the
 //! whole transport offline.
@@ -75,7 +75,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
@@ -542,7 +542,7 @@ pub(crate) struct BackchannelSite<'a> {
 /// other reader of the context.
 ///
 /// Takes the server lock briefly. That is not a new blocking property: the
-/// caller sits immediately after `extract_and_validate_auth`, which takes and
+/// caller sits immediately after `ingress_auth::authenticate`, which takes and
 /// releases the same lock, and it runs BEFORE dispatch takes it for the handler.
 async fn synthesised_v1_context(
     state: &ServerState,
@@ -649,7 +649,7 @@ pub(crate) async fn attach_session_backchannel(
 /// or wrongly-presented alike — and `None` for every other ingress, which then
 /// falls through to the untouched gate / session / auth / dispatch pipeline.
 ///
-/// # Why this must run before `resolve_v2_gate` and `extract_and_validate_auth`
+/// # Why this must run before `resolve_v2_gate` and `ingress_auth::authenticate`
 ///
 /// On the legacy `Locked` path, `dispatch_public_request` holds the server
 /// mutex for the ENTIRE duration of a tool handler. A handler parked on `peer.sample()` therefore
@@ -658,7 +658,7 @@ pub(crate) async fn attach_session_backchannel(
 ///
 /// * `run_v2_header_gate`, the accept-list read;
 /// * `run_v2_header_gate` again, the negotiation read;
-/// * `extract_and_validate_auth`, the auth-provider read.
+/// * `ingress_auth::authenticate`, the auth-provider read.
 ///
 /// Left in that order the answer can never reach the dispatcher that would
 /// release the handler: a guaranteed deadlock, and a denial-of-service control,
@@ -670,7 +670,7 @@ pub(crate) async fn attach_session_backchannel(
 /// and changes no server state: it can only resolve a correlation the SERVER
 /// itself minted and is already waiting on. Requests and notifications keep
 /// going through the full gate and auth pipeline, unchanged. Do NOT widen this —
-/// a request that skipped `extract_and_validate_auth` would be a genuine
+/// a request that skipped `ingress_auth::authenticate` would be a genuine
 /// elevation of privilege (T-118.1-10-06).
 ///
 /// # No new body read
@@ -686,11 +686,24 @@ pub(crate) async fn attach_session_backchannel(
 pub(super) async fn try_route_inbound_response(
     state: &ServerState,
     ingress: &HttpIngress,
+    headers: &HeaderMap,
     session_id: Option<&str>,
 ) -> Option<Response> {
     let HttpIngress::Public(TransportMessage::Response(response)) = ingress else {
         return None;
     };
+    // Correlation ids are a counter, so the session id alone would otherwise be
+    // enough to answer for its owner. Neither check touches the server handle.
+    let caller = match super::ingress_auth::authenticate_response(state, headers).await {
+        Ok(caller) => caller,
+        Err(refusal) => return Some(refusal),
+    };
+    if let (Some(caller), Some(session_id)) = (caller, session_id) {
+        if !v1::session_owned_by(&state.v1, session_id, caller.as_ref()) {
+            debug!("Discarded inbound response: the session is not the caller's");
+            return Some(StatusCode::ACCEPTED.into_response());
+        }
+    }
     Some(route_inbound_response(state, response, session_id).await)
 }
 

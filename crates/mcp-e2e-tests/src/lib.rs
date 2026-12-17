@@ -25,13 +25,8 @@ use chromiumoxide::fetcher::{BrowserFetcher, BrowserFetcherOptions};
 use chromiumoxide::page::Page;
 use futures::StreamExt;
 
-/// Launch a headless Chromium browser with auto-download.
-///
-/// Downloads Chromium to a temporary directory on first invocation.
-/// Subsequent calls within the same test binary still download (since there
-/// is no cross-test-binary shared state), but the fetcher caches the binary
-/// on disk so the download is skipped if already present.
-pub async fn launch_browser() -> anyhow::Result<Browser> {
+/// Path to a Chromium binary, downloaded on first use and then cached on disk.
+pub async fn chromium_path() -> anyhow::Result<std::path::PathBuf> {
     let download_path = std::env::temp_dir().join("mcp-e2e-chromium");
     tokio::fs::create_dir_all(&download_path).await?;
 
@@ -40,10 +35,13 @@ pub async fn launch_browser() -> anyhow::Result<Browser> {
             .with_path(&download_path)
             .build()?,
     );
-    let info = fetcher.fetch().await?;
+    Ok(fetcher.fetch().await?.executable_path)
+}
 
+/// Launch a headless Chromium browser with auto-download.
+pub async fn launch_browser() -> anyhow::Result<Browser> {
     let config = BrowserConfig::builder()
-        .chrome_executable(info.executable_path)
+        .chrome_executable(chromium_path().await?)
         .arg("--headless")
         .arg("--disable-gpu")
         .arg("--no-sandbox")

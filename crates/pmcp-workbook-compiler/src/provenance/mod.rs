@@ -1,12 +1,12 @@
 //! Trusted-oracle provenance: the owned provenance contracts plus the
-//! quarantined `quick-xml`/`zip` part-reader ([`raw_parts`]) and the anchored
+//! quarantined `quick-xml`/`zip` part-reader (`raw_parts`) and the anchored
 //! Excel-identity gate ([`gate`]).
 //!
 //! # Quarantine
 //!
 //! NO `quick_xml`/`zip` type — and NO `umya` type — appears in ANY public (or
 //! `pub(crate)`) signature in this module, including inside the
-//! [`ProvenanceError`] variants (they carry owned `String`/`usize`, never a
+//! `ProvenanceError` variants (they carry owned `String`/`usize`, never a
 //! `quick_xml`/`zip` error). This mirrors the umya quarantine at the ingest
 //! boundary ([`crate::ingest`]) exactly — the external parser is held entirely
 //! inside `fn` bodies and converted to the owned plain types below. A
@@ -18,8 +18,8 @@
 //! umya 3.0.0 cannot surface `calcPr` (`calcMode`/`fullCalcOnLoad`/`calcId`) nor
 //! `docProps/app.xml`'s `<Application>`/`<AppVersion>` — and FABRICATES them on a
 //! round-trip (the writer hard-codes `calcId=122211` + `"Microsoft Excel"`), so
-//! [`raw_parts`] reads them from the ORIGINAL on-disk `.xlsx` bytes. The
-//! [`gate::ProvenanceClass`] classifier then REFUSES a umya-fabricated identity
+//! `raw_parts` reads them from the ORIGINAL on-disk `.xlsx` bytes. The
+//! `gate::ProvenanceClass` classifier then REFUSES a umya-fabricated identity
 //! (WBCO-07).
 
 pub mod raw_parts;
@@ -45,7 +45,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 /// Classify a workbook's provenance directly from its ORIGINAL on-disk `.xlsx`
-/// bytes — the RAW classification the production [`gate`] performs internally,
+/// bytes — the RAW classification the production [`gate()`] performs internally,
 /// exposed as a standalone read so a caller (or a CI fixture test) can assert a
 /// `.xlsx`'s provenance class WITHOUT running a full compile and WITHOUT
 /// consulting any trusted-fixture override sidecar.
@@ -76,7 +76,7 @@ pub fn classify_xlsx_bytes(xlsx_bytes: &[u8]) -> Result<ProvenanceClass, Provena
 /// malformed / missing / oversize OOXML part — the quarantined reader
 /// ([`raw_parts`]) NEVER `.unwrap()`s a `quick_xml`/`zip` `Result` (the crate
 /// `#![deny(clippy::unwrap_used, expect_used, panic)]` gate forbids it). The
-/// [`gate`] converts each of these into a fail-closed `oracle/*`
+/// [`gate()`] converts each of these into a fail-closed `oracle/*`
 /// [`crate::LintFinding`].
 ///
 /// The carried payload is OWNED (`String`/`usize`) — no `quick_xml`/`zip` type
@@ -121,14 +121,14 @@ pub enum ProvenanceError {
         limit: usize,
     },
     /// The cumulative decompressed bytes across the parts read on one archive
-    /// exceeded [`raw_parts::MAX_TOTAL_DECOMPRESSED_BYTES`] (zip-bomb guard
+    /// exceeded `raw_parts::MAX_TOTAL_DECOMPRESSED_BYTES` (zip-bomb guard
     /// T-93-02-DOS).
     #[error("decompressed bytes exceed the {limit}-byte archive cap")]
     DecompressBomb {
         /// The cumulative-decompression byte cap that was exceeded.
         limit: usize,
     },
-    /// An OOXML part nested XML elements beyond [`raw_parts::MAX_XML_DEPTH`]
+    /// An OOXML part nested XML elements beyond `raw_parts::MAX_XML_DEPTH`
     /// (pathological-nesting / billion-laughs guard T-93-02-DOS). The parse is
     /// abandoned WITHOUT recursing/allocating unbounded.
     #[error("OOXML part {part} nests XML beyond the {limit}-deep cap")]

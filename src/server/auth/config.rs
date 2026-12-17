@@ -145,9 +145,14 @@ pub struct JwtValidatorConfig {
     /// - Entra: `https://login.microsoftonline.com/{tenantId}/v2.0`
     /// - Google: `https://accounts.google.com`
     /// - Okta: `https://{domain}.okta.com`
+    ///
+    /// A token must carry this exact value in `iss`.
     pub issuer: String,
 
-    /// Expected audience (typically client ID).
+    /// Expected audience (typically client ID). Must not be empty.
+    ///
+    /// A token must carry this value in `aud`. A token without `aud` passes
+    /// only if it is an AWS Cognito access token whose `client_id` is this value.
     pub audience: String,
 
     /// Optional: explicit JWKS URI (otherwise derived from issuer).
@@ -157,6 +162,9 @@ pub struct JwtValidatorConfig {
     pub jwks_uri: Option<String>,
 
     /// Algorithms to accept (default: `["RS256"]`).
+    ///
+    /// Not read by `JwtValidator` at present: it accepts
+    /// RS256 tokens only, whatever this lists.
     #[serde(default = "default_algorithms")]
     pub algorithms: Vec<String>,
 

@@ -302,7 +302,7 @@ end-of-line.
 
 ### `\s` means two different things in the same process
 
-The runtime engine is `jsonschema` 0.49 (pinned in both `pmcp` and `pmcp-server-toolkit`),
+The runtime engine is `jsonschema` 0.60 (pinned in both `pmcp` and `pmcp-server-toolkit`),
 which routes a plain pattern to a linear engine and a pattern containing a **lookaround or a
 backreference** to a backtracking engine. The two disagree about whitespace. Measured on the
 pinned 0.49.2:
@@ -359,7 +359,7 @@ reports a non-compiling `pattern` as valid.
 
 ## 5. `format`: enforced on inputs, annotative on outputs
 
-JSON Schema makes `format` an **annotation** by default, and `jsonschema` 0.49 honours that:
+JSON Schema makes `format` an **annotation** by default, and `jsonschema` honours that:
 without an opt-in, `"!!!not-a-uri!!!"` validates successfully against `format: uri`.
 
 So inputs get their own format-asserting compile entry point. Declaring `format` on a

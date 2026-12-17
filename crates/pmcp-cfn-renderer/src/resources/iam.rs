@@ -192,7 +192,7 @@ fn render_policy(d: &DeployDescriptor, _p: &RenderParams) -> (String, CfnResourc
 /// `addToRolePolicy` calls of its own). Any `[[iam.statements]]` declared on
 /// `d.iam` are still appended after that one base statement, in descriptor
 /// order — same append contract as [`render_execution_role`]. Tags use
-/// [`crate::resources::aws_lambda_tags`] instead of [`standard_tags`] (own
+/// `crate::resources::aws_lambda_tags` instead of `standard_tags` (own
 /// `project`, `target = "aws-lambda"`).
 ///
 /// Callers MUST run [`validate`] on `d.iam` first, same caveat as

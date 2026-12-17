@@ -2,8 +2,8 @@
 //! accept-as-oracle decision + the provenance record + the WBCO-07
 //! umya-fabrication refusal.
 //!
-//! [`gate`] reads `calcPr` + app-identity from the ORIGINAL on-disk `.xlsx`
-//! bytes (via the quarantined [`super::raw_parts`] reader — NEVER a
+//! [`gate()`] reads `calcPr` + app-identity from the ORIGINAL on-disk `.xlsx`
+//! bytes (via the quarantined `super::raw_parts` reader — NEVER a
 //! umya-round-tripped copy, which FABRICATES `calcId=122211` + "Microsoft
 //! Excel"), classifies the provenance into a [`ProvenanceClass`], and either
 //! PRODUCES the [`OracleCorpus`] (on a clean accept) or REFUSES with collect-all
@@ -21,7 +21,7 @@
 //!   present (an `<AppVersion>` build string AND a calcId that is NOT the umya
 //!   sentinel) → ACCEPT.
 //! - [`ProvenanceClass::UmyaFabricated`] — `<Application>` says "Microsoft Excel"
-//!   but the umya fabrication signal is present (calcId == [`UMYA_SENTINEL_CALC_ID`]
+//!   but the umya fabrication signal is present (calcId == `UMYA_SENTINEL_CALC_ID`
 //!   AND/OR the `<AppVersion>` build string is ABSENT) → REFUSE
 //!   (`oracle/non-excel-app`). This is the WBCO-07 upgrade: umya stamps exactly
 //!   `<Application>Microsoft Excel</Application>` + `calcId=122211`, so the
@@ -234,7 +234,7 @@ pub struct TrustedFixtureMarker;
 /// Returns the populated [`OracleProvenance`] (for EVERY run where the raw read
 /// SUCCEEDS — accept OR refuse) plus either `Ok(OracleCorpus)` (on a clean
 /// accept) or `Err(Vec<LintFinding>)` (collect-all `oracle/*`, fail-closed). The
-/// production path NEVER honours a [`TrustedFixtureMarker`].
+/// production path NEVER honours a `TrustedFixtureMarker`.
 pub fn gate(
     original_bytes: &[u8],
     map: &WorkbookMap,

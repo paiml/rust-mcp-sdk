@@ -3,7 +3,7 @@
 //!
 //! This crate holds the owned IR types (`Expr`/`BinOp`/`UnOp`/`RangeRef`/`Cell`/
 //! `CellExpr`/`CellValue`), the dependency `Dag` container + `toposort`, the
-//! SERVE-time topo-ordered [`run`] executor, the manifest projection model, and a
+//! SERVE-time topo-ordered `run` executor, the manifest projection model, and a
 //! PURE-RUST scalar leaf evaluator ([`scalar_eval`]) that REPLACES the
 //! `pmcp-code-mode` (SWC/JS) kernel on the served-binary path.
 //!

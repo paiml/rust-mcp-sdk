@@ -52,3 +52,10 @@ examples/spin
 
 # PMAT/pv lint cache (machine-generated tooling scratch — never commit)
 .pv/
+
+# PMAT
+.pmat/backup/
+.pmat-qa/
+.pmat/context.idx/
+.pmat/workspace.idx/
+.pmat/deps-cache.json

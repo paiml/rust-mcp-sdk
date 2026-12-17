@@ -70,9 +70,9 @@ Lambda) and opens SQLite at `pmcp_server_toolkit::demo_db_path()` (`/tmp/demo.db
 on Lambda). The **same binary runs locally and deploys unchanged** — no source
 edits between `cargo run` and `cargo pmcp deploy`.
 
-> The emitted `Cargo.toml` pins `pmcp-server-toolkit = "0.1.0"`. Until that crate
-> is published to crates.io, add a local `[patch.crates-io]` (or a path
-> dependency) so `cargo run` resolves against your toolkit build.
+> The emitted `Cargo.toml` depends on `pmcp-server-toolkit` `"0.4"` from
+> crates.io. To build against a local toolkit checkout instead, add a
+> `[patch.crates-io]` entry or a path dependency.
 
 ### 2. Run it locally
 
@@ -221,10 +221,9 @@ writes JS against your backend for the long tail you didn't curate. The generate
 `allow_inline_token_secret_for_dev = true`); **replace it with a secrets ref for
 production** — `cargo pmcp deploy` substitutes one automatically.
 
-> The emitted `Cargo.toml` pins `pmcp-server-toolkit = "0.1.0"` and
-> `pmcp-openapi-server = "0.1.0"`. Until those crates are published to crates.io,
-> add a local `[patch.crates-io]` (or path dependencies) so `cargo run` resolves
-> against your in-repo build.
+> The emitted `Cargo.toml` depends on `pmcp-server-toolkit` and
+> `pmcp-openapi-server` `"0.4"` from crates.io. To build against a local
+> checkout instead, add a `[patch.crates-io]` entry or path dependencies.
 
 ## Config-Driven Workbook Server (`new --kind workbook-server`)
 
@@ -421,6 +420,13 @@ cargo pmcp deploy init --target azure-container-apps
 az login
 cargo pmcp deploy --target-type azure-container-apps
 ```
+
+The Lambda wrapper that `deploy init` writes drops any `x-pmcp-*` header a
+client sends, because those identity headers are for a trusted proxy to set.
+For `--target-type pmcp-run`, where the platform proxy sets them, the wrapper
+keeps them and the server opts in with
+`Server::with_trusted_proxy_identity_headers`.
+The generated code needs pmcp 2.27 or later.
 
 ### 8. Monitor
 

@@ -1,5 +1,5 @@
 //! The team-mcp member hop: a per-member [`pmcp::Client`] over an in-process
-//! [`DuplexTransport`](crate::transport::DuplexTransport) to a Phase 108
+//! [`DuplexTransport`] to a Phase 108
 //! [`AgentServer`], plus the explicit task-forwarding contract and the shared
 //! member-LLM resolver.
 //!
@@ -28,7 +28,7 @@
 //! [`resolve_member_factory`] returns an EXPLICITLY INJECTED factory override
 //! when one is supplied (tests/CI/`FixedSource`); otherwise it resolves the
 //! member's MANDATORY `AgentPackage.llm` `ConfigSlot` via a
-//! [`SlotResolver`](pmcp_agent::SlotResolver) into a concrete
+//! [`SlotResolver`] into a concrete
 //! [`CompletionSourceFactory`]. There is no "no llm slot" fallback — the slot is
 //! mandatory on the package.
 

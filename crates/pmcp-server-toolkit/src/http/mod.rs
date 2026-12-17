@@ -16,12 +16,12 @@
 //! - [`HttpConnectorError`] — the `#[non_exhaustive]` error enum whose `Display`
 //!   reaches MCP clients and therefore MUST NOT echo credentials or URLs (analog
 //!   of `ConnectorError`, mirrors its Connection Security doc-comment).
-//! - [`Operation`] / [`Parameter`] / [`ParameterLocation`] — the request model
-//!   the trait signature needs. AUTHORITATIVE in [`schema`] (the `openapiv3`
+//! - [`Operation`] / `Parameter` / `ParameterLocation` — the request model
+//!   the trait signature needs. AUTHORITATIVE in `schema` (the `openapiv3`
 //!   parser is their producer) and re-exported here so the trait signature and
 //!   every later plan reference one stable type path (Plan 03 / OAPI-02).
-//! - [`join_url`] — the ONE shared `base_url` + `path` concatenation helper. Both
-//!   [`client::HttpClient`] (this plan) and Plan 04's `HttpCodeExecutor` call it
+//! - `join_url` — the ONE shared `base_url` + `path` concatenation helper. Both
+//!   `client::HttpClient` (this plan) and Plan 04's `HttpCodeExecutor` call it
 //!   instead of re-inlining the trim logic — it preserves an API-Gateway stage
 //!   prefix (`/v1`) where `Url::join` would silently drop it (Pitfall 2).
 //!

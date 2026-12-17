@@ -58,7 +58,7 @@
 //!
 //! Everything below that banner is the WIRE half added by plan 118-06, gated on
 //! `all(feature = "conformance", feature = "http")`. It needs an
-//! [`EraProbeClient`](crate::conformance::era_probe::EraProbeClient) and a live
+//! `EraProbeClient` and a live
 //! endpoint, so it is the one part of this module that knows how a target is
 //! reached.
 //!

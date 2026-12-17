@@ -6,7 +6,7 @@
 //! server boots with NO `--spec` (D-03). `--http` selects the bind address for
 //! the streamable-HTTP transport.
 //!
-//! The struct is parsed by [`Args::parse`] in `main.rs` and is re-exported from
+//! The struct is parsed by `Args::parse` in `main.rs` and is re-exported from
 //! the crate root so both the binary and the test suite reach it via a single
 //! path (`pmcp_openapi_server::Args`).
 //!

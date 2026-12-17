@@ -3,7 +3,7 @@
 //! The bundle version is a property the BUSINESS ANALYST declares INSIDE the
 //! workbook (D-02/D-11): the CLI never supplies a `--version` flag and `pmcp.toml`
 //! never carries it. This module surfaces that declared value as a PUBLIC,
-//! read-only accessor over the already-ingested [`WorkbookMap`] — it adds NO new
+//! read-only accessor over the already-ingested `WorkbookMap` — it adds NO new
 //! reader linkage (no umya) and invents NO default. A workbook that does not
 //! declare a version is an ERROR, never a silently-defaulted `0.0.0`.
 //!

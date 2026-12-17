@@ -13,8 +13,8 @@
 //!
 //! - [`LocalDirSource`] — reads a bundle from a directory tree on disk. One
 //!   source = one bundle@version (D-08); the constructor takes the bundle root.
-//! - [`EmbeddedSource`] (behind the `embedded` feature) — reads the SAME bundle
-//!   baked into the binary via an [`include_dir::Dir`] (WBSV-09). The two return
+//! - `EmbeddedSource` (behind the `embedded` feature) — reads the SAME bundle
+//!   baked into the binary via an `include_dir::Dir` (WBSV-09). The two return
 //!   identical bytes for the same member, so the loader verifies them identically.
 //!
 //! The trait is SYNC (no `async_trait`, D-07): a byte accessor has no I/O

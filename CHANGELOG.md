@@ -9,6 +9,128 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [2.27.0] - 2026-12-17
+
+A security release. Please read "Migration" before upgrading: three of the fixes
+change what a server accepts.
+
+### Security — sessions and the GET/DELETE verbs
+
+- `GET` and `DELETE` on the streamable HTTP endpoint now run the same
+  authentication as `POST`. Before, a caller without a token could open a
+  session stream, replay stored events and delete sessions.
+- A session belongs to the caller who opened it. Anyone else gets the same `404`
+  as for a session that does not exist, on `POST`, `GET` and `DELETE`.
+- `Last-Event-ID` replays only the caller's own session. A cursor the server does
+  not know replays nothing; it used to replay every stored event.
+- JSON-RPC responses posted by a client are authenticated too, and one sent into
+  somebody else's session is dropped.
+- A server without sessions answers `405` to a `GET` that carries a session id,
+  and its `DELETE` closes nothing. Both used to act on the id without asking
+  whose it was.
+- The server binaries compile pmcp in, so reinstall them: `pmcp-sql-server` and
+  `pmcp-openapi-server` 0.4.3, `pmcp-workbook-server` 0.4.2, `pmcp-server` 0.2.7.
+- `pmcp-openapi-server` 0.4.3 names each caller by a digest of its token. It
+  used to give every caller the same subject, and so the same sessions. A client
+  that changes its token gets a 404 for its session and must initialize again.
+
+### Security — identity and tool authorization
+
+- `X-PMCP-*` identity headers are ignored unless the server opts in. Before, a
+  server without an auth provider believed whatever identity a client sent.
+- A provider whose `is_required()` is true now yields `401` when it returns no
+  identity. The request used to continue anonymously.
+- The tool authorizer is asked on every route to a tool: direct calls,
+  task-augmented calls and workflow steps. With an authorizer configured, a
+  caller without an identity is refused; the check used to be skipped. So is one
+  on a server whose auth provider is required, over any transport. A
+  `WorkflowPromptHandler` built by hand is guarded by the server it runs in.
+
+### Security — JWT validation
+
+- Tokens must name the configured issuer in `iss` and the configured audience in
+  `aud`. A token that omitted either claim used to pass. An AWS Cognito access
+  token, which has no `aud`, is matched by its `client_id`.
+- An empty configured audience is refused, and so is a token with an empty `sub`.
+- A configured `token_use` must be present, not merely equal when present.
+- A token is refused before its `nbf` time. The claim used to be ignored.
+- `jwt-auth` selects the `aws_lc_rs` backend of `jsonwebtoken`. Without one, the
+  first token panicked unless the application had chosen a backend itself.
+
+### Security — code mode
+
+- A submitted script can no longer crash the process that validates or compiles
+  it (`pmcp-code-mode` 0.7.5). Expressions and statements nested more than 200
+  deep are refused, and so deep a SQL query cannot overflow the stack either. An
+  empty template literal, a non-ASCII `@returns` annotation and an oversized
+  `toFixed()` argument used to panic.
+
+### Security — widgets and scaffolds
+
+- `WidgetDir::read_widget` and `mcp-preview` refuse a widget name that leads
+  outside the widgets directory, and escape the name, path and error on their
+  error pages (`pmcp-widget-utils` 0.1.1, `mcp-preview` 0.4.1).
+- The Lambda wrapper written by `cargo pmcp deploy init` no longer forwards
+  client-sent `x-pmcp-*` headers (`cargo-pmcp` 0.31.2). Scaffolds require pmcp
+  2.27. Wrappers generated earlier keep forwarding them, which is harmless on
+  2.27 unless the server opts in.
+
+### Added
+
+- Every authentication decision is a `tracing` event with target `mcp.auth`:
+  refusals at `info`, the rest at `debug`. Events never carry credentials,
+  session ids or subjects.
+- Examples `s59`..`s62`, and `openapi_callers`, `hostile_scripts` and
+  `hostile_widgets` in `mcp-e2e-tests`, attack live servers.
+  `make security-contracts` judges their evidence against
+  `contracts/http-auth-v1.yaml` and `contracts/hostile-input-v1.yaml`;
+  `make security-trace` repeats the attacks from a browser, with probar and
+  renacer.
+- `make perf` measures library calls, HTTP calls and live servers under load
+  (`benches/auth_calls.rs`, `s63_perf_server`, and their counterparts in
+  `mcp-e2e-tests`).
+- `make readme-contract` judges the README, rewritten for this release, against
+  `contracts/readme-v1.yaml`: its versions, links, commands and code blocks.
+- The API documentation was brought up to date. The crates where nothing else
+  changed get a patch release so docs.rs shows it.
+
+### Changed
+
+- `jsonschema` 0.60 (`pmcp`, `pmcp-agent` 0.4.1) and the swc "47" generation
+  (`pmcp-code-mode` 0.7.5). swc now gives a function its own body node;
+  code mode still counts it toward the nesting limit.
+- With `jsonschema` 0.60 a 2025-11-25 server enforces an embedded subschema that
+  declares an older draft in `$schema`. Its keywords used to be ignored.
+
+### Fixed
+
+- `cargo pmcp loadtest` reads replies sent as an event stream. It counted every
+  one as a connection error, which is every tool call on a default server.
+- The OAuth authorizer and embedded-widget scaffolds of `cargo pmcp` compile.
+- `cargo pmcp deploy init` accepts a workspace that writes `pmcp = "2.27"`; it
+  failed unless the dependency was a table.
+
+### Migration
+
+- **Behind a proxy that sets `X-PMCP-*` headers (pmcp.run included):** call
+  `ServerBuilder::trust_proxy_identity_headers()`, or
+  `Server::with_trusted_proxy_identity_headers()` on a built server. Without it
+  callers become anonymous. Opt in only if clients cannot reach the server
+  directly. See `docs/proxy-contract.md`.
+- **Auth providers that allow anonymous requests** must return `false` from
+  `is_required()`, whose default is `true`.
+- **Tokens without `iss` or `aud`** are rejected; have the identity provider
+  issue both.
+- **A session opened without an identity** cannot be continued with one. Clients
+  that sign in later initialize again, as they do for any `404`.
+- **Required auth providers over stdio:** tool calls without an identity are
+  refused there too. Return `false` from `is_required()` if that is not wanted.
+- **Custom `EventStore`s** must answer `get_stream_for_event`; an event whose
+  stream is unknown is not replayed.
+- **HTTP request middleware** now also runs for `GET` and `DELETE`, with an empty
+  body.
+
+
 ## [2.26.0] - 2026-12-16
 
 ### Added — `Server::close_session_streams` (#462)

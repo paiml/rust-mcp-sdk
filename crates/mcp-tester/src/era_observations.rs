@@ -113,7 +113,7 @@ pub enum ObservedValue {
     /// A short observed token, in the baseline's own vocabulary.
     ///
     /// This is the only carrier for a status (`status:405`, produced by
-    /// [`error_token`]) or a location. Typed `Status(u16)` / `Pointer(String)`
+    /// `error_token`) or a location. Typed `Status(u16)` / `Pointer(String)`
     /// variants existed here and were never constructed by any probe — and
     /// because [`Self::token`] rendered `Status(405)` and `Text("status:405")`
     /// identically, they were two values that compared EQUAL through the join

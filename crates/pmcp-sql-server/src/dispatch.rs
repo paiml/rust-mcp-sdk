@@ -24,7 +24,7 @@
 //!
 //! # Offline-safe Athena (D-09 / REVIEW FIX / T-85-04-04)
 //!
-//! [`AthenaConnector::from_config`] builds an AWS SDK client. In aws-config 1.x
+//! `AthenaConnector::from_config` builds an AWS SDK client. In aws-config 1.x
 //! the default credentials provider chain resolves credentials *lazily* (on the
 //! first API call), so construction does not reach the network — PROVIDED a
 //! region is supplied explicitly so `load()` does not probe IMDS for one. The

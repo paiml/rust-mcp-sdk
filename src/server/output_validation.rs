@@ -1263,22 +1263,18 @@ mod tests {
              Measured as (Violates, Conforms) before 115-12; it must now be (Violates, Violates)."
         );
 
-        // Row 1's v1 column is NOT this phase's to move. D-01 freezes the v1
-        // arm at `jsonschema::validator_for`, whose auto-detect honours the
-        // embedded draft-07 declaration and therefore also drops `type` — it
-        // measured `(Conforms, Conforms)`. Changing that is a v1 BEHAVIOUR
-        // change this phase explicitly declined; assert it stayed put.
-        assert_eq!(
+        // Row 1 on v1 used to be `Conforms`: up to 0.58.2 `jsonschema` ignored the
+        // keywords of an embedded draft-07 resource. Upstream fixed that in 0.58.3,
+        // so v1 now enforces the schema the author wrote. pmcp's v1 arm is unchanged.
+        assert!(
             schema_mismatch(
                 &embedded_legacy_resource_schema(),
                 &violating,
                 Some(Era::V1)
-            ),
-            None,
-            "v1 is frozen by D-01: its auto-detect honours the embedded draft-07 declaration and \
-             drops `type` there, measured `(Conforms, Conforms)`. A `Some` here means the v1 arm \
-             changed behaviour, which is a breaking change for every 2025-11-25 server and is not \
-             what 115-12 was allowed to do"
+            )
+            .is_some(),
+            "v1 must enforce `type` inside an embedded draft-07 resource; a `None` here means \
+             the library ignores those keywords again"
         );
     }
 

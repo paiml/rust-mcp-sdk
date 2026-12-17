@@ -21,16 +21,16 @@
 //! - A **domain failure** (invalid input, an out-of-range / non-finite output,
 //!   a strict-constant override) is NOT a protocol error. It returns
 //!   `isError:true` INSIDE `structuredContent` via
-//!   [`error::to_iserror_result`] so the MCP App widget can read a stable,
+//!   `error::to_iserror_result` so the MCP App widget can read a stable,
 //!   machine-actionable repair code — never an `Err(pmcp::Error)`.
 //! - An **infrastructure failure** (a poisoned/malformed in-memory bundle state,
 //!   a resource-handler internal fault, a genuine bug) MAY still surface as a
 //!   protocol `Err`. The lift does NOT blanket-swallow infrastructure faults as
 //!   domain errors.
 //!
-//! # The served provenance stamp ([`ProvStamp`], Codex HIGH #3)
+//! # The served provenance stamp (`ProvStamp`, Codex HIGH #3)
 //!
-//! Every tool result (success AND error envelope) carries a [`ProvStamp`] of
+//! Every tool result (success AND error envelope) carries a `ProvStamp` of
 //! `{ bundle_id, version, combined_hash }`. The `combined_hash` field carries
 //! the `BUNDLE.lock` COMBINED hash-of-hashes
 //! ([`pmcp_workbook_runtime::BundleLock::combined`]). It is named `combined_hash`

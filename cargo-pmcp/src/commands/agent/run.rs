@@ -26,7 +26,7 @@ use pmcp_agent::{
 
 /// Drive the agent loop offline against a scripted end-turn source.
 ///
-/// Deterministic and network-free: the [`EndTurnSource`] ends the turn on its
+/// Deterministic and network-free: the `EndTurnSource` ends the turn on its
 /// first completion, so the loop terminates in one iteration with
 /// [`RunOutcome::Completed`].
 pub async fn run_fixed_source(config: ResolvedAgentConfig) -> RunOutcome {

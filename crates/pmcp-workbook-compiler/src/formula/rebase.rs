@@ -25,7 +25,7 @@
 //!
 //! ## Value-path discipline
 //!
-//! [`rebase`] is TOTAL and panic-free (lib.rs deny gate). An address that does
+//! [`rebase()`] is TOTAL and panic-free (lib.rs deny gate). An address that does
 //! not parse is returned UNCHANGED rather than panicking — the address was
 //! already validated at ingest, so return-unchanged is the conservative
 //! no-corruption choice at this layer.

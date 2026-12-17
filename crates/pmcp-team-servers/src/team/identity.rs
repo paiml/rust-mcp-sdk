@@ -1,6 +1,6 @@
 //! Stable team-member identity derived from a member's [`pmcp_package::ComponentRef`].
 //!
-//! A [`pmcp_package::TeamMember`] has NO separate stable-id or display-name
+//! A [`TeamMember`](pmcp_package::package::team::TeamMember) has NO separate stable-id or display-name
 //! field — its identity IS the `agent` `ComponentRef`. [`MemberId`] derives a
 //! stable, hashable identity string from that reference so member lookup and
 //! the self-call / ancestor-cycle guards (109-05) compare IDs, never names.

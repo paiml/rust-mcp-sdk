@@ -1,6 +1,6 @@
 //! Single-crate agent-package scaffold emitter (CLI-01, Phase 110-02).
 //!
-//! Mirrors [`crate::templates::workbook_server`]: one `generate` orchestrator
+//! Mirrors `crate::templates::workbook_server`: one `generate` orchestrator
 //! that calls one private `generate_<file>` fn per output file, each a single
 //! raw `fs::write(dir.join("X"), <content>).context(...)`. There is NO template
 //! engine — text emission is raw string literals (`format!` escapes literal
@@ -23,12 +23,12 @@
 //!   generated major.minor line, DERIVED from `PMCP_AGENT_VERSION`.
 //!
 //! Pin tripwires (D-05, Research Open-Q1 → ship every level):
-//! 1. INTERNAL drift-guard — [`PMCP_AGENT_VERSION`] must equal the workspace
+//! 1. INTERNAL drift-guard — `PMCP_AGENT_VERSION` must equal the workspace
 //!    `crates/pmcp-agent` `[package] version` (unit test below), so the emitted
 //!    pin cannot silently drift from the released crate.
 //! 2. IN-SCAFFOLD tripwire — the emitted `tests/pin.rs` asserts the generated
 //!    project's own pin against its major.minor line.
-//! 3. INTERNAL drift-guard for [`PMCP_PACKAGE_VERSION_REQ`] against the
+//! 3. INTERNAL drift-guard for `PMCP_PACKAGE_VERSION_REQ` against the
 //!    workspace `crates/pmcp-package` major.minor line (Phase 120). Level 1
 //!    existed for `pmcp-agent` but nothing covered `pmcp-package`, so the
 //!    emitted requirement sat on the superseded line through a version bump —
@@ -46,7 +46,7 @@ use pmcp_package::{AgentPackage, ConfigSlot, SlotType};
 /// asserts this equals the workspace `crates/pmcp-agent` package version so the
 /// hardcoded pin cannot silently drift from the released crate (D-05) —
 /// mirroring the `workbook_server::PMCP_VERSION` drift guard.
-const PMCP_AGENT_VERSION: &str = "0.4.0";
+const PMCP_AGENT_VERSION: &str = "0.4.1";
 
 /// The `pmcp-package` version REQUIREMENT the emitted `Cargo.toml` declares —
 /// a caret major.minor line, not a full version.

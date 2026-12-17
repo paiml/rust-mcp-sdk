@@ -129,7 +129,7 @@ async fn v1_headers(addr: SocketAddr) -> Vec<(String, String)> {
     let mut headers = auth();
     headers.push((
         "mcp-session-id".to_string(),
-        v1_session(addr, "tasks_handler_api").await,
+        v1_session(addr, &auth(), "tasks_handler_api").await,
     ));
     headers
 }

@@ -1,0 +1,121 @@
+name: hostile-input
+version: "1.0.0"
+scope: >
+  What a client may make pmcp do with a widget name or a code-mode script it
+  chose. Out of scope: who the client is (http-auth-v1.yaml).
+status: active
+
+metadata:
+  version: "1.0.0"
+  kind: pattern
+  created: '2026-12-17'
+  last_modified: '2026-12-17'
+  author: PAIML Engineering
+  description: >
+    Rules for input that reaches the file system, a page or a parser. The tests
+    named here exercise the crates; the hostile_* examples of mcp-e2e-tests
+    attack live servers and the shapes below judge what they observed
+    (`make security-contracts`).
+  references:
+    - CWE-22 (Path Traversal)
+    - CWE-79 (Cross-site Scripting)
+    - CWE-674 (Uncontrolled Recursion)
+
+equations:
+  widgets_stay_in_their_directory:
+    formula: "∀ name: read(dir, name) = content ⇒ canonical(dir/name.html) ∈ subtree(canonical(dir))"
+    domain: widget names, usually the tail of a ui://app/ URI
+    codomain: file content or an error page
+    invariants:
+      - a name that leads outside is refused whether or not the file exists
+      - a symbolic link out of the directory is refused
+    preconditions:
+      - a widgets directory is configured
+    postconditions:
+      - a widget in a subdirectory still loads
+
+  error_pages_hold_text_only:
+    formula: "∀ name: markup(name) ∉ error_page(name)"
+    domain: widget names and file system errors
+    codomain: HTML
+    invariants:
+      - the name, the path and the error are escaped
+    preconditions:
+      - the widget did not load
+    postconditions:
+      - no script of the client's runs in the page
+
+  scripts_cannot_exhaust_the_stack:
+    formula: "∀ script: depth(script) > 200 ⇒ validate(script) = compile(script) = refused; ∀ query: validate(query) returns"
+    domain: code-mode scripts within the length limit
+    codomain: accepted or refused
+    invariants:
+      - no construct can overflow the stack of the parser, the validator or the compiler
+    preconditions:
+      - the JavaScript or SQL code mode is enabled
+    postconditions:
+      - the server answers the next request
+
+falsification_tests:
+  - id: FALSIFY-INPUT-001
+    rule: widgets_stay_in_their_directory
+    prediction: parent, absolute and symlinked names are refused, and plain and nested names load
+    test: cargo test -p pmcp-widget-utils
+    if_fails: a client can read any .html file the server can
+  - id: FALSIFY-INPUT-002
+    rule: error_pages_hold_text_only
+    prediction: a script tag in a widget name arrives in the error page as text
+    test: cargo test --features full --lib read_widget_stays_inside_the_directory_and_escapes_the_name
+    if_fails: a crafted link runs script in the host page
+  - id: FALSIFY-INPUT-003
+    rule: scripts_cannot_exhaust_the_stack
+    prediction: no form of deep nesting in JavaScript, GraphQL or SQL overflows a 2 MiB stack
+    test: cargo test -p pmcp-code-mode --features js-runtime,sql-code-mode --test hostile_scripts --test hostile_queries
+    if_fails: one request aborts the server process
+
+# SHACL Core shapes (pv's YAML dialect) over what the examples OBSERVED. The
+# first two are the same as in http-auth-v1.yaml.
+
+shapes:
+  # A caller with no right to what it asked for was refused, every time.
+  - id: illegitimate-is-refused
+    targetClass: https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate
+    closed: true
+    properties:
+      - path: https://github.com/paiml/rust-mcp-sdk/auth#surface
+        minCount: 1
+        maxCount: 1
+      - path: https://github.com/paiml/rust-mcp-sdk/auth#decision
+        minCount: 1
+        maxCount: 1
+        in: [refused]
+
+  # Refusing everybody is not a fix: legitimate callers still got through.
+  - id: legitimate-is-granted
+    targetClass: https://github.com/paiml/rust-mcp-sdk/auth#Legitimate
+    closed: true
+    properties:
+      - path: https://github.com/paiml/rust-mcp-sdk/auth#surface
+        minCount: 1
+        maxCount: 1
+      - path: https://github.com/paiml/rust-mcp-sdk/auth#decision
+        minCount: 1
+        maxCount: 1
+        in: [granted]
+
+  # Every surface was probed both ways. A surface that is dropped, or added
+  # without being listed here, fails.
+  - id: every-surface-is-probed
+    targetClass: https://github.com/paiml/rust-mcp-sdk/auth#Run
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/widget-name", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/widget-link", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/widget-page", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/script-nesting", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Illegitimate/query-nesting", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/widget-name", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/widget-link", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/widget-page", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/script-nesting", minCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/auth#Legitimate/query-nesting", minCount: 1}

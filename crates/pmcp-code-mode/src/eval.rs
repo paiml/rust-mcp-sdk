@@ -1329,6 +1329,12 @@ pub fn evaluate_number_method(
 
     match method {
         NumberMethodCall::ToFixed { digits } => {
+            // JavaScript raises a RangeError here; Rust's formatter would panic.
+            if *digits > 100 {
+                return Err(ExecutionError::RuntimeError {
+                    message: "toFixed() digits must be between 0 and 100".into(),
+                });
+            }
             let formatted = format!("{:.prec$}", num, prec = *digits);
             Ok(JsonValue::String(formatted))
         },
@@ -1377,6 +1383,20 @@ pub fn evaluate_with_two_bindings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn to_fixed_refuses_digits_javascript_would_refuse() {
+        let to_fixed = |digits| {
+            evaluate_number_method(
+                &serde_json::json!(1.5),
+                &NumberMethodCall::ToFixed { digits },
+            )
+        };
+        assert_eq!(to_fixed(2).unwrap(), serde_json::json!("1.50"));
+        assert!(to_fixed(100).is_ok());
+        assert!(to_fixed(101).is_err());
+        assert!(to_fixed(usize::MAX).is_err());
+    }
 
     #[test]
     fn test_undefined_global() {

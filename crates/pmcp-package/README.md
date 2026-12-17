@@ -57,8 +57,8 @@ produced by one tool version can always be read by another:
   sequence — breaks these tests.
 - **Any serialized-shape change bumps the minor version.** A wire-breaking
   change is never shipped as a patch. Consumers can therefore depend on
-  `pmcp-package = "0.2"` (caret) and trust that reads and digests stay stable
-  for the life of the `0.2` line.
+  `pmcp-package = "0.4"` (caret) and trust that reads and digests stay stable
+  for the life of the `0.4` line.
 
 ### The `0.1` -> `0.2` break
 

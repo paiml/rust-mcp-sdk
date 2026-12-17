@@ -14,14 +14,14 @@
 //!
 //! This deliberately does NOT lift the reference pmcp-run server builder. It
 //! assembles via the toolkit's
-//! [`synthesize_from_config_with_http_connector_and_scripts`] (Plans 03/05) +
-//! [`code_mode_tools_from_executor`] (Plan 04), registering the synthesized
+//! `synthesize_from_config_with_http_connector_and_scripts` (Plans 03/05) +
+//! `code_mode_tools_from_executor` (Plan 04), registering the synthesized
 //! handlers via `tool_arc` (the same builder-chain pattern `pmcp-sql-server`'s
 //! `assemble.rs` uses through its `ServerBuilderExt` connector methods).
 //!
 //! # H1 — inbound token capture for `oauth_passthrough`
 //!
-//! A [`TokenCaptureAuthProvider`] (lifted CONCEPT from the reference
+//! A `TokenCaptureAuthProvider` (lifted CONCEPT from the reference
 //! `pmcp_server.rs:37-64`, NOT the whole file — Pitfall 6) is installed on the
 //! builder so the inbound MCP client `Authorization` header lands in the
 //! [`AuthContext`] threaded through `pmcp::RequestHandlerExtra`. The toolkit's
@@ -32,7 +32,7 @@
 //! backend. The per-request derivation now lives in the TOOLKIT (the handlers
 //! live there; the binary cannot be a dependency of the toolkit), so the binary
 //! wires the OpenAPI Code-Mode path via
-//! [`code_mode_http_tools_from_executor`](pmcp_server_toolkit::code_mode::code_mode_http_tools_from_executor)
+//! [`code_mode_http_tools_from_executor`]
 //! — the dead binary `request_executor` (WR-01) was removed.
 //!
 //! # No-spec + Code-Mode behavior (D-03)
@@ -63,6 +63,7 @@ use pmcp_server_toolkit::ToolkitHooks;
 
 use pmcp::server::auth::{AuthContext, AuthProvider};
 use pmcp::Server;
+use sha2::{Digest, Sha256};
 
 /// URI of the OpenAPI contract resource served from `--spec` (D-03 surface (a)).
 const API_SCHEMA_URI: &str = "api_schema";
@@ -91,6 +92,10 @@ pub enum AssembleError {
 /// Concept lifted from the reference `pmcp_server.rs:37-64` (NOT the whole file —
 /// Pitfall 6). `is_required()` is `false`: capture is best-effort so a curated /
 /// static-auth server still serves unauthenticated clients.
+///
+/// The token is never verified here, so it is the only thing that tells callers
+/// apart: the subject is its digest. Sessions belong to a subject, and a
+/// shared one would let callers into each other's.
 struct TokenCaptureAuthProvider;
 
 #[pmcp::async_trait]
@@ -99,8 +104,12 @@ impl AuthProvider for TokenCaptureAuthProvider {
         &self,
         authorization_header: Option<&str>,
     ) -> pmcp::Result<Option<AuthContext>> {
+        let subject = authorization_header.map_or_else(
+            || "anonymous".to_string(),
+            |token| format!("bearer-sha256:{}", hex::encode(Sha256::digest(token))),
+        );
         Ok(Some(AuthContext {
-            subject: "proxy-authenticated".to_string(),
+            subject,
             scopes: vec![],
             claims: std::collections::HashMap::new(),
             token: authorization_header.map(str::to_string),
@@ -213,36 +222,6 @@ fn register_prompts(
     builder
 }
 
-/// Assemble a [`pmcp::Server`] from config + the dispatched pair + the optional
-/// parsed spec.
-///
-/// Wires, in order:
-/// 1. Single-call `[[tools]]` + admin-authored script tools via
-///    [`synthesize_from_config_with_http_connector_and_scripts`] (Plans 03/05) —
-///    the synthesizer routes `is_script_tool()` to a `ScriptToolHandler` over the
-///    SAME `http_exec`.
-/// 2. Code Mode `validate_code` + `execute_code` via
-///    [`code_mode_http_tools_from_executor`](pmcp_server_toolkit::code_mode::code_mode_http_tools_from_executor)
-///    (Plan 90-10) over the SAME `http_exec` (D-02: one engine), with
-///    [`ValidationFlavor::OpenApi`] (real SWC-backed JS validation). The handler
-///    re-derives a request-scoped `JsCodeExecutor` per call so the captured
-///    inbound `oauth_passthrough` token reaches the backend (OAPI-03/OAPI-05).
-/// 3. The configured resources, with the `api_schema` resource merged from
-///    `spec` when supplied (D-03).
-/// 4. The configured prompts, resolved against the merged resources.
-/// 5. The inbound [`TokenCaptureAuthProvider`] (H1).
-///
-/// # No-spec + Code-Mode behavior (D-03)
-///
-/// When `[code_mode] enabled = true` and `spec.is_none()`, Code Mode RUNS but
-/// without the `api_schema` resource — a `tracing::warn!` is emitted and assembly
-/// proceeds.
-///
-/// # Errors
-///
-/// [`AssembleError::Toolkit`] if a toolkit step fails (e.g. tool synthesis or a
-/// `token_secret` resolution error) or [`AssembleError::Build`] if the final
-/// `pmcp::Server` build fails.
 /// Attach the operator's parsed OpenAPI document to the executor, when there is
 /// one (Phase 128 D4(b)).
 ///
@@ -300,6 +279,36 @@ fn governed_connector(
     }
 }
 
+/// Assemble a [`pmcp::Server`] from config + the dispatched pair + the optional
+/// parsed spec.
+///
+/// Wires, in order:
+/// 1. Single-call `[[tools]]` + admin-authored script tools via
+///    `synthesize_from_config_with_http_connector_and_scripts` (Plans 03/05) —
+///    the synthesizer routes `is_script_tool()` to a `ScriptToolHandler` over the
+///    SAME `http_exec`.
+/// 2. Code Mode `validate_code` + `execute_code` via
+///    [`code_mode_http_tools_from_executor`]
+///    (Plan 90-10) over the SAME `http_exec` (D-02: one engine), with
+///    [`ValidationFlavor::OpenApi`] (real SWC-backed JS validation). The handler
+///    re-derives a request-scoped `JsCodeExecutor` per call so the captured
+///    inbound `oauth_passthrough` token reaches the backend (OAPI-03/OAPI-05).
+/// 3. The configured resources, with the `api_schema` resource merged from
+///    `spec` when supplied (D-03).
+/// 4. The configured prompts, resolved against the merged resources.
+/// 5. The inbound `TokenCaptureAuthProvider` (H1).
+///
+/// # No-spec + Code-Mode behavior (D-03)
+///
+/// When `[code_mode] enabled = true` and `spec.is_none()`, Code Mode RUNS but
+/// without the `api_schema` resource — a `tracing::warn!` is emitted and assembly
+/// proceeds.
+///
+/// # Errors
+///
+/// [`AssembleError::Toolkit`] if a toolkit step fails (e.g. tool synthesis or a
+/// `token_secret` resolution error) or [`AssembleError::Build`] if the final
+/// `pmcp::Server` build fails.
 pub fn build_server(
     cfg: &ServerConfig,
     connector: Arc<dyn HttpConnector>,
@@ -413,10 +422,27 @@ pub fn build_server(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_server, merge_spec_resource, AssembleError, ToolkitHooks, API_SCHEMA_URI};
+    use super::{
+        build_server, merge_spec_resource, AssembleError, TokenCaptureAuthProvider, ToolkitHooks,
+        API_SCHEMA_URI,
+    };
+    use pmcp::server::auth::AuthProvider;
     use pmcp_server_toolkit::config::ServerConfig;
     use pmcp_server_toolkit::http::auth::{create_auth_provider, AuthConfig};
     use pmcp_server_toolkit::http::OpenApiSchema;
+
+    #[tokio::test]
+    async fn each_token_is_its_own_caller() {
+        let subject = |header: Option<&'static str>| async move {
+            let context = TokenCaptureAuthProvider.validate_request(header).await;
+            context.unwrap().unwrap().subject
+        };
+        let alice = subject(Some("Bearer alice-token")).await;
+        assert_eq!(alice, subject(Some("Bearer alice-token")).await);
+        assert_ne!(alice, subject(Some("Bearer bob-token")).await);
+        assert_ne!(alice, subject(None).await);
+        assert!(!alice.contains("alice-token"), "the subject is logged");
+    }
 
     fn curated_only_cfg() -> ServerConfig {
         let toml = r#"
@@ -628,7 +654,7 @@ required = true
     /// the narrowing is additive, not a new failure mode.
     #[test]
     fn build_server_with_a_spec_builds_and_registers_tools() -> Result<(), AssembleError> {
-        std::env::set_var("OPENAPI_ASSEMBLE_SECRET", "s3cr3t-assemble-narrowing");
+        std::env::set_var("OPENAPI_ASSEMBLE_SECRET", "assemble-secret-min-16-bytes");
         let cfg = curated_only_cfg();
         let spec = OpenApiSchema::parse(NARROWING_SPEC).expect("parses");
         let server = build_server(
@@ -640,7 +666,6 @@ required = true
         )?;
         assert!(server.get_tool("get_line_status").is_some());
         assert!(server.get_tool("execute_code").is_some());
-        std::env::remove_var("OPENAPI_ASSEMBLE_SECRET");
         Ok(())
     }
 }

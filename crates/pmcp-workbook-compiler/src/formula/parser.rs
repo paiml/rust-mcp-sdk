@@ -1,5 +1,5 @@
 //! The recursive-descent + Pratt parser (WBCO-03): turns the
-//! [`super::token::Token`] stream into an owned [`Expr`] AST over the dialect
+//! `super::token::Token` stream into an owned [`Expr`] AST over the dialect
 //! `WHITELIST`, validating function names AT PARSE TIME (the core security
 //! primitive).
 //!

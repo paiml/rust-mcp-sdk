@@ -185,7 +185,7 @@ pub struct SheetRecord {
     /// synthesis can intersect CF with role cells.
     pub cf_ranges: Vec<RangeRef>,
     /// Excel table ranges as owned [`RangeRef`]s (areas ONLY — the legacy
-    /// metadata-dropping harvest; kept additive alongside [`table_records`] for
+    /// metadata-dropping harvest; kept additive alongside `table_records` for
     /// existing area-only consumers).
     pub tables: Vec<RangeRef>,
     /// Excel Tables harvested as owned [`TableRecord`]s carrying the ListObject

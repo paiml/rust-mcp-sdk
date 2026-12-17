@@ -24,7 +24,7 @@
 //!
 //! # Orthogonality with skills
 //!
-//! `StaticResourceHandler` is independent of [`pmcp::server::skills::Skill`]
+//! `StaticResourceHandler` is independent of `pmcp::server::skills::Skill`
 //! and `bootstrap_skill_and_prompt`. Downstream consumers can register both
 //! surfaces side-by-side; the toolkit makes no assumption about skill
 //! registration (RESEARCH §Risks #3).
@@ -208,7 +208,7 @@ impl LoadedResource {
 ///
 /// # Orthogonality with skills
 ///
-/// `StaticResourceHandler` is independent of [`pmcp::server::skills::Skill`]
+/// `StaticResourceHandler` is independent of `pmcp::server::skills::Skill`
 /// and `bootstrap_skill_and_prompt`. Downstream consumers can register both
 /// surfaces side-by-side; the toolkit makes no assumption about skill
 /// registration (RESEARCH §Risks #3).

@@ -3,7 +3,7 @@
 //!
 //! The fixed 11-tool surface is the `fs_tool_surface` equation of
 //! `contracts/team-servers-v1.yaml`. Ten tools map 1:1 to
-//! [`TeamFsBackend`](crate::fs::backend::TeamFsBackend) *storage* methods; the
+//! [`TeamFsBackend`] *storage* methods; the
 //! eleventh, `fs__complete_task`, is owned by THIS server layer (task
 //! completion is MCP protocol behavior, not storage — 109-02 review) and, when
 //! carrying a related task, emits it under the SDK constant
@@ -72,7 +72,7 @@ fn path_schema() -> Value {
 /// `fs__*` tools.
 ///
 /// `fs__list` advertises `annotations.read_only_hint == true`. The ten storage
-/// tools dispatch to the matching [`TeamFsBackend`](crate::fs::backend::TeamFsBackend)
+/// tools dispatch to the matching [`TeamFsBackend`]
 /// method; `fs__complete_task` is handled in this layer.
 ///
 /// # Errors

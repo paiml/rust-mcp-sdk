@@ -114,6 +114,8 @@ fn build_task_server() -> pmcp::Result<Server> {
         .tool("complete_now", completing_task_tool())
         .tool("stay_pending", pending_task_tool())
         .task_store(store)
+        // The cross-owner test names its callers through the proxy header.
+        .trust_proxy_identity_headers()
         .build()
 }
 

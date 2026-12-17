@@ -48,7 +48,7 @@ pub fn check_limits(
 /// Defined locally so [`classify_retry`] can match it EXHAUSTIVELY with no `_`
 /// arm — the classification cannot silently drift when a variant is added.
 /// Seam errors (which are `#[non_exhaustive]` and owned elsewhere) are funneled
-/// into this enum via [`ErrorSignal::from_completion`] / [`from_tool`].
+/// into this enum via [`ErrorSignal::from_completion`] / [`ErrorSignal::from_tool`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ErrorSignal {
@@ -85,7 +85,7 @@ impl ErrorSignal {
     }
 }
 
-/// Classify an [`ErrorSignal`] into a [`RetryClass`] returned as DATA.
+/// Classify an [`ErrorSignal`] into a [`RetryClass`](crate::seams::RetryClass) returned as DATA.
 ///
 /// Total and exhaustive over the LOCAL signal enum — no `_` arm, so the mapping
 /// cannot drift. The loop returns the class; it never sleeps or backs off.

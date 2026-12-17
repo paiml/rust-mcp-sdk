@@ -1,0 +1,11 @@
+# Load for the code_mode_perf_server example of mcp-e2e-tests (`make perf`).
+[settings]
+virtual_users = 20
+duration_secs = 15
+timeout_ms = 5000
+
+[[scenario]]
+type = "tools/call"
+weight = 100
+tool = "validate_code"
+arguments = { code = "const line = await api.get('/lines/1');\nreturn line;" }

@@ -72,6 +72,7 @@
 #![allow(clippy::redundant_pub_crate)]
 
 use super::{create_error_response, EventStore, ServerState, StreamableHttpServerConfig};
+use crate::server::auth::AuthContext;
 use crate::shared::http_constants::{LAST_EVENT_ID, MCP_SESSION_ID};
 use crate::shared::TransportMessage;
 use crate::types::protocol::{error_codes, Era};
@@ -120,13 +121,40 @@ pub(crate) type EventStoreHandle = Arc<dyn EventStore>;
 /// compared against a short, stable signature rather than a nested generic.
 type SseStreamMap = HashMap<String, mpsc::UnboundedSender<TransportMessage>>;
 
+/// The caller a session belongs to.
+///
+/// Issuer and tenant are part of the key because a subject is only unique
+/// within them. Nothing that changes when a token is refreshed may join it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionOwner {
+    issuer: Option<String>,
+    tenant: Option<String>,
+    subject: String,
+}
+
+impl SessionOwner {
+    fn of(caller: &AuthContext) -> Self {
+        Self {
+            issuer: caller
+                .claims
+                .get("iss")
+                .and_then(|issuer| issuer.as_str())
+                .map(str::to_string),
+            tenant: caller.tenant_id().map(str::to_string),
+            subject: caller.subject.clone(),
+        }
+    }
+}
+
 /// What the transport remembers about one MCP 2025-11-25 session.
 ///
-/// All three fields are private to this module: every read and write goes
+/// All fields are private to this module: every read and write goes
 /// through an operation below, so the twin never has to model a shape it does
 /// not hold.
 #[derive(Debug, Clone)]
 struct SessionInfo {
+    /// Who opened the session; `None` for an anonymous caller.
+    owner: Option<SessionOwner>,
     initialized: bool,
     protocol_version: Option<String>,
     /// The level this session's `logging/setLevel` last asked for, if it ever
@@ -224,9 +252,30 @@ impl V1State {
 // v1 session-map operations.
 // ---------------------------------------------------------------------------
 
-/// Is a v1 session with this id being tracked?
-fn session_exists(state: &V1State, session_id: &str) -> bool {
-    state.sessions.read().contains_key(session_id)
+/// Is a v1 session with this id being tracked, and did `caller` open it?
+///
+/// One answer for both questions, so every refusal built on it is the same
+/// "unknown session" and confirms nothing about another caller's session.
+pub(crate) fn session_owned_by(
+    state: &V1State,
+    session_id: &str,
+    caller: Option<&AuthContext>,
+) -> bool {
+    state
+        .sessions
+        .read()
+        .get(session_id)
+        .is_some_and(|info| info.owner == caller.map(SessionOwner::of))
+}
+
+/// The `404` for a session that does not exist, or is not the caller's.
+fn unknown_session() -> Response {
+    tracing::info!(target: "mcp.auth", check = "session", decision = "refused", reason = "unknown, or not the caller's");
+    create_error_response(
+        StatusCode::NOT_FOUND,
+        error_codes::INVALID_REQUEST,
+        "Unknown session ID",
+    )
 }
 
 /// Start tracking a v1 session.
@@ -239,12 +288,14 @@ fn session_exists(state: &V1State, session_id: &str) -> bool {
 fn insert_session(
     state: &V1State,
     session_id: String,
+    caller: Option<&AuthContext>,
     initialized: bool,
     protocol_version: Option<String>,
 ) {
     state.sessions.write().insert(
         session_id,
         SessionInfo {
+            owner: caller.map(SessionOwner::of),
             initialized,
             protocol_version,
             // A freshly tracked session has asked for no level; `info` applies
@@ -572,6 +623,7 @@ pub(crate) fn resumability_store(
 pub(crate) fn process_init_session(
     state: &ServerState,
     era: Option<Era>,
+    caller: Option<&AuthContext>,
     session_id: Option<String>,
     protocol_version: Option<String>,
 ) -> std::result::Result<(Option<String>, bool), Response> {
@@ -586,12 +638,18 @@ pub(crate) fn process_init_session(
             // guard wants — an unknown session cannot have been initialized, so
             // the guard falls through rather than rejecting. The answer is bound
             // first so the read lock is released before the error is built.
-            let already_initialized = state
-                .v1
-                .sessions
-                .read()
-                .get(&sid)
-                .is_some_and(|info| info.initialized);
+            //
+            // `None` is an unknown id; `Some` carries whether it is the caller's.
+            let known = state.v1.sessions.read().get(&sid).map(|info| {
+                (
+                    info.owner == caller.map(SessionOwner::of),
+                    info.initialized,
+                )
+            });
+            if matches!(known, Some((false, _))) {
+                return Err(unknown_session());
+            }
+            let already_initialized = matches!(known, Some((true, true)));
             if already_initialized {
                 // Session already initialized - reject re-initialization
                 return Err(create_error_response(
@@ -606,7 +664,7 @@ pub(crate) fn process_init_session(
             // Generate new session ID
             let new_id = generator();
             // Create new session entry
-            insert_session(&state.v1, new_id.clone(), false, protocol_version);
+            insert_session(&state.v1, new_id.clone(), caller, false, protocol_version);
             if let Some(callback) = &state.config.on_session_initialized {
                 callback(&new_id);
             }
@@ -628,6 +686,7 @@ pub(crate) fn process_init_session(
 pub(crate) fn validate_non_init_session(
     state: &ServerState,
     era: Option<Era>,
+    caller: Option<&AuthContext>,
     session_id: Option<String>,
 ) -> std::result::Result<Option<String>, Response> {
     if sessions_active(state, era) {
@@ -643,15 +702,10 @@ pub(crate) fn validate_non_init_session(
             },
             Some(sid) => {
                 // Validate session exists
-                if session_exists(&state.v1, &sid) {
+                if session_owned_by(&state.v1, &sid, caller) {
                     Ok(Some(sid))
                 } else {
-                    // Unknown session ID
-                    Err(create_error_response(
-                        StatusCode::NOT_FOUND,
-                        error_codes::INVALID_REQUEST,
-                        "Unknown session ID",
-                    ))
+                    Err(unknown_session())
                 }
             },
         }
@@ -735,15 +789,16 @@ pub(crate) fn validate_protocol_version_matches_session(
 pub(crate) fn resolve_session_for_request(
     state: &ServerState,
     era: Option<Era>,
+    caller: Option<&AuthContext>,
     is_init_request: bool,
     session_id: Option<String>,
     protocol_version: Option<String>,
 ) -> std::result::Result<Option<String>, Response> {
     if is_init_request {
-        let (sid, _is_new) = process_init_session(state, era, session_id, protocol_version)?;
+        let (sid, _is_new) = process_init_session(state, era, caller, session_id, protocol_version)?;
         Ok(sid)
     } else {
-        validate_non_init_session(state, era, session_id)
+        validate_non_init_session(state, era, caller, session_id)
     }
 }
 
@@ -796,19 +851,11 @@ pub(crate) async fn store_response_event(
 /// that can reach here.
 fn resolve_sse_session(
     state: &ServerState,
+    caller: Option<&AuthContext>,
     incoming_session_id: Option<String>,
 ) -> std::result::Result<String, Response> {
-    let sessions_on = sessions_active(state, None);
-    if let Some(sid) = incoming_session_id {
-        if sessions_on && !session_exists(&state.v1, &sid) {
-            return Err(create_error_response(
-                StatusCode::NOT_FOUND,
-                error_codes::INVALID_REQUEST,
-                "Unknown session ID",
-            ));
-        }
-        return Ok(sid);
-    }
+    // First: a stateless server has no session an id could name, or an owner to
+    // check it against.
     let Some(generator) = active_session_generator(state, None) else {
         return Err(create_error_response(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -816,9 +863,15 @@ fn resolve_sse_session(
             "SSE not supported in stateless mode",
         ));
     };
+    if let Some(sid) = incoming_session_id {
+        if !session_owned_by(&state.v1, &sid, caller) {
+            return Err(unknown_session());
+        }
+        return Ok(sid);
+    }
     let new_id = generator();
     // `true`: a GET SSE implicitly initializes the session it mints.
-    insert_session(&state.v1, new_id.clone(), true, None);
+    insert_session(&state.v1, new_id.clone(), caller, true, None);
     if let Some(callback) = &state.config.on_session_initialized {
         callback(&new_id);
     }
@@ -836,6 +889,7 @@ fn resolve_sse_session(
 /// header at all.
 async fn replay_sse_events_from_header(
     headers: &HeaderMap,
+    session_id: &str,
     tx: &mpsc::UnboundedSender<TransportMessage>,
     event_store: Option<&EventStoreHandle>,
 ) {
@@ -850,6 +904,12 @@ async fn replay_sse_events_from_header(
     let Ok(last_id) = last_event_id.to_str() else {
         return;
     };
+    // A cursor is only a claim by the client. One that names another session's
+    // event, or no event at all, replays nothing.
+    match store.get_stream_for_event(last_id).await {
+        Ok(Some(stream_id)) if stream_id == session_id => {},
+        _ => return,
+    }
     if let Ok(events) = store.replay_events_after(last_id).await {
         for (_event_id, msg) in events {
             // A REPLAYED HISTORICAL EVENT is not a direct response: it keeps its
@@ -1002,14 +1062,18 @@ fn session_streams_closed(state: &ServerState) -> impl std::future::Future<Outpu
 /// the extractors belong to the always-compiled head; the pair only ever sees
 /// already-extracted values, so the twin never has to model an axum handler
 /// signature.
-pub(crate) async fn handle_get_sse_body(state: &ServerState, headers: &HeaderMap) -> Response {
+pub(crate) async fn handle_get_sse_body(
+    state: &ServerState,
+    headers: &HeaderMap,
+    caller: Option<&AuthContext>,
+) -> Response {
     if let Err(error_response) = super::validate_headers(headers, "GET") {
         return error_response;
     }
 
     let incoming_session_id = incoming_session_header(headers);
 
-    let session_id = match resolve_sse_session(state, incoming_session_id) {
+    let session_id = match resolve_sse_session(state, caller, incoming_session_id) {
         Ok(sid) => sid,
         Err(response) => return response,
     };
@@ -1032,7 +1096,7 @@ pub(crate) async fn handle_get_sse_body(state: &ServerState, headers: &HeaderMap
     // [`resolve_sse_session`] records for its `sessions_active(state, None)`.
     let resumability = resumability_store(state, None).cloned();
 
-    replay_sse_events_from_header(headers, &tx, resumability.as_ref()).await;
+    replay_sse_events_from_header(headers, &session_id, &tx, resumability.as_ref()).await;
 
     let stream = UnboundedReceiverStream::new(rx).take_until(session_streams_closed(state));
     let session_id_for_stream = session_id.clone();
@@ -1064,25 +1128,25 @@ pub(crate) async fn handle_get_sse_body(state: &ServerState, headers: &HeaderMap
 /// [`StreamableHttpServerConfig::on_session_closed`](super::StreamableHttpServerConfig)
 /// outside the config's own construction sites. Because it lives here, plan
 /// 117-13's gating of that field needed no `#[cfg]` at a call site.
-pub(crate) fn handle_delete_body(state: &ServerState, headers: &HeaderMap) -> Response {
+pub(crate) fn handle_delete_body(
+    state: &ServerState,
+    headers: &HeaderMap,
+    caller: Option<&AuthContext>,
+) -> Response {
     // Extract session ID
     let session_id = incoming_session_header(headers);
 
     if let Some(sid) = session_id {
-        // Check if session exists
-        let exists = session_exists(&state.v1, &sid);
-
         // A DELETE carries no body, so `era = None` — and a v2 DELETE is already
         // answered `405` by the head in the transport, so only v1 / non-opted-in
         // traffic reaches here. `sessions_active(state, None)` is exactly the
         // pre-113 config-only read.
-        if !exists && sessions_active(state, None) {
-            // Unknown session in stateful mode
-            return create_error_response(
-                StatusCode::NOT_FOUND,
-                error_codes::INVALID_REQUEST,
-                "Unknown session ID",
-            );
+        if !sessions_active(state, None) {
+            // A stateless server has no session to close.
+            return (StatusCode::OK, Json(json!({"status": "ok"}))).into_response();
+        }
+        if !session_owned_by(&state.v1, &sid, caller) {
+            return unknown_session();
         }
 
         // Remove SSE stream if exists

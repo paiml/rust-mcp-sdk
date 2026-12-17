@@ -1,6 +1,6 @@
 [package]
 name = "pmcp"
-version = "2.26.0"
+version = "2.27.0"
 edition = "2021"
 authors = ["PAIML Team"]
 description = "High-quality Rust SDK for Model Context Protocol (MCP) with full TypeScript SDK compatibility"
@@ -139,7 +139,7 @@ parking_lot = "0.12"
 dashmap = "6.1"
 bytes = { version = "1.10", optional = true }
 futures = "0.3"
-pmcp-widget-utils = { path = "crates/pmcp-widget-utils", version = "0.1.0" }
+pmcp-widget-utils = { path = "crates/pmcp-widget-utils", version = "0.1.1" }
 futures-util = { version = "0.3", optional = true }
 futures-channel = { version = "0.3", optional = true }
 futures-locks = { version = "0.7", optional = true, default-features = false }
@@ -204,20 +204,21 @@ glob-match = { version = "0.2", optional = true }
 
 # Validation (optional, feature-gated)
 #
-# Why "0.49" and not the "0.48" SCHM-01's literal wording names (Phase 115 Plan 03,
-# recorded deviation): 0.49.2 is the latest release (2026-07-27) and 0.49.0 is purely
-# ADDITIVE over 0.48 (`options_for`, `meta::validate_for`, one `multipleOf` correctness
-# fix, no breaking change), while 0.48.0-0.48.2 carry the packaging defects that
-# 0.48.3/0.48.4/0.48.5 exist to fix. A caret "0.49" also cannot drift into 0.50.
-# An exact `= 0.49.2` pin was deliberately DECLINED: `pmcp` is a published library, and
+# 0.60 since pmcp 2.27. The behavior this crate relies on (Draft 2020-12 pin,
+# annotative `format`, `dependencies` still honoured) is measured by the tests of
+# `src/server/output_validation.rs` and `tests/v2_schema_tripwires.rs`, not assumed
+# from the version. A caret "0.60" cannot drift into 0.61.
+# An exact `=` pin was deliberately DECLINED: `pmcp` is a published library, and
 # an `=` requirement forces every downstream consumer onto exactly that patch, turning
 # any future `jsonschema` security patch into a breaking change for them.
 #
 # `optional` and `default-features = false` are LOAD-BEARING and must survive verbatim:
-# jsonschema's defaults are ["resolve-http", "resolve-file", "tls-aws-lc-rs"], which pull
+# jsonschema's defaults are ["resolve-http", "resolve-file", "tls-aws-lc-rs", "idna"], which pull
 # reqwest + rustls, break the wasm build, and turn an external `$ref` from a hard error
 # into a live network fetch (SEP-2106).
-jsonschema = { version = "0.49", optional = true, default-features = false }
+# `idna` is put back by name: since 0.52 the `idn-email` and `idn-hostname` formats
+# need it, and without it they are accepted unchecked. It has no network code.
+jsonschema = { version = "0.60", optional = true, default-features = false, features = ["idna"] }
 # `derive` is NOT a garde default feature — garde declares no `default` at all —
 # so without naming it here `#[derive(garde::Validate)]` does not exist and E3's
 # `TypedTool::new_validated` would be a constructor no consumer could satisfy
@@ -250,6 +251,7 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 [dev-dependencies]
 # Testing
 tempfile = "3.19"
+aws-lc-rs = "1"  # Consumers: tests/jwt_issuer_and_audience.rs, examples/s61_auth_jwt.rs (sign test tokens). Already in the graph through jsonwebtoken.
 proptest = "1.7"
 quickcheck = "1.0"
 quickcheck_macros = "1.1"
@@ -257,7 +259,7 @@ rstest = "0.26"
 mockall = "0.15"
 pretty_assertions = "1.4"
 test-case = "3.3"
-criterion = { version = "0.8", features = ["html_reports"] }
+criterion = { version = "0.8", features = ["html_reports", "async_tokio"] }
 insta = { version = "1.43", features = ["json", "redactions"] }
 mockito = "1.5.0"
 tokio-util = { version = "0.7", features = ["rt"] }
@@ -354,7 +356,7 @@ mcp-apps = []
 # `tests/v1_severability_tripwire.rs`, and D-09 wires coverage through a dedicated
 # `make test-skills` leg instead.
 skills = ["dep:serde_yaml"]
-jwt-auth = ["http-client", "dep:jsonwebtoken"]
+jwt-auth = ["http-client", "dep:jsonwebtoken", "jsonwebtoken/aws_lc_rs"]
 http-client = ["dep:reqwest"]
 logging = ["dep:tracing-subscriber"]
 oauth = ["http-client", "dep:webbrowser", "dep:dirs", "dep:rand"]
@@ -428,6 +430,11 @@ harness = false
 [[bench]]
 name = "simd_performance"
 harness = false
+
+[[bench]]
+name = "auth_calls"
+harness = false
+required-features = ["full"]
 
 [profile.release]
 codegen-units = 1
@@ -788,6 +795,31 @@ path = "examples/s58_task_background_worker.rs"
 required-features = ["full"]
 
 [[example]]
+name = "s59_auth_sessions"
+path = "examples/s59_auth_sessions.rs"
+required-features = ["full"]
+
+[[example]]
+name = "s60_auth_proxy_identity"
+path = "examples/s60_auth_proxy_identity.rs"
+required-features = ["full"]
+
+[[example]]
+name = "s61_auth_jwt"
+path = "examples/s61_auth_jwt.rs"
+required-features = ["full"]
+
+[[example]]
+name = "s62_auth_tool_authorizer"
+path = "examples/s62_auth_tool_authorizer.rs"
+required-features = ["full"]
+
+[[example]]
+name = "s63_perf_server"
+path = "examples/s63_perf_server.rs"
+required-features = ["full"]
+
+[[example]]
 name = "s45_tool_as_task_lifecycle"
 path = "examples/s45_tool_as_task_lifecycle.rs"
 required-features = ["full"]
@@ -937,6 +969,7 @@ features = [
     "resource-watcher",
     "schema-generation",
     "simd",
+    "skills",
     "sse",
     "streamable-http",
     "validation",

@@ -19,7 +19,7 @@
 //! # Pipeline ([`run`])
 //!
 //! [`run`] is the full Shape A pipeline (Plan 85-05): parse the config + schema
-//! files → [`dispatch`] the connector for the `[database] type` → [`build_server`]
+//! files → [`dispatch()`] the connector for the `[database] type` → [`build_server`]
 //! the [`pmcp::Server`] (tools + code-mode + the configured resources/prompts
 //! with the `--schema` content merged in) → serve it over streamable HTTP via
 //! the Phase 56 Tower/axum adapter ([`serve`]).
@@ -27,7 +27,7 @@
 //! # Seams
 //!
 //! - [`cli`]: the clap [`Args`] surface (`--config` / `--schema` / `--http`).
-//! - [`dispatch`]: the NOVEL `[database] type` → `Arc<dyn SqlConnector>` switch
+//! - [`dispatch`](mod@dispatch): the NOVEL `[database] type` → `Arc<dyn SqlConnector>` switch
 //!   with a clear compiled-out-backend error ([`dispatch::DispatchError`]).
 //! - [`assemble`]: config + connector + schema → built [`pmcp::Server`].
 
@@ -168,7 +168,7 @@ pub async fn serve(
 /// serving task, returning the REAL bound address and the serving task handle.
 ///
 /// This is the *exact* binary path — read `--config` + `--schema` from disk via
-/// [`load_config_and_schema`] → [`dispatch`] the connector for the
+/// `load_config_and_schema` → [`dispatch()`] the connector for the
 /// `[database] type` → [`build_server`] the [`pmcp::Server`] → [`serve`] it over
 /// streamable HTTP — with no connector injection or assembly short-circuit. It
 /// is the testable seam [`run`] delegates to: [`run`] calls this and then awaits
@@ -213,7 +213,7 @@ pub async fn run_serving(args: &Args) -> Result<(SocketAddr, JoinHandle<()>), Ru
 
 /// Assemble and serve the Shape A SQL MCP server from configuration.
 ///
-/// The full pipeline: read `--config` + `--schema` → [`dispatch`] the connector
+/// The full pipeline: read `--config` + `--schema` → [`dispatch()`] the connector
 /// for the `[database] type` → [`build_server`] the [`pmcp::Server`] → [`serve`]
 /// it over streamable HTTP, then await the serving task (blocks until the task
 /// ends or the process is signalled).

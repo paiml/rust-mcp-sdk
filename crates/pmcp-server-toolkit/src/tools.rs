@@ -54,7 +54,7 @@
 //!   synthesizer uses [`ToolInfo::with_annotations`] / [`ToolInfo::new`] and
 //!   the [`ToolAnnotations::new()`]-then-`.with_*` fluent builder.
 //! - **Cognitive complexity ≤25 per function.** Decomposed into
-//!   [`build_input_schema`], [`build_param_property`], and [`build_annotations`]
+//!   `build_input_schema`, `build_param_property`, and `build_annotations`
 //!   per Phase 75 D-03 + PATTERNS §Pattern G. No `#[allow]` annotations.
 
 use std::sync::Arc;
@@ -146,12 +146,12 @@ pub fn synthesize_from_config_and_hooks(
 /// CONN-01 / D-06). ADDITIVE variant alongside [`synthesize_from_config`] — the
 /// existing API is unchanged and all P83 callers compile without modification.
 ///
-/// Each synthesized [`SynthesizedToolHandler`] holds the shared `connector`, so
+/// Each synthesized `SynthesizedToolHandler` holds the shared `connector`, so
 /// its `handle()` body calls [`SqlConnector::execute`] with the tool's declared
 /// `sql` + the named parameters extracted from the validated args. When a tool
 /// declares `ui_resource_uri`, the synthesized [`ToolInfo`] also carries widget
 /// metadata so pmcp core's `with_widget_enrichment` populates `structuredContent`
-/// (D-06) — that flip lives in the shared [`synthesize_inner`] helper and so
+/// (D-06) — that flip lives in the shared `synthesize_inner` helper and so
 /// fires for both entry points.
 ///
 /// # Errors
@@ -821,8 +821,8 @@ impl ToolHandler for SynthesizedToolHandler {
 /// `PATCH` carry a request body), and the per-tool `base_url` override — which is
 /// reflected onto the [`Operation`] so the connector targets the per-tool host
 /// (never silently dropped, Codex MEDIUM). The synthesized [`ToolInfo`] uses the
-/// EXISTING [`build_input_schema`] (object envelope + `additionalProperties:false`)
-/// and [`build_annotations`] helpers; the handler calls
+/// EXISTING `build_input_schema` (object envelope + `additionalProperties:false`)
+/// and `build_annotations` helpers; the handler calls
 /// [`HttpConnector::execute`] and returns the JSON.
 ///
 /// # Script-tool seam (Plan 05)
@@ -901,7 +901,7 @@ pub fn synthesize_from_config_with_http_connector_and_hooks(
 /// the SAME `HttpCodeExecutor` instance that feeds Code Mode (D-02 — one engine,
 /// two surfaces). Single-call tools synthesize exactly as in
 /// [`synthesize_from_config_with_http_connector`]; a `script` tool synthesizes a
-/// [`ScriptToolHandler`] that compiles + runs the embedded JS through the SAME
+/// `ScriptToolHandler` that compiles + runs the embedded JS through the SAME
 /// `PlanCompiler` + `PlanExecutor` + `HttpCodeExecutor` seam Code Mode uses,
 /// with NO validate/token cycle (admin-authored, `ExecutionConfig`-bounded —
 /// Pitfall 7).

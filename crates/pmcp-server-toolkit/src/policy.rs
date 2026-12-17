@@ -656,7 +656,7 @@ pub struct ReportLine {
 /// # It carries no request data, by construction
 ///
 /// Every line is built from `[server.validation]`, from
-/// [`ServerConfig::validation_report`] (itself built from `[[tools]]` declarations),
+/// `ServerConfig::validation_report` (itself built from `[[tools]]` declarations),
 /// and from which tool NAMES carry a registered validator. No argument value and no
 /// credential can reach it, because none is in scope here. That is the property
 /// that keeps the log from becoming the PHI channel SC-7 closed everywhere else.

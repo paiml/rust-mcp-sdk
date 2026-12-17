@@ -144,7 +144,7 @@ fn malformed(raw: &str, why: &str) -> CompileError {
 ///
 /// - No `pmcp_dialect_version` cell (or an empty one) → the BASELINE version, no
 ///   error (D-05). Existing fixtures keep working with zero edits.
-/// - A declared version → parsed, then checked against [`supported_version`]:
+/// - A declared version → parsed, then checked against `supported_version`:
 ///   same major AND minor `<=` supported → accepted; otherwise a typed
 ///   [`CompileError::Lint`] (fail-closed, D-04), naming the offending and the
 ///   supported version.

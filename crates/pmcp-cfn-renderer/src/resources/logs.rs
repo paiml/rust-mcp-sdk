@@ -57,7 +57,7 @@ pub fn render_log_group(service_name: &str, retention_days: u32) -> (String, Cfn
 /// target's own stack shape: `(logical_id, resource)`. Same
 /// `LogGroupName`/`Ref` wiring as [`render_log_group`], but
 /// `aws-lambda`-flavored tags (own `project`, `target = "aws-lambda"`) via
-/// [`crate::resources::aws_lambda_tags`] instead of [`standard_tags`].
+/// `crate::resources::aws_lambda_tags` instead of `standard_tags`.
 #[must_use]
 pub fn render_log_group_aws_lambda(
     service_name: &str,

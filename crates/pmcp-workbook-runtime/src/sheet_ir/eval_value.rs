@@ -1,6 +1,6 @@
 //! The range-capable value the 17 whitelisted-function bodies consume (finding #4).
 //!
-//! The scalar evaluator ([`super::scalar_eval`]) evaluates ONLY scalar leaf
+//! The scalar evaluator (`super::scalar_eval`) evaluates ONLY scalar leaf
 //! arithmetic — a single [`CellValue`] scalar per leaf. But the Excel-semantics
 //! layer ([`super::semantics`]) needs to express RANGE arguments: `SUM(B2:B10)`,
 //! `VLOOKUP(table_array, …)`, `INDEX(range, n)`, `MATCH(value, range)`.

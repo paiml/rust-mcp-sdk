@@ -111,11 +111,11 @@ async fn compile_and_execute<H: crate::executor::HttpExecutor + 'static>(
     Ok(result.value)
 }
 
-/// Adapter bridging [`HttpExecutor`] to [`CodeExecutor`] for JavaScript/OpenAPI
+/// Adapter bridging `HttpExecutor` to [`CodeExecutor`] for JavaScript/OpenAPI
 /// servers (Pattern B: JS+HTTP).
 ///
 /// Compiles JavaScript code into an execution plan, then runs it against an
-/// HTTP backend. The executor holds its own [`ExecutionConfig`] for limits
+/// HTTP backend. The executor holds its own `ExecutionConfig` for limits
 /// (`max_api_calls`, `timeout_seconds`, `max_loop_iterations`).
 ///
 /// # Example
@@ -162,7 +162,7 @@ impl<H: crate::executor::HttpExecutor + Clone + 'static> CodeExecutor for JsCode
     }
 }
 
-/// Adapter bridging [`SdkExecutor`] to [`CodeExecutor`] for SDK-backed servers
+/// Adapter bridging `SdkExecutor` to [`CodeExecutor`] for SDK-backed servers
 /// (Pattern C: JS+SDK).
 ///
 /// Uses a no-op HTTP executor stub since SDK plans route through
@@ -214,7 +214,7 @@ impl<S: crate::executor::SdkExecutor + Clone + 'static> CodeExecutor for SdkCode
     }
 }
 
-/// Adapter bridging [`McpExecutor`] to [`CodeExecutor`] for MCP composition
+/// Adapter bridging `McpExecutor` to [`CodeExecutor`] for MCP composition
 /// servers (Pattern D: JS+MCP).
 ///
 /// Uses a no-op HTTP executor stub since MCP plans route through

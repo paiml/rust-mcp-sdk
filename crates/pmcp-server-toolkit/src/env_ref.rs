@@ -2,12 +2,12 @@
 //! whole toolkit.
 //!
 //! Every path that reads an operator-supplied value which MAY be an environment
-//! reference routes through [`parse_env_ref`]:
+//! reference routes through [`parse_env_ref`](crate::env_ref::parse_env_ref):
 //!
 //! - outgoing credentials (`[backend.auth]` api_key / bearer token / basic
 //!   password / oauth2 client_secret) — `crate::http::auth`;
 //! - `[code_mode] token_secret` — `crate::code_mode`;
-//! - `[backend] base_url` — [`crate::config::BackendSection::resolved_base_url`].
+//! - `[backend] base_url` — `crate::config::BackendSection::resolved_base_url` (feature `http`).
 //!
 //! # Why this module is NOT feature-gated
 //!

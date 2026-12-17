@@ -19,7 +19,7 @@
 //!
 //! For an `oauth_passthrough` backend, dispatch installs an
 //! `OAuthPassthroughAuth` provider via
-//! [`create_passthrough_auth_provider`](pmcp_server_toolkit::http::auth::create_passthrough_auth_provider)
+//! [`create_passthrough_auth_provider`]
 //! holding NO construction-time token — the per-request inbound MCP token is
 //! threaded in via `apply`'s `inbound_token` from the toolkit handler seam
 //! (`request_executor_from_extra`). This is what makes the captured token
@@ -93,7 +93,7 @@ pub enum DispatchError {
 ///
 /// Reads `cfg.backend` (error [`DispatchError::MissingBackend`] when absent),
 /// builds the outgoing auth provider via
-/// [`create_passthrough_auth_provider`](pmcp_server_toolkit::http::auth::create_passthrough_auth_provider)
+/// [`create_passthrough_auth_provider`]
 /// (an `oauth_passthrough` backend installs an `OAuthPassthroughAuth` provider
 /// holding NO construction-time token — its per-request token is threaded by the
 /// toolkit handler seam, Plan 90-10; every other config delegates to

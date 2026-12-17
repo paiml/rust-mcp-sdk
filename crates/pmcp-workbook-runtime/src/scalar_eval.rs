@@ -25,7 +25,7 @@
 //! - `Neg`/`Pos` → `to_number`, negate / identity.
 //!
 //! Value-boundary mapping (`CellValue ↔ JsonValue`) reuses the SAME
-//! [`super::eval_bridge::to_json`]/[`super::eval_bridge::from_json`] helpers the
+//! `super::eval_bridge::to_json`/`super::eval_bridge::from_json` helpers the
 //! bridge used, so the empty-cell-as-0 + NaN→`#DIV/0!` rules are single-sourced.
 
 use std::collections::HashMap;

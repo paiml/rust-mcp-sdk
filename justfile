@@ -36,6 +36,10 @@ test-e2e-map:
 test-e2e-dataviz:
     cargo test -p mcp-e2e-tests dataviz -- --test-threads=1
 
+# Attack live servers from a browser page (authentication)
+test-e2e-auth:
+    cargo test -p mcp-e2e-tests --test auth -- --test-threads=1
+
 # Pre-download Chromium for E2E tests (useful for CI)
 setup-e2e:
     cargo test -p mcp-e2e-tests --no-run

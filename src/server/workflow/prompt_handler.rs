@@ -22,11 +22,13 @@
 //! - Clear error handling and debugging
 //! - Data flow via bindings between steps
 
+use super::newtypes::ArgName;
 use super::{
     conversion::ToolInfo, data_source::DataSource, newtypes::BindingName,
     sequential::SequentialWorkflow, workflow_step::WorkflowStep,
 };
 use crate::error::Result;
+use crate::server::auth::tool_gate::{PendingToolGate, ToolGate};
 use crate::server::cancellation::RequestHandlerExtra;
 use crate::server::middleware_executor::MiddlewareExecutor;
 use crate::server::{PromptHandler, ResourceHandler, ToolHandler};
@@ -100,6 +102,9 @@ pub struct WorkflowPromptHandler {
     tool_handlers: HashMap<Arc<str>, Arc<dyn ToolHandler>>,
     /// Resource handler for fetching resource content
     resource_handler: Option<Arc<dyn ResourceHandler>>,
+    /// Who may run the workflow's tools. `None` for a handler constructed
+    /// directly; the server then sends its rule along with the request.
+    tool_gate: Option<PendingToolGate>,
     /// The D-04a projected-skill prepend, as an ALREADY-RENDERED body.
     ///
     /// `None` (the default) means the opt-in is off and the transcript is
@@ -159,9 +164,17 @@ impl WorkflowPromptHandler {
             middleware_executor: None,
             tool_handlers,
             resource_handler,
+            tool_gate: None,
             #[cfg(feature = "skills")]
             projected_skill_prepend: None,
         }
+    }
+
+    /// Apply the owning server's tool-access rule to every tool step.
+    #[must_use]
+    pub(crate) fn with_tool_gate(mut self, gate: PendingToolGate) -> Self {
+        self.tool_gate = Some(gate);
+        self
     }
 
     /// Create a new workflow prompt handler with middleware executor (production)
@@ -187,6 +200,7 @@ impl WorkflowPromptHandler {
             middleware_executor: Some(middleware_executor),
             tool_handlers: HashMap::new(),
             resource_handler,
+            tool_gate: None,
             #[cfg(feature = "skills")]
             projected_skill_prepend: None,
         }
@@ -792,32 +806,16 @@ impl WorkflowPromptHandler {
             ))
         })?;
 
-        let mut missing_fields = Vec::new();
-
-        // Check if params object has all required fields from schema
-        if let Some(schema_obj) = tool_info.input_schema.as_object() {
-            if let Some(required) = schema_obj.get("required").and_then(|r| r.as_array()) {
-                if let Some(params_obj) = params.as_object() {
-                    // Check each required field
-                    for req_field in required {
-                        if let Some(field_name) = req_field.as_str() {
-                            if !params_obj.contains_key(field_name) {
-                                missing_fields.push(field_name.to_string());
-                            }
-                        }
-                    }
-                } else if !required.is_empty() {
-                    // Params is not an object but schema requires fields -- all are missing
-                    for req_field in required {
-                        if let Some(field_name) = req_field.as_str() {
-                            missing_fields.push(field_name.to_string());
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(missing_fields)
+        // A `params` that is not an object holds no field, so all are missing.
+        let required = tool_info.input_schema.get("required");
+        Ok(required
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|field| params.get(field).is_none())
+            .map(str::to_string)
+            .collect())
     }
 
     /// Execute a workflow step by calling the actual tool handler
@@ -837,6 +835,22 @@ impl WorkflowPromptHandler {
                 step.name()
             ))
         })?;
+
+        // A step is a tool call by the workflow's caller, under the same rule as
+        // a direct `tools/call`.
+        let caller = extra.auth_context.as_ref();
+        let allowed = match (&self.tool_gate, extra.extensions().get::<ToolGate>()) {
+            (Some(gate), _) => gate.allows(caller, tool_handle.name()).await?,
+            (None, Some(gate)) => gate.allows(caller, tool_handle.name()).await?,
+            // Called outside a server, so there is no rule to apply.
+            (None, None) => true,
+        };
+        if !allowed {
+            return Err(crate::Error::authentication(format!(
+                "User not authorized to call tool '{}'",
+                tool_handle.name()
+            )));
+        }
 
         // Resolve parameters using bindings and arguments
         let params = self.resolve_tool_parameters(step, args, ctx)?;
@@ -872,6 +886,36 @@ impl WorkflowPromptHandler {
         handler.handle(params, extra.clone()).await
     }
 
+    /// A prompt argument as a tool parameter, typed by its spec's hint.
+    ///
+    /// `None` for a missing optional argument. A missing argument the workflow
+    /// does not declare counts as required.
+    fn resolve_prompt_arg(
+        &self,
+        step: &WorkflowStep,
+        arg_name: &ArgName,
+        args: &HashMap<String, String>,
+    ) -> Result<Option<Value>> {
+        let spec = self.workflow.arguments().get(arg_name);
+        let Some(value) = args.get(arg_name.as_str()) else {
+            if spec.is_none_or(|spec| spec.required) {
+                return Err(crate::Error::validation(format!(
+                    "Missing required argument '{}' for step '{}'",
+                    arg_name,
+                    step.name()
+                )));
+            }
+            return Ok(None);
+        };
+        let Some(arg_type) = spec.and_then(|spec| spec.arg_type.as_ref()) else {
+            // No type hint - use as string
+            return Ok(Some(Value::String(value.clone())));
+        };
+        arg_type.parse_value(value).map(Some).map_err(|e| {
+            crate::Error::validation(format!("Invalid value for argument '{arg_name}': {e}"))
+        })
+    }
+
     /// Resolve tool parameters from `DataSources` (prompt args, bindings, constants)
     pub(crate) fn resolve_tool_parameters(
         &self,
@@ -884,44 +928,10 @@ impl WorkflowPromptHandler {
         for (arg_name, data_source) in step.arguments() {
             let value = match data_source {
                 DataSource::PromptArg(arg_name) => {
-                    // Get from prompt arguments
-                    if let Some(value) = args.get(arg_name.as_str()) {
-                        // Check if this argument has a type hint
-                        if let Some(spec) = self.workflow.arguments().get(arg_name) {
-                            if let Some(arg_type) = &spec.arg_type {
-                                // Convert string to typed value
-                                arg_type.parse_value(value).map_err(|e| {
-                                    crate::Error::validation(format!(
-                                        "Invalid value for argument '{}': {}",
-                                        arg_name, e
-                                    ))
-                                })?
-                            } else {
-                                // No type hint - use as string
-                                Value::String(value.clone())
-                            }
-                        } else {
-                            // Argument not in workflow spec - use as string
-                            Value::String(value.clone())
-                        }
-                    } else {
-                        // Check if this argument is optional in the workflow
-                        let is_required = self
-                            .workflow
-                            .arguments()
-                            .get(arg_name)
-                            .is_none_or(|spec| spec.required); // Default to required if not found
-
-                        if is_required {
-                            // Required argument missing - error
-                            return Err(crate::Error::validation(format!(
-                                "Missing required argument '{}' for step '{}'",
-                                arg_name,
-                                step.name()
-                            )));
-                        }
+                    match self.resolve_prompt_arg(step, arg_name, args)? {
+                        Some(value) => value,
                         // Optional argument missing - skip it (don't add to params)
-                        continue;
+                        None => continue,
                     }
                 },
 
@@ -969,6 +979,135 @@ impl WorkflowPromptHandler {
 
         Ok(Value::Object(params))
     }
+    /// Run one step of the workflow, adding what it said to `messages`.
+    async fn run_step(
+        &self,
+        step: &WorkflowStep,
+        args: &HashMap<String, String>,
+        execution_context: &mut ExecutionContext,
+        extra: &RequestHandlerExtra,
+        messages: &mut Vec<PromptMessage>,
+    ) -> StepEnd {
+        // Add guidance message (if present) - BEFORE attempting execution
+        // Guidance helps LLM understand the step's intent, especially for hybrid execution
+        if let Some(guidance_template) = step.guidance() {
+            let guidance_text = Self::substitute_arguments(guidance_template, args);
+            messages.push(PromptMessage::assistant(Content::text(guidance_text)));
+        }
+
+        // Fetch resources that DON'T depend on step outputs (pre-tool phase)
+        // Resources that depend on step outputs will be fetched after tool execution
+        let fetch_resources_after_tool =
+            Self::template_bindings_use_step_outputs(step.template_bindings());
+
+        if !fetch_resources_after_tool
+            && !step.resources().is_empty()
+            && self
+                .fetch_step_resources(step, args, execution_context, extra, messages)
+                .await
+                .is_err()
+        {
+            return StepEnd::Abandon;
+        }
+
+        if !step.is_resource_only() {
+            return self
+                .run_tool_step(step, args, execution_context, extra, messages)
+                .await;
+        }
+
+        // For resource-only steps, just fetch resources (already done above or done below)
+        // Add an assistant message to explain what we're doing
+        messages.push(PromptMessage::assistant(Content::text(format!(
+            "I'll fetch the required resources for {}...",
+            step.name()
+        ))));
+
+        // If resources depend on step outputs, fetch them now
+        if fetch_resources_after_tool
+            && self
+                .fetch_step_resources(step, args, execution_context, extra, messages)
+                .await
+                .is_err()
+        {
+            return StepEnd::Abandon;
+        }
+        StepEnd::Next
+    }
+
+    /// The tool call of a step, and the resources that depend on its result.
+    async fn run_tool_step(
+        &self,
+        step: &WorkflowStep,
+        args: &HashMap<String, String>,
+        execution_context: &mut ExecutionContext,
+        extra: &RequestHandlerExtra,
+        messages: &mut Vec<PromptMessage>,
+    ) -> StepEnd {
+        // Parameters that cannot be resolved deterministically are NOT an error:
+        // the client LLM continues from the context provided (hybrid execution).
+        let Ok(announcement) = self.create_tool_call_announcement(step, args, execution_context)
+        else {
+            return StepEnd::HandOff;
+        };
+        let Ok(params) = self.resolve_tool_parameters(step, args, execution_context) else {
+            // Resolution failed (shouldn't happen if announcement succeeded)
+            return StepEnd::HandOff;
+        };
+        // Missing required fields are for the client to provide; a schema check
+        // error (tool not found, etc.) stops here too.
+        if !matches!(self.params_satisfy_tool_schema(step, &params), Ok(missing) if missing.is_empty())
+        {
+            return StepEnd::HandOff;
+        }
+
+        // Params complete - execute tool server-side
+        messages.push(announcement);
+        let result = match self
+            .execute_tool_step(step, args, execution_context, extra)
+            .await
+        {
+            Ok(result) => result,
+            Err(e) => {
+                // Let LLM handle recovery
+                messages.push(PromptMessage::user(Content::text(format!(
+                    "Error executing tool: {e}"
+                ))));
+                return StepEnd::HandOff;
+            },
+        };
+        messages.push(PromptMessage::user(Content::text(format!(
+            "Tool result:\n{}",
+            serde_json::to_string_pretty(&result).unwrap_or_else(|_| format!("{result:?}"))
+        ))));
+
+        // Store binding for next steps
+        if let Some(binding) = step.binding() {
+            execution_context.store_binding(binding.clone(), result);
+        }
+
+        // Fetch resources that depend on step outputs (post-tool phase)
+        // These resources can now access the tool's result via template bindings
+        if Self::template_bindings_use_step_outputs(step.template_bindings())
+            && self
+                .fetch_step_resources(step, args, execution_context, extra, messages)
+                .await
+                .is_err()
+        {
+            return StepEnd::HandOff;
+        }
+        StepEnd::Next
+    }
+}
+
+/// How a workflow step ended.
+enum StepEnd {
+    /// Go on to the next step.
+    Next,
+    /// Stop here and let the client's LLM take over.
+    HandOff,
+    /// Return at once, without reporting the workflow as complete.
+    Abandon,
 }
 
 #[async_trait]
@@ -1021,145 +1160,18 @@ impl PromptHandler for WorkflowPromptHandler {
                 tracing::warn!("Failed to report workflow progress: {}", e);
                 // Continue execution - progress reporting is non-critical
             }
-            // Add guidance message (if present) - BEFORE attempting execution
-            // Guidance helps LLM understand the step's intent, especially for hybrid execution
-            if let Some(guidance_template) = step.guidance() {
-                let guidance_text = Self::substitute_arguments(guidance_template, &args);
-                messages.push(PromptMessage::assistant(Content::text(guidance_text)));
-            }
-
-            // Fetch resources that DON'T depend on step outputs (pre-tool phase)
-            // Resources that depend on step outputs will be fetched after tool execution
-            let fetch_resources_after_tool =
-                Self::template_bindings_use_step_outputs(step.template_bindings());
-
-            if !fetch_resources_after_tool && !step.resources().is_empty() {
-                // Fetch resources now (before tool execution)
-                if self
-                    .fetch_step_resources(step, &args, &execution_context, &extra, &mut messages)
-                    .await
-                    .is_err()
-                {
-                    // Resource fetch failed - stop execution
+            match self
+                .run_step(step, &args, &mut execution_context, &extra, &mut messages)
+                .await
+            {
+                StepEnd::Next => {},
+                StepEnd::HandOff => break,
+                StepEnd::Abandon => {
                     return Ok(GetPromptResult {
                         description: Some(self.workflow.description().to_string()),
                         messages,
                         _meta: None,
                     });
-                }
-            }
-
-            // Handle resource-only steps (no tool execution)
-            if step.is_resource_only() {
-                // For resource-only steps, just fetch resources (already done above or will be done below)
-                // Add an assistant message to explain what we're doing
-                messages.push(PromptMessage::assistant(Content::text(format!(
-                    "I'll fetch the required resources for {}...",
-                    step.name()
-                ))));
-
-                // If resources depend on step outputs, fetch them now
-                if fetch_resources_after_tool
-                    && self
-                        .fetch_step_resources(
-                            step,
-                            &args,
-                            &execution_context,
-                            &extra,
-                            &mut messages,
-                        )
-                        .await
-                        .is_err()
-                {
-                    // Resource fetch failed - stop execution
-                    return Ok(GetPromptResult {
-                        description: Some(self.workflow.description().to_string()),
-                        messages,
-                        _meta: None,
-                    });
-                }
-
-                // Continue to next step
-                continue;
-            }
-
-            // Tool execution step - Try to resolve parameters and announce tool call
-            match self.create_tool_call_announcement(step, &args, &execution_context) {
-                Ok(announcement) => {
-                    // Parameters resolved - but do they satisfy the tool's schema?
-                    let Ok(params) = self.resolve_tool_parameters(step, &args, &execution_context)
-                    else {
-                        // Resolution failed (shouldn't happen if announcement succeeded)
-                        break;
-                    };
-
-                    // Check if resolved params satisfy tool's required fields
-                    let Ok(ref missing) = self.params_satisfy_tool_schema(step, &params) else {
-                        // Schema check error (tool not found, etc.)
-                        break;
-                    };
-
-                    if !missing.is_empty() {
-                        // Params resolved but incomplete (missing required fields)
-                        // This is a graceful handoff - client should provide missing params
-                        // Guidance message (if present) was already added above
-                        break;
-                    }
-
-                    // Params complete - execute tool server-side
-                    messages.push(announcement);
-
-                    match self
-                        .execute_tool_step(step, &args, &execution_context, &extra)
-                        .await
-                    {
-                        Ok(result) => {
-                            // User message with successful result
-                            messages.push(PromptMessage::user(Content::text(format!(
-                                "Tool result:\n{}",
-                                serde_json::to_string_pretty(&result)
-                                    .unwrap_or_else(|_| format!("{:?}", result))
-                            ))));
-
-                            // Store binding for next steps
-                            if let Some(binding) = step.binding() {
-                                execution_context.store_binding(binding.clone(), result);
-                            }
-
-                            // Fetch resources that depend on step outputs (post-tool phase)
-                            // These resources can now access the tool's result via template bindings
-                            if fetch_resources_after_tool
-                                && self
-                                    .fetch_step_resources(
-                                        step,
-                                        &args,
-                                        &execution_context,
-                                        &extra,
-                                        &mut messages,
-                                    )
-                                    .await
-                                    .is_err()
-                            {
-                                // Resource fetch failed - stop execution
-                                break;
-                            }
-                        },
-                        Err(e) => {
-                            // Execution error - STOP with error
-                            messages.push(PromptMessage::user(Content::text(format!(
-                                "Error executing tool: {}",
-                                e
-                            ))));
-                            break; // Let LLM handle recovery
-                        },
-                    }
-                },
-                Err(_) => {
-                    // Cannot resolve parameters deterministically
-                    // This is NOT an error - it's a handoff to client LLM for hybrid execution
-                    // The guidance message (if present) was already added above
-                    // Client can continue using the context provided
-                    break; // Graceful handoff - return partial trace
                 },
             }
         }

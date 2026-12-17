@@ -42,7 +42,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! pmcp = { version = "1.9", features = ["mcp-apps"] }
+//! pmcp = { version = "2.27", features = ["mcp-apps"] }
 //! ```
 
 use serde::{Deserialize, Serialize};

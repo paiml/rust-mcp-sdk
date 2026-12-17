@@ -26,7 +26,7 @@
 //!   and a config- or `schemars`-declared `$schema` must not be able to change
 //!   input enforcement semantics.
 //! - **Inputs assert `format`; outputs do not (Q1).** `format` is annotative by
-//!   default in `jsonschema` 0.49, so a declared `format` would silently enforce
+//!   default in `jsonschema`, so a declared `format` would silently enforce
 //!   nothing. Inputs therefore compile through a format-asserting builder
 //!   (`compile_input_2020_12`). Because that changes compile semantics, inputs
 //!   keep their own compile entry point and their own validator cache
@@ -368,7 +368,7 @@ const UNNAMED_PROPERTY: &str = "<unnamed>";
 /// Compile `schema` under an explicitly-pinned Draft 2020-12 with `format`
 /// ASSERTION enabled (Q1).
 ///
-/// `format` is annotative by default in `jsonschema` 0.49 — a declared
+/// `format` is annotative by default in `jsonschema` — a declared
 /// `format: "uri"` accepts `"!!!not-a-uri!!!"` — and a config keyword that
 /// silently enforces nothing is the defect class this phase exists to remove. The
 /// opt-in changes compile semantics, which is exactly why inputs have their own
@@ -1382,6 +1382,38 @@ mod tests {
         let msg = refusal_for(&schema, &json!({ "p": value }), &["p"]);
         assert!(msg.contains("uri"), "must name the declared format: {msg}");
         assert!(!msg.contains(value), "must not echo the value: {msg}");
+    }
+
+    /// Every format name `docs/architecture/input-validation.md` promises to enforce.
+    /// One the library does not know is accepted silently, so a dependency bump can
+    /// turn a check off without an error: 0.52 moved the `idn-*` pair behind a feature.
+    #[test]
+    fn schema_validation_enforces_every_documented_format() {
+        for (format, bad) in [
+            ("date-time", "x"),
+            ("date", "x"),
+            ("time", "x"),
+            ("duration", "x"),
+            ("email", "x"),
+            ("idn-email", "x"),
+            ("hostname", "-a-.."),
+            ("idn-hostname", "-a-.."),
+            ("ipv4", "x"),
+            ("ipv6", "x"),
+            ("uri", "x"),
+            ("uri-reference", "\\x"),
+            ("iri", "x"),
+            ("iri-reference", "\\x"),
+            ("uuid", "x"),
+            ("uri-template", "{x"),
+            ("json-pointer", "x"),
+            ("relative-json-pointer", "x"),
+            ("regex", "("),
+        ] {
+            let schema = one_prop(&json!({ "type": "string", "format": format }));
+            let outcome = validate_input(&schema, Some(&json!({ "p": bad })), None);
+            assert!(outcome.is_err(), "`{format}` is not enforced");
+        }
     }
 
     #[test]

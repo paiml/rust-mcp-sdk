@@ -9,7 +9,7 @@
 //! # Owner policy (D-10)
 //!
 //! Dev servers have no auth, so approvals are **SERVICE-OWNED**: the repository
-//! is a single shared instance ([`Arc`](std::sync::Arc)), never scoped to the
+//! is a single shared instance ([`Arc`]), never scoped to the
 //! client that created an approval. Any connected client may therefore resolve
 //! any pending approval — there is one resolution path ([`resolve`](ApprovalRepository::resolve))
 //! for both notification channels. The paired [`SERVICE_OWNER`] constant is the
