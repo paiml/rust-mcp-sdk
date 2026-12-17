@@ -245,8 +245,8 @@ opening a pull request, run:
 make quality-gate
 ```
 
-It checks formatting, runs Clippy, builds the documentation and runs the tests. `make readme-contract`
-checks this README against the code.
+It checks formatting, runs Clippy, builds the documentation and runs the tests.
+`make readme-contract` checks this README against the code.
 
 ## License
 

@@ -88,6 +88,8 @@ change what a server accepts.
 - `make perf` measures library calls, HTTP calls and live servers under load
   (`benches/auth_calls.rs`, `s63_perf_server`, and their counterparts in
   `mcp-e2e-tests`).
+- `make readme-contract` judges the README, rewritten for this release, against
+  `contracts/readme-v1.yaml`: its versions, links, commands and code blocks.
 
 ### Changed
 
