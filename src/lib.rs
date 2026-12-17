@@ -78,6 +78,12 @@ pub mod axum {
     };
 }
 
+/// The Rust blocks of README.md, compiled under `cargo test --doc` so the
+/// README cannot drift from the API. `make readme-contract` judges the results.
+#[cfg(all(doctest, feature = "schema-generation"))]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
 // Re-export commonly used types
 pub use client::{Client, ClientBuilder, ClientOptions, ToolCallResponse, WaitForTaskOptions};
 pub use error::{Error, ErrorCode, Result};

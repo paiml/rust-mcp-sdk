@@ -1,0 +1,199 @@
+name: readme
+version: "1.0.0"
+scope: >
+  What README.md, the page crates.io and GitHub show for pmcp, says about the
+  repository: its sections, versions, commands, examples, features, crates,
+  protocol versions, links and Rust code. Out of scope: the prose of other
+  crates' READMEs and of CRATE-README.md (compiled by `cargo test --doc`).
+status: active
+
+metadata:
+  version: "1.0.0"
+  kind: pattern
+  created: '2026-12-17'
+  last_modified: '2026-12-17'
+  author: PAIML Engineering
+  description: >
+    scripts/readme-evidence.sh reads README.md next to `cargo metadata`,
+    src/types/protocol/version.rs, the tree and the log of the README doctests
+    (the `ReadmeDoctests` item in src/lib.rs), and writes what it finds as
+    N-Triples. The shapes below judge that evidence (`make readme-contract`).
+  references:
+    - README.md
+    - scripts/readme-evidence.sh
+    - contracts/http-auth-v1.yaml (the same judge, over security evidence)
+
+equations:
+  sections_are_complete:
+    formula: "∀ s ∈ Mandatory: |{h ∈ headings(README) : slug(h) = s}| = 1 ∧ headings(README) ⊆ Mandatory"
+    domain: the level-1 and level-2 headings of README.md outside code fences
+    codomain: one line per heading
+    invariants:
+      - each mandatory section appears exactly once
+      - a section the contract does not name is refused until the contract names it
+    preconditions:
+      - the quality-badges block is skipped, since a workflow rewrites it
+    postconditions:
+      - a reader finds install, a first server, transports, authentication and the rest in one place
+
+  versions_match_the_manifests:
+    formula: "∀ (crate, v) stated: v = truncate(version(crate), |v|) ∧ ∀ x.y.z ∉ stated: false"
+    domain: every `crate = "v"`, `crate = { version = "v" }`, `crate@v`, `crate v`, `Rust v` and `MSRV v` in README.md, and every other x.y.z
+    codomain: a stated and a manifest version
+    invariants:
+      - "`Rust` and `MSRV` are compared with `rust-version` of the pmcp package"
+      - a version attributed to no crate is stale text and is refused
+    preconditions:
+      - cargo metadata reads the workspace and crates/pmcp-package offline
+    postconditions:
+      - a release that bumps a version without the README fails here
+
+  references_exist:
+    formula: "∀ r ∈ examples ∪ packages ∪ features ∪ installs ∪ crates ∪ links ∪ protocol_dates: resolves(r)"
+    domain: commands in code blocks, backticked example names, the pmcp dependency line, the transports and crates tables, Markdown links
+    codomain: yes or no per reference
+    invariants:
+      - "`cargo run --example X` names an example of the package given by -p (pmcp otherwise), and its required features are enabled by the defaults and --features"
+      - "`cargo install X` names a published package with a binary"
+      - a link into the repository names a file that exists; a link to the book or course names a chapter with a source; a relative link is refused because it breaks on crates.io
+      - every published crate appears in the crates table
+      - every protocol date is one pmcp knows, and the latest version and every v2 version are named
+    preconditions:
+      - the extractor runs at the root of the repository
+    postconditions:
+      - every command a reader copies names something that exists
+
+  rust_blocks_compile:
+    formula: "∀ b ∈ rust_blocks(README): fence(b) ∈ {rust, rust no_run, rust,no_run} ∧ doctest(b) = ok"
+    domain: fenced blocks tagged rust, or untagged (which rustdoc compiles as Rust)
+    codomain: the doctest result of each block
+    invariants:
+      - no block is hidden from the compiler with ignore, compile_fail or a missing result
+    preconditions:
+      - "`cargo test --doc --features <the README's pmcp features> -- ReadmeDoctests` ran and its log is the second argument of the extractor"
+    postconditions:
+      - the first server in the README compiles against this tree
+
+falsification_tests:
+  - id: FALSIFY-README-001
+    rule: sections_are_complete
+    prediction: removing `## Authentication` or repeating `## Install` is refused
+    test: make readme-contract (drops the authentication section from the evidence and expects a refusal)
+    if_fails: the README can lose the section that says what a server author must configure
+  - id: FALSIFY-README-002
+    rule: versions_match_the_manifests
+    prediction: "`pmcp = \"2.26\"` in the install block, or a bare 0.1.0 in prose, is refused"
+    test: plant the text in README.md and run make readme-contract
+    if_fails: readers install a version the README was not written for
+  - id: FALSIFY-README-003
+    rule: references_exist
+    prediction: a renamed example, an unknown feature, a missing file behind a link and a relative link are each refused
+    test: plant each in README.md and run make readme-contract
+    if_fails: commands in the README fail for a newcomer
+  - id: FALSIFY-README-004
+    rule: rust_blocks_compile
+    prediction: a call to a method that does not exist in the server example is refused as FAILED
+    test: plant it in README.md and run make readme-contract
+    if_fails: the first code a reader copies does not compile
+
+# SHACL Core shapes (pv's YAML dialect) over the evidence of
+# scripts/readme-evidence.sh.
+shapes:
+  # Each mandatory section exactly once, the title once, and nothing else.
+  - id: sections-are-complete
+    targetClass: https://github.com/paiml/rust-mcp-sdk/readme#Sections
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#section/title", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#section/install", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#section/a-first-server", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#section/other-ways-in", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#section/transports", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#section/authentication", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#section/protocol-versions", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#section/workspace-crates", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#section/examples", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#section/documentation", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#section/contributing", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#section/license", minCount: 1, maxCount: 1}
+
+  # A stated version names a crate (or Rust) and equals its manifest. Stale
+  # text has no crate and no manifest, so it fails too.
+  - id: versions-match-the-manifests
+    targetClass: https://github.com/paiml/rust-mcp-sdk/readme#VersionStatement
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#crate", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#manifest", minCount: 1, maxCount: 1}
+      - path: https://github.com/paiml/rust-mcp-sdk/readme#stated
+        minCount: 1
+        maxCount: 1
+        equals: https://github.com/paiml/rust-mcp-sdk/readme#manifest
+
+  - id: protocol-dates-are-known
+    targetClass: https://github.com/paiml/rust-mcp-sdk/readme#ProtocolVersion
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#known", minCount: 1, maxCount: 1, in: ["yes"]}
+
+  # The latest version and every v2 version are named. A new v2 constant in
+  # version.rs is refused until the README and this list name it.
+  - id: protocol-versions-are-named
+    targetClass: https://github.com/paiml/rust-mcp-sdk/readme#Protocol
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#statesLatest", minCount: 1, maxCount: 1, in: ["yes"]}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#statesV2/2026-07-28", minCount: 1, maxCount: 1, in: ["yes"]}
+
+  - id: example-commands-run
+    targetClass: https://github.com/paiml/rust-mcp-sdk/readme#ExampleRun
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#example", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#exists", minCount: 1, maxCount: 1, in: ["yes"]}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#featuresMet", minCount: 1, maxCount: 1, in: ["yes"]}
+
+  - id: example-names-exist
+    targetClass: https://github.com/paiml/rust-mcp-sdk/readme#ExampleRef
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#exists", minCount: 1, maxCount: 1, in: ["yes"]}
+
+  - id: packages-exist
+    targetClass: https://github.com/paiml/rust-mcp-sdk/readme#PackageRef
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#exists", minCount: 1, maxCount: 1, in: ["yes"]}
+
+  - id: features-exist
+    targetClass: https://github.com/paiml/rust-mcp-sdk/readme#FeatureRef
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#exists", minCount: 1, maxCount: 1, in: ["yes"]}
+
+  - id: installs-have-a-binary
+    targetClass: https://github.com/paiml/rust-mcp-sdk/readme#InstallRef
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#installable", minCount: 1, maxCount: 1, in: ["yes"]}
+
+  - id: every-published-crate-is-listed
+    targetClass: https://github.com/paiml/rust-mcp-sdk/readme#Crate
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#listed", minCount: 1, maxCount: 1, in: ["yes"]}
+
+  # Absolute, and inside the repository only to what exists.
+  - id: links-resolve
+    targetClass: https://github.com/paiml/rust-mcp-sdk/readme#Link
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#target", minCount: 1, maxCount: 1}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#resolves", minCount: 1, maxCount: 1, in: ["yes", "external"]}
+
+  - id: rust-blocks-compile
+    targetClass: https://github.com/paiml/rust-mcp-sdk/readme#RustBlock
+    closed: true
+    properties:
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#fence", minCount: 1, maxCount: 1, in: ["rust", "rust no_run", "rust,no_run"]}
+      - {path: "https://github.com/paiml/rust-mcp-sdk/readme#compiled", minCount: 1, maxCount: 1, in: ["ok"]}

@@ -3006,6 +3006,26 @@ auth-contract input-contract:
 	must_refuse "$$dir/gap.nt" "a surface nobody probed"
 	@echo "$(GREEN)✓ $(CONTRACT) holds, and its shapes can fail$(NC)"
 
+# README contract. Compiles the README's Rust blocks as doctests, extracts what
+# the README claims next to what the repository says, judges it against the
+# shapes of contracts/readme-v1.yaml, then proves the shapes can fail by
+# dropping a section. Needs `pv` (cargo install aprender-contracts-cli) and jq.
+.PHONY: readme-contract
+readme-contract:
+	@echo "$(BLUE)Judging README.md against contracts/readme-v1.yaml...$(NC)"
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	pv validate contracts/readme-v1.yaml; \
+	sed -n '/^shapes:/,$$p' contracts/readme-v1.yaml > "$$dir/shapes.yaml"; \
+	features=$$(scripts/readme-evidence.sh --features README.md); \
+	$(CARGO) test --doc --features "schema-generation,$$features" -- ReadmeDoctests > "$$dir/doctests.log" 2>&1 || true; \
+	scripts/readme-evidence.sh README.md "$$dir/doctests.log" | sort -u > "$$dir/evidence.nt"; \
+	judge() { pv shape-validate --shapes "$$dir/shapes.yaml" "$$1"; }; \
+	judge "$$dir/evidence.nt" || { grep -E 'ReadmeDoctests|^error' "$$dir/doctests.log" | head -n 20; exit 1; }; \
+	grep -v 'section/authentication' "$$dir/evidence.nt" > "$$dir/gap.nt"; \
+	status=0; judge "$$dir/gap.nt" > "$$dir/out" 2>&1 || status=$$?; \
+	[ "$$status" -eq 1 ] || { cat "$$dir/out"; echo "$(RED)the shapes missed a missing section$(NC)"; exit 1; }
+	@echo "$(GREEN)✓ README.md holds to contracts/readme-v1.yaml, and its shapes can fail$(NC)"
+
 # Trace the attacks with renacer: each browser call with the decisions the server
 # made for it (chrome://tracing JSON), and the examples' system calls. No trace
 # of the widget attacks may show the secret file being opened by the server: it
