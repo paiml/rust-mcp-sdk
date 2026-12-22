@@ -27,7 +27,7 @@ rejects **every** client-obtainable token identically:
 | token tried | result |
 |---|---|
 | M2M `client_credentials` access token | `401 UnauthorizedException: "Valid authorization header not provided."` |
-| user-pool **access** token (from `cargo pmcp login`) | same |
+| user-pool **access** token (from `cargo pmcp deploy login`) | same |
 | user-pool **id** token | same |
 
 Even a bare `{ __typename }` fails, so it's not introspection-specific — the API

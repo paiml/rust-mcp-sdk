@@ -8,10 +8,12 @@ use anyhow::Result;
 use clap::Args;
 use serde::Serialize;
 
-use crate::commands::configure::config::{default_user_config_path, TargetConfigV1, TargetEntry};
-use crate::commands::configure::use_cmd::read_active_marker;
-use crate::commands::configure::workspace::find_workspace_root;
+use crate::commands::configure::config::{TargetConfigV1, TargetEntry};
+use crate::commands::configure::name_validation::is_target_type;
+use crate::commands::configure::resolver::nonempty_env;
+use crate::commands::configure::settings::{SettingsLevel, TargetSettings};
 use crate::commands::GlobalFlags;
+use crate::deployment::targets::pmcp_run::session::{Deployment, LoginState};
 
 /// Arguments for `cargo pmcp configure list`.
 #[derive(Debug, Args)]
@@ -27,7 +29,16 @@ struct ListJsonOutput {
     schema_version: u32,
     active: Option<String>,
     active_source: ActiveSource,
+    /// The settings file the targets come from.
+    origin: OriginJson,
     targets: Vec<TargetJson>,
+}
+
+/// The settings file that applies here.
+#[derive(Debug, Serialize)]
+struct OriginJson {
+    level: SettingsLevel,
+    path: String,
 }
 
 /// Origin of the active-target value (env, workspace marker, or none).
@@ -50,18 +61,24 @@ struct TargetJson {
     kind: String,
     fields: serde_json::Value,
     active: bool,
+    /// Stored login, for pmcp-run targets.
+    login: Option<LoginState>,
+    /// False when the name is a target type, so the target cannot be selected.
+    selectable: bool,
 }
 
 /// Execute `cargo pmcp configure list`.
 pub fn execute(args: ListArgs, _gf: &GlobalFlags) -> Result<()> {
-    let cfg_path = default_user_config_path();
-    let cfg = TargetConfigV1::read(&cfg_path)?;
-
-    let (active, active_source) = compute_active_target()?;
+    let settings = TargetSettings::load()?;
+    let (active, active_source) = compute_active_target(&settings)?;
 
     match args.format.as_str() {
-        "json" => print_json(&cfg, active.as_deref(), active_source)?,
-        "text" => print_text(&cfg, &cfg_path, active.as_deref(), active_source)?,
+        "json" => {
+            let out = json_output(&settings, active, active_source);
+            // JSON → stdout (data channel).
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        },
+        "text" => print_text(&settings, active.as_deref(), active_source),
         other => anyhow::bail!("unknown --format '{}': expected 'text' or 'json'", other),
     }
     Ok(())
@@ -69,86 +86,96 @@ pub fn execute(args: ListArgs, _gf: &GlobalFlags) -> Result<()> {
 
 /// Computes (active_target_name, source). Order: PMCP_TARGET env > .pmcp/active-target > none.
 ///
-/// Note: this is a simplified version of the full resolver (Plan 06) — it ignores `--target`
-/// flag because `list` doesn't take per-invocation overrides; it shows the workspace's
-/// active target plus env-override visibility.
-fn compute_active_target() -> Result<(Option<String>, ActiveSource)> {
-    if let Ok(env) = std::env::var("PMCP_TARGET") {
-        if !env.trim().is_empty() {
-            return Ok((Some(env.trim().to_string()), ActiveSource::Env));
-        }
+/// Unlike the resolver it ignores `--target`: `list` shows the workspace's state.
+fn compute_active_target(settings: &TargetSettings) -> Result<(Option<String>, ActiveSource)> {
+    if let Some(name) = nonempty_env("PMCP_TARGET") {
+        return Ok((Some(name), ActiveSource::Env));
     }
-    // Best-effort workspace lookup; if find_workspace_root fails (e.g. running outside a
-    // Cargo workspace), treat as "no active marker" rather than failing list.
-    if let Ok(root) = find_workspace_root() {
-        if let Some(name) = read_active_marker(&root)? {
-            return Ok((Some(name), ActiveSource::WorkspaceMarker));
-        }
-    }
-    Ok((None, ActiveSource::None))
+    Ok(match settings.active_marker()? {
+        Some(name) => (Some(name), ActiveSource::WorkspaceMarker),
+        None => (None, ActiveSource::None),
+    })
 }
 
-fn print_text(
-    cfg: &TargetConfigV1,
-    cfg_path: &std::path::Path,
-    active: Option<&str>,
-    active_source: ActiveSource,
-) -> Result<()> {
-    if cfg.targets.is_empty() {
+/// Stored login of a pmcp-run target with a usable URL.
+fn login_state(name: &str, entry: &TargetEntry) -> Option<LoginState> {
+    let api_url = entry.api_url()?;
+    let deployment = Deployment::new(Some(name.to_string()), api_url).ok()?;
+    Some(deployment.login_state())
+}
+
+fn print_text(settings: &TargetSettings, active: Option<&str>, active_source: ActiveSource) {
+    let targets = &settings.config.targets;
+    if targets.is_empty() {
         // Hint to stderr; no data to stdout.
-        eprintln!("no targets defined in {}", cfg_path.display());
+        eprintln!("no targets defined in {}", settings.origin);
         eprintln!("  run `cargo pmcp configure add <name>` to define one");
-        return Ok(());
+        return;
     }
 
-    // Header to stdout (per D-11 — for human-readable text mode we keep the table together
-    // on stdout to keep `cargo pmcp configure list` copy-pastable. The `--format json` path
-    // is the scriptable channel.)
-    println!("{:<6}  {:<22}  {:<20}  fields", "", "NAME", "TYPE");
-    for (name, entry) in &cfg.targets {
+    // The table stays on stdout so it can be copied; `--format json` is the
+    // scriptable channel.
+    eprintln!("targets from {}", settings.origin);
+    println!(
+        "{:<2}{:<22}  {:<20}  {:<13}  fields",
+        "", "NAME", "TYPE", "LOGIN"
+    );
+    for (name, entry) in targets {
         let marker = if Some(name.as_str()) == active {
             "*"
         } else {
             " "
         };
-        let type_tag = entry.type_tag();
-        let summary = field_summary(entry);
-        println!("{:<6}  {:<22}  {:<20}  {}", marker, name, type_tag, summary);
+        let login = login_state(name, entry).map_or_else(|| "-".to_string(), |s| s.to_string());
+        println!(
+            "{marker:<2}{name:<22}  {:<20}  {login:<13}  {}",
+            entry.type_tag(),
+            field_summary(entry)
+        );
+    }
+    for name in targets.keys().filter(|name| is_target_type(name)) {
+        eprintln!(
+            "warning: '{name}' is a target type and cannot be selected; \
+             rename its [targets.{name}] section in {}",
+            settings.origin.path.display()
+        );
+    }
+    if let Some(name) = active.filter(|name| !targets.contains_key(*name)) {
+        eprintln!("warning: the active target '{name}' is not defined in this file");
     }
     if matches!(active_source, ActiveSource::Env) {
         eprintln!("note: active target overridden by PMCP_TARGET env var");
     }
-    Ok(())
 }
 
-fn print_json(
-    cfg: &TargetConfigV1,
-    active: Option<&str>,
+fn json_output(
+    settings: &TargetSettings,
+    active: Option<String>,
     active_source: ActiveSource,
-) -> Result<()> {
-    let targets: Vec<TargetJson> = cfg
+) -> ListJsonOutput {
+    let targets = settings
+        .config
         .targets
         .iter()
-        .map(|(name, entry)| {
-            let fields = serde_json::to_value(entry).unwrap_or(serde_json::Value::Null);
-            TargetJson {
-                name: name.clone(),
-                kind: entry.type_tag().to_string(),
-                fields,
-                active: Some(name.as_str()) == active,
-            }
+        .map(|(name, entry)| TargetJson {
+            name: name.clone(),
+            kind: entry.type_tag().to_string(),
+            fields: serde_json::to_value(entry).unwrap_or(serde_json::Value::Null),
+            active: Some(name) == active.as_ref(),
+            login: login_state(name, entry),
+            selectable: !is_target_type(name),
         })
         .collect();
-
-    let out = ListJsonOutput {
+    ListJsonOutput {
         schema_version: TargetConfigV1::CURRENT_VERSION,
-        active: active.map(String::from),
+        active,
         active_source,
+        origin: OriginJson {
+            level: settings.origin.level,
+            path: settings.origin.path.display().to_string(),
+        },
         targets,
-    };
-    // JSON → stdout (data channel).
-    println!("{}", serde_json::to_string_pretty(&out)?);
-    Ok(())
+    }
 }
 
 fn field_summary(entry: &TargetEntry) -> String {
@@ -256,32 +283,19 @@ mod tests {
         run_in_isolated_home_and_workspace(|home, ws| {
             write_two_targets(home);
             set_active_marker(ws, "dev");
-            // Build the same struct print_json would print and verify shape.
-            let cfg = TargetConfigV1::read(&home.join(".pmcp").join("config.toml")).unwrap();
-            let (active, src) = compute_active_target().unwrap();
+            let settings = TargetSettings::load().unwrap();
+            let (active, src) = compute_active_target(&settings).unwrap();
             assert_eq!(active.as_deref(), Some("dev"));
             assert!(matches!(src, ActiveSource::WorkspaceMarker));
-            let targets: Vec<TargetJson> = cfg
-                .targets
-                .iter()
-                .map(|(name, entry)| TargetJson {
-                    name: name.clone(),
-                    kind: entry.type_tag().to_string(),
-                    fields: serde_json::to_value(entry).unwrap(),
-                    active: Some(name.as_str()) == active.as_deref(),
-                })
-                .collect();
-            let out = ListJsonOutput {
-                schema_version: 1,
-                active: active.clone(),
-                active_source: src,
-                targets,
-            };
+            let out = json_output(&settings, active, src);
             let s = serde_json::to_string_pretty(&out).unwrap();
             let v: serde_json::Value = serde_json::from_str(&s).unwrap();
             assert_eq!(v["schema_version"], 1);
             assert_eq!(v["active"], "dev");
             assert_eq!(v["active_source"], "workspace_marker");
+            assert_eq!(v["origin"]["level"], "global");
+            assert_eq!(v["targets"][0]["login"], "none");
+            assert_eq!(v["targets"][1]["login"], serde_json::Value::Null);
             assert_eq!(v["targets"].as_array().unwrap().len(), 2);
             // Stable order: dev before prod (BTreeMap)
             assert_eq!(v["targets"][0]["name"], "dev");
@@ -297,7 +311,7 @@ mod tests {
         run_in_isolated_home_and_workspace(|_home, ws| {
             set_active_marker(ws, "dev");
             std::env::set_var("PMCP_TARGET", "prod");
-            let (active, src) = compute_active_target().unwrap();
+            let (active, src) = compute_active_target(&TargetSettings::load().unwrap()).unwrap();
             std::env::remove_var("PMCP_TARGET");
             assert_eq!(active.as_deref(), Some("prod"));
             assert!(matches!(src, ActiveSource::Env));
@@ -308,7 +322,7 @@ mod tests {
     #[serial]
     fn compute_active_target_none_when_neither_set() {
         run_in_isolated_home_and_workspace(|_home, _ws| {
-            let (active, src) = compute_active_target().unwrap();
+            let (active, src) = compute_active_target(&TargetSettings::load().unwrap()).unwrap();
             assert!(active.is_none());
             assert!(matches!(src, ActiveSource::None));
         });

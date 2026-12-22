@@ -20,12 +20,9 @@
 //! # Stage 1 adds NOTHING to the environment resolution, and that is the point
 //!
 //! `pull` reads no base-URL environment variable of its own, defines no base-URL
-//! constant, and constructs no cache path. It calls `auth::get_credentials()`,
-//! and everything below that is machinery that already exists:
-//! `get_api_base_url()`'s `PMCP_API_URL` -> `PMCP_RUN_API_URL` ->
-//! `configured_api_base_url()` -> default precedence, `configure`'s active-target
-//! resolver, and the TTL'd endpoint-keyed config cache. There is exactly one
-//! pmcp.run API path in this CLI and `pull` is on it.
+//! constant, and constructs no cache path. It takes the session of the target
+//! `main` resolved (`GlobalFlags::pmcp_session`). There is exactly one pmcp.run
+//! API path in this CLI and `pull` is on it.
 //!
 //! A future contributor who adds a `PULL_API_URL` "for convenience" breaks that,
 //! and would be adding a second, weaker API path that bypasses the resolver and
@@ -49,12 +46,12 @@
 
 use std::path::PathBuf;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use clap::Args;
 use colored::Colorize;
 
 use crate::commands::GlobalFlags;
-use crate::deployment::targets::pmcp_run::{auth, graphql};
+use crate::deployment::targets::pmcp_run::graphql;
 
 /// Arguments for `cargo pmcp package pull`.
 #[derive(Debug, Args)]
@@ -88,12 +85,10 @@ pub async fn execute(args: PullArgs, global_flags: &GlobalFlags) -> Result<()> {
     // Stage 1 — resolve the environment BY REUSE. Nothing new is introduced
     // here; see this module's header for why that is the criterion rather than
     // an omission.
-    let credentials = auth::get_credentials()
-        .await
-        .context("Not authenticated. Run: cargo pmcp login")?;
+    let session = global_flags.pmcp_session().await?;
 
     let transport = graphql::PmcpRunArtifactTransport::new(
-        credentials.access_token,
+        session,
         cargo_pmcp::package_pull_pipeline::ARTIFACT_DOWNLOAD_MAX_BYTES,
     );
 

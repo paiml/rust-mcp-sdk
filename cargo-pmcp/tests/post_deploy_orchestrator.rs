@@ -22,13 +22,19 @@
 
 use cargo_pmcp::deployment::post_deploy_tests::{
     emit_ci_annotation, format_failure_banner_from_report, run_apps, run_check, run_conformance,
-    run_post_deploy_tests, run_post_deploy_tests_to, AppsMode, FailureRecipe, InfraErrorKind,
-    OnFailure, OrchestrationFailure, PostDeployTestsConfig, TestOutcome, TestSummary,
-    VerificationReport,
+    run_post_deploy_tests, run_post_deploy_tests_to, AppsMode, DeployedTo, FailureRecipe,
+    InfraErrorKind, OnFailure, OrchestrationFailure, PostDeployTestsConfig, TestOutcome,
+    TestSummary, VerificationReport,
 };
 use mcp_tester::post_deploy_report::TestCommand as JsonTestCommand;
 use serial_test::serial;
 use std::time::Duration;
+
+/// A deploy to the named target `prod`.
+const PROD: DeployedTo<'static> = DeployedTo {
+    kind: "aws-lambda",
+    name: Some("prod"),
+};
 
 // ============================================================================
 // Test helpers
@@ -321,7 +327,7 @@ fn failure_banner_verbatim_shape_from_report() {
         ),
     ];
 
-    let banner = format_failure_banner_from_report("prod", &outcomes);
+    let banner = format_failure_banner_from_report(PROD, &outcomes);
 
     // (a) per-step counts.
     assert!(banner.contains("(8/8 tests passed)"), "banner: {banner}");
@@ -372,7 +378,7 @@ async fn emit_ci_annotation_silent_when_ci_unset() {
     std::env::remove_var("CI");
     // Just call — must not panic and must be a no-op; we cannot easily capture
     // stderr in-process without `gag`, so we just exercise the no-op path.
-    emit_ci_annotation("prod", 3);
+    emit_ci_annotation(PROD, 3);
 }
 
 /// Test 1.11b: positive smoke-test of `emit_ci_annotation` — when `CI=true`,
@@ -383,7 +389,7 @@ async fn emit_ci_annotation_silent_when_ci_unset() {
 fn emit_ci_annotation_runs_when_ci_set() {
     let _guard = EnvGuard::new(&["CI"]);
     std::env::set_var("CI", "true");
-    emit_ci_annotation("prod", 3);
+    emit_ci_annotation(PROD, 3);
     // No panic = pass. (Writer-level shape is tested via the
     // `write_ci_annotation` private helper exercised through the orchestrator
     // integration test `on_failure_fail_returns_err_with_exit_code_3`.)
@@ -405,7 +411,7 @@ fn banner_widgets_noun_from_command_dispatch() {
         },
         Some(100),
     )];
-    let banner = format_failure_banner_from_report("prod", &outcomes);
+    let banner = format_failure_banner_from_report(PROD, &outcomes);
     assert!(
         banner.contains("(8/8 widgets passed)"),
         "apps banner must use 'widgets' noun; got: {banner}"
@@ -423,7 +429,7 @@ fn banner_widgets_noun_from_command_dispatch() {
         },
         Some(50),
     )];
-    let banner = format_failure_banner_from_report("prod", &outcomes);
+    let banner = format_failure_banner_from_report(PROD, &outcomes);
     assert!(
         banner.contains("(8/8 tests passed)"),
         "conformance banner must use 'tests' noun; got: {banner}"
@@ -497,7 +503,7 @@ async fn full_lifecycle_passes() {
     std::env::set_var("PMCP_TEST_FIXTURE_EXE", MOCK_BIN);
     std::env::set_var("MOCK_OUTCOME", "passed");
     let config = baseline_config();
-    let result = run_post_deploy_tests("http://x", "prod", true, &config, true).await;
+    let result = run_post_deploy_tests("http://x", PROD, true, &config, true).await;
     assert!(
         result.is_ok(),
         "expected Ok(()), got {:?}",
@@ -524,7 +530,7 @@ async fn warmup_skipped_when_disabled() {
     config.warmup_grace_ms = 60_000; // huge — would block test if spawned.
 
     let started = std::time::Instant::now();
-    let result = run_post_deploy_tests("http://x", "prod", true, &config, true).await;
+    let result = run_post_deploy_tests("http://x", PROD, true, &config, true).await;
     let elapsed = started.elapsed();
 
     assert!(result.is_ok(), "expected Ok(()) when disabled");
@@ -547,7 +553,7 @@ async fn apps_skipped_when_no_widgets() {
     std::env::set_var("MOCK_ARGV_DUMP_FILE", argv_dump.path());
 
     let config = baseline_config();
-    let result = run_post_deploy_tests("http://x", "prod", false, &config, true).await;
+    let result = run_post_deploy_tests("http://x", PROD, false, &config, true).await;
     assert!(result.is_ok(), "expected Ok(()) on all-passed");
 
     // Mock binary overwrites argv dump on each spawn — the LAST step's argv
@@ -577,7 +583,7 @@ async fn on_failure_fail_returns_err_with_exit_code_3() {
     std::env::set_var("MOCK_FAILURE_REPRODUCE", "cargo pmcp test check http://x");
 
     let config = baseline_config();
-    let result = run_post_deploy_tests("http://x", "prod", true, &config, true).await;
+    let result = run_post_deploy_tests("http://x", PROD, true, &config, true).await;
     let failure = result.expect_err("must be Err");
     assert_eq!(failure.exit_code(), 3, "exit code must be 3");
     assert!(matches!(
@@ -605,7 +611,7 @@ async fn on_failure_warn_returns_ok_with_warning() {
 
     let mut config = baseline_config();
     config.on_failure = OnFailure::Warn;
-    let result = run_post_deploy_tests("http://x", "prod", true, &config, true).await;
+    let result = run_post_deploy_tests("http://x", PROD, true, &config, true).await;
     assert!(
         result.is_ok(),
         "OnFailure::Warn must produce Ok(()), got {:?}",
@@ -625,7 +631,7 @@ async fn infra_error_distinct_exit_code_2() {
     std::env::set_var("MOCK_FAILURE_REPRODUCE", "cargo pmcp test check http://x");
 
     let config = baseline_config();
-    let result = run_post_deploy_tests("http://x", "prod", true, &config, true).await;
+    let result = run_post_deploy_tests("http://x", PROD, true, &config, true).await;
     let failure = result.expect_err("must be Err");
     assert_eq!(failure.exit_code(), 2, "exit code must be 2");
     assert!(matches!(failure, OrchestrationFailure::InfraError { .. }));
@@ -684,7 +690,7 @@ async fn env_inheritance_to_subprocesses() {
     std::env::set_var("MCP_API_KEY", "test-token");
 
     let config = baseline_config();
-    let result = run_post_deploy_tests("http://x", "prod", true, &config, true).await;
+    let result = run_post_deploy_tests("http://x", PROD, true, &config, true).await;
     assert!(result.is_ok());
 
     // The mock OVERWRITES the env dump file on each spawn; whatever the LAST
@@ -708,7 +714,7 @@ async fn warmup_grace_skipped_when_disabled() {
     config.enabled = false;
     config.warmup_grace_ms = 30_000;
     let started = std::time::Instant::now();
-    let _ = run_post_deploy_tests("http://x", "prod", true, &config, true).await;
+    let _ = run_post_deploy_tests("http://x", PROD, true, &config, true).await;
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_secs(1),
@@ -752,10 +758,9 @@ fn banner_single_print_site() {
     );
 }
 
-/// Banner unicode-safety: ensure the banner does not panic when target_id is
-/// empty or contains special chars.
+/// Without a named target the rollback hint names none.
 #[test]
-fn format_failure_banner_with_empty_target_id() {
+fn rollback_hint_without_a_named_target() {
     let outcomes: Vec<(String, JsonTestCommand, TestOutcome, Option<u64>)> = vec![(
         "Connectivity".to_string(),
         JsonTestCommand::Check,
@@ -767,8 +772,8 @@ fn format_failure_banner_with_empty_target_id() {
         },
         Some(200),
     )];
-    let banner = format_failure_banner_from_report("", &outcomes);
-    assert!(banner.contains("To roll back: cargo pmcp deploy rollback --target "));
+    let banner = format_failure_banner_from_report("aws-lambda", &outcomes);
+    assert!(banner.contains("To roll back: cargo pmcp deploy rollback\n"));
 }
 
 // ============================================================================

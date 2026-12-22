@@ -14,7 +14,7 @@ use crate::deployment::{
     DeployConfig,
 };
 
-use super::{auth, graphql};
+use super::{graphql, session::Session};
 
 /// Extract the server version from the Cargo workspace.
 ///
@@ -89,6 +89,7 @@ fn is_workspace_root_manifest(manifest_path: &str, workspace_root: &str) -> bool
 /// 2. Upload files directly to S3
 /// 3. Create deployment from S3 files
 pub async fn deploy_to_pmcp_run(
+    session: &Session,
     config: &DeployConfig,
     artifact: BuildArtifact,
 ) -> Result<DeploymentOutputs> {
@@ -99,9 +100,6 @@ pub async fn deploy_to_pmcp_run(
     // path (commands/deploy/deploy.rs) so the operator-declared `[iam]`
     // contract is identical across targets. Must run before any network call.
     validate_and_regenerate_stack_ts(config)?;
-
-    // Get credentials (OAuth tokens)
-    let credentials = auth::get_credentials().await?;
 
     // Step 0: Extract MCP metadata for the CloudFormation template, then apply
     // the operator `[metadata]` override (DSTK-02/DSTK-03) so config-declared
@@ -141,7 +139,7 @@ pub async fn deploy_to_pmcp_run(
     // Step 5: Get presigned S3 URLs from GraphQL
     println!("🔑 Getting upload URLs from pmcp.run...");
     let urls = graphql::get_upload_urls(
-        &credentials.access_token,
+        session,
         &config.server.name,
         template.len(),
         upload.data.len(),
@@ -156,23 +154,24 @@ pub async fn deploy_to_pmcp_run(
 
     // Step 7: Create deployment via GraphQL with composition settings and version
     println!("🚀 Creating deployment...");
-    let deployment =
-        create_deployment_with_composition(&credentials.access_token, &urls, config).await?;
+    let deployment = create_deployment_with_composition(session, &urls, config).await?;
     println!("   Deployment ID: {}", deployment.deployment_id);
     println!();
 
     // Step 8: Poll deployment status (wait for completion)
-    let deployment_outputs =
-        poll_deployment_status(&credentials.access_token, &deployment.deployment_id)
-            .await
-            .context("Deployment failed")?;
+    let deployment_outputs = poll_deployment_status(session, &deployment.deployment_id)
+        .await
+        .context("Deployment failed")?;
 
     // Step 9: Configure OAuth (explicit config or backend-registered)
-    let oauth_config =
-        resolve_oauth_for_deployment(&credentials.access_token, config, &deployment).await;
+    let oauth_config = resolve_oauth_for_deployment(session, config, &deployment).await;
 
     // Step 10: Build URLs + print summary + assemble outputs
-    let mcp_url = compute_mcp_url(&deployment_outputs, &deployment.deployment_id);
+    let mcp_url = compute_mcp_url(
+        &deployment_outputs,
+        session.api_url(),
+        &deployment.deployment_id,
+    );
     let health_url = compute_health_url(&mcp_url);
     let server_id = deployment_outputs
         .custom
@@ -181,6 +180,7 @@ pub async fn deploy_to_pmcp_run(
         .unwrap_or(&config.server.name);
 
     print_deployment_summary(
+        session,
         &config.server.name,
         server_id,
         &deployment.deployment_id,
@@ -561,7 +561,7 @@ async fn upload_template_and_bootstrap(
 /// Extract version + build composition settings and invoke graphql to create
 /// the deployment record.
 async fn create_deployment_with_composition(
-    access_token: &str,
+    session: &Session,
     urls: &graphql::UploadUrls,
     config: &DeployConfig,
 ) -> Result<graphql::DeploymentInfo> {
@@ -578,7 +578,7 @@ async fn create_deployment_with_composition(
         server_version,
     };
     graphql::create_deployment_from_s3_with_composition(
-        access_token,
+        session,
         urls,
         &config.server.name,
         composition,
@@ -591,20 +591,20 @@ async fn create_deployment_with_composition(
 /// local config enables OAuth, call configure_server_oauth; otherwise check
 /// backend state (may have been enabled in a prior session).
 async fn resolve_oauth_for_deployment(
-    access_token: &str,
+    session: &Session,
     config: &DeployConfig,
     deployment: &graphql::DeploymentInfo,
 ) -> Option<graphql::OAuthConfig> {
     if config.auth.enabled {
-        configure_new_oauth(access_token, config, &deployment.deployment_id).await
+        configure_new_oauth(session, config, &deployment.deployment_id).await
     } else {
-        fetch_existing_oauth(access_token, &config.server.name).await
+        fetch_existing_oauth(session, &config.server.name).await
     }
 }
 
 /// Configure OAuth on a new deployment using local config's DCR settings.
 async fn configure_new_oauth(
-    access_token: &str,
+    session: &Session,
     config: &DeployConfig,
     deployment_id: &str,
 ) -> Option<graphql::OAuthConfig> {
@@ -623,7 +623,7 @@ async fn configure_new_oauth(
     };
 
     match graphql::configure_server_oauth(
-        access_token,
+        session,
         deployment_id,
         true,
         scopes,
@@ -641,7 +641,8 @@ async fn configure_new_oauth(
         Err(e) => {
             eprintln!("⚠️  Failed to configure OAuth: {}", e);
             eprintln!("   You can manually enable OAuth with:");
-            eprintln!("   cargo pmcp oauth enable --server {}", deployment_id);
+            let enable = format!("deploy oauth enable --server {deployment_id}");
+            eprintln!("   {}", session.command(&enable));
             println!();
             None
         },
@@ -650,10 +651,10 @@ async fn configure_new_oauth(
 
 /// Backend OAuth state check for a server not enabling OAuth in local config.
 async fn fetch_existing_oauth(
-    access_token: &str,
+    session: &Session,
     server_name: &str,
 ) -> Option<graphql::OAuthConfig> {
-    match graphql::fetch_server_oauth_endpoints(access_token, server_name).await {
+    match graphql::fetch_server_oauth_endpoints(session, server_name).await {
         Ok(oauth) => {
             if oauth.oauth_enabled {
                 Some(graphql::OAuthConfig {
@@ -682,12 +683,16 @@ async fn fetch_existing_oauth(
 }
 
 /// Resolve the MCP endpoint URL: backend-provided, with fallback to constructing
-/// from deployment ID.
-fn compute_mcp_url(deployment_outputs: &DeploymentOutputs, deployment_id: &str) -> String {
+/// from the deployment's base URL and ID.
+fn compute_mcp_url(
+    deployment_outputs: &DeploymentOutputs,
+    api_url: &str,
+    deployment_id: &str,
+) -> String {
     deployment_outputs
         .url
         .clone()
-        .unwrap_or_else(|| format!("https://api.pmcp.run/{}/mcp", deployment_id))
+        .unwrap_or_else(|| format!("{api_url}/{deployment_id}/mcp"))
 }
 
 /// Derive the health-check URL from the MCP URL (replace trailing /mcp,
@@ -703,6 +708,7 @@ fn compute_health_url(mcp_url: &str) -> String {
 /// Print the final human-readable "deployment successful" summary with
 /// OAuth-aware branching (endpoint labels + auth hints).
 fn print_deployment_summary(
+    session: &Session,
     server_name: &str,
     server_id: &str,
     deployment_id: &str,
@@ -720,13 +726,13 @@ fn print_deployment_summary(
     if let Some(oauth) = oauth_config {
         print_oauth_endpoint_block(mcp_url, health_url, oauth);
     } else {
-        print_open_endpoint_block(mcp_url, health_url, deployment_id);
+        print_open_endpoint_block(session, mcp_url, health_url, deployment_id);
     }
 
     println!();
     println!("💡 Next steps:");
-    println!("   • View logs: cargo pmcp deploy logs --target pmcp-run");
-    println!("   • Test deployment: cargo pmcp deploy test --target pmcp-run");
+    println!("   • View logs: {}", session.command("deploy logs"));
+    println!("   • Test deployment: {}", session.command("deploy test"));
     println!("   • View dashboard: https://pmcp.run/dashboard");
     println!();
 }
@@ -758,7 +764,12 @@ fn print_oauth_endpoint_block(mcp_url: &str, health_url: &str, oauth: &graphql::
 }
 
 /// Print the open-access endpoint block + enable-OAuth hint.
-fn print_open_endpoint_block(mcp_url: &str, health_url: &str, deployment_id: &str) {
+fn print_open_endpoint_block(
+    session: &Session,
+    mcp_url: &str,
+    health_url: &str,
+    deployment_id: &str,
+) {
     println!();
     println!("🔌 MCP Endpoint:");
     println!("   URL: {}", mcp_url);
@@ -767,7 +778,8 @@ fn print_open_endpoint_block(mcp_url: &str, health_url: &str, deployment_id: &st
     println!("   URL: {}", health_url);
     println!();
     println!("No authentication required. Anyone can access this server.");
-    println!("To enable OAuth: cargo pmcp oauth enable {}", deployment_id);
+    let enable = format!("deploy oauth enable --server {deployment_id}");
+    println!("To enable OAuth: {}", session.command(&enable));
 }
 
 /// Assemble the final `DeploymentOutputs` record with custom fields populated
@@ -842,7 +854,7 @@ fn insert_oauth_fields(
 
 /// Poll deployment status until complete or failed
 async fn poll_deployment_status(
-    access_token: &str,
+    session: &Session,
     deployment_id: &str,
 ) -> Result<DeploymentOutputs> {
     println!("⏳ Waiting for deployment to complete...");
@@ -850,7 +862,7 @@ async fn poll_deployment_status(
     let mut dots = 0;
 
     loop {
-        let status = graphql::get_deployment(access_token, deployment_id).await?;
+        let status = graphql::get_deployment(session, deployment_id).await?;
 
         match status.status.as_str() {
             "pending" | "validating" | "deploying" => {

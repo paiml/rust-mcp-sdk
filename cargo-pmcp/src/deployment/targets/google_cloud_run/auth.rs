@@ -52,7 +52,7 @@ pub fn login() -> Result<()> {
     println!();
     println!("💡 Next steps:");
     println!("   1. Set project: gcloud config set project PROJECT_ID");
-    println!("   2. Deploy: cargo pmcp deploy --target google-cloud-run");
+    println!("   2. Deploy: cargo pmcp deploy --target-type google-cloud-run");
 
     Ok(())
 }

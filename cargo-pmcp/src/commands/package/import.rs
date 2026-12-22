@@ -15,7 +15,7 @@ use colored::Colorize;
 use serde::{Deserialize, Serialize};
 
 use crate::commands::GlobalFlags;
-use crate::deployment::targets::pmcp_run::{auth, graphql};
+use crate::deployment::targets::pmcp_run::{graphql, session::Session};
 
 use super::parse_reference;
 
@@ -71,20 +71,17 @@ pub async fn execute(args: ImportArgs, global_flags: &GlobalFlags) -> Result<()>
     // takes the whole reference as a single string.
     parse_reference(&args.reference)?;
 
-    let credentials = auth::get_credentials()
-        .await
-        .context("Not authenticated. Run: cargo pmcp login")?;
-    let access_token = credentials.access_token;
+    let session = global_flags.pmcp_session().await?;
 
     if human_output {
         println!("Submitting dry-run import: reference={}", args.reference);
     }
 
-    let submitted = graphql::submit_package_import(&access_token, &args.reference)
+    let submitted = graphql::submit_package_import(&session, &args.reference)
         .await
         .context("Failed to submit package import")?;
 
-    let status = poll_import_status(&access_token, &submitted.import_id, human_output).await?;
+    let status = poll_import_status(&session, &submitted.import_id, human_output).await?;
 
     // ALL of these are terminal — never loop past a terminal status (Codex
     // #13). `failed` surfaces the structured `errorCode`, NEVER a parsed
@@ -129,12 +126,12 @@ fn bail_with_structured_error_code(status: &graphql::ImportStatus) -> Result<()>
 /// [`POLL_INTERVAL`]), or `Err` once [`MAX_TRANSIENT_RETRIES`] is exceeded.
 /// Extracted from [`poll_import_status`] to keep it within the complexity gate.
 async fn fetch_import_status_once(
-    access_token: &str,
+    session: &Session,
     import_id: &str,
     transient_failures: &mut u32,
     human_output: bool,
 ) -> Result<Option<graphql::ImportStatus>> {
-    match graphql::get_import_status(access_token, import_id).await {
+    match graphql::get_import_status(session, import_id).await {
         Ok(status) => {
             *transient_failures = 0;
             Ok(Some(status))
@@ -223,7 +220,7 @@ fn classify_import_status(
 /// (Codex #13) — the loop returns immediately on any of them and never waits
 /// out `MAX_POLL_WAIT` for a status that has already resolved.
 async fn poll_import_status(
-    access_token: &str,
+    session: &Session,
     import_id: &str,
     human_output: bool,
 ) -> Result<graphql::ImportStatus> {
@@ -246,13 +243,9 @@ async fn poll_import_status(
             );
         }
 
-        let Some(status) = fetch_import_status_once(
-            access_token,
-            import_id,
-            &mut transient_failures,
-            human_output,
-        )
-        .await?
+        let Some(status) =
+            fetch_import_status_once(session, import_id, &mut transient_failures, human_output)
+                .await?
         else {
             continue;
         };

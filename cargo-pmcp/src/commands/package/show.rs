@@ -10,7 +10,7 @@ use pmcp_package::reference::ComponentType;
 use pmcp_package::{ComponentRef, ConfigSlot, WorkflowManifest};
 
 use crate::commands::GlobalFlags;
-use crate::deployment::targets::pmcp_run::{auth, graphql};
+use crate::deployment::targets::pmcp_run::graphql;
 
 /// Arguments for `cargo pmcp package show`.
 #[derive(Debug, Args)]
@@ -31,11 +31,9 @@ pub struct ShowArgs {
 pub async fn execute(args: ShowArgs, global_flags: &GlobalFlags) -> Result<()> {
     let (name, version) = parse_reference(&args.reference)?;
 
-    let credentials = auth::get_credentials()
-        .await
-        .context("Not authenticated. Run: cargo pmcp login")?;
+    let session = global_flags.pmcp_session().await?;
 
-    let response = graphql::get_workflow_package(&credentials.access_token, name, version)
+    let response = graphql::get_workflow_package(&session, name, version)
         .await
         .with_context(|| format!("Failed to fetch workflow package {name}@{version}"))?;
 

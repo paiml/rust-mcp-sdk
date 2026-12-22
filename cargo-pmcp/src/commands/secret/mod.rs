@@ -3,16 +3,18 @@
 //! Provides `cargo pmcp secret` commands for managing secrets across
 //! multiple providers (local, pmcp.run, AWS).
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 
 use colored::Colorize;
 
+use crate::commands::configure::resolver::{Need, ResolvedTarget, PMCP_RUN};
+use crate::commands::configure::settings::TargetSettings;
 use crate::commands::flags::FormatValue;
 use crate::secrets::{
-    config::{detect_target, SecretTarget, SecretsConfig},
+    config::{detect_provider, SecretProviderKind, SecretsConfig},
     Audience, ListOptions, ProviderRegistry, SecretCharset, SecretValue, SetOptions,
 };
 
@@ -41,9 +43,13 @@ use crate::secrets::{
 /// Server code reads secrets via `pmcp::secrets::require("SECRET_NAME")`.
 #[derive(Debug, Parser)]
 pub struct SecretCommand {
-    /// Target provider (pmcp, aws, local)
+    /// Where secrets are stored: pmcp, aws or local.
+    ///
+    /// Default: the provider in .pmcp/config.toml, else the one that matches the
+    /// selected target (pmcp for pmcp-run, aws for aws-lambda), else a guess from
+    /// the credentials found.
     #[arg(long, global = true)]
-    target: Option<String>,
+    provider: Option<String>,
 
     /// Profile from .pmcp/config.toml
     #[arg(long, global = true)]
@@ -58,7 +64,7 @@ pub struct SecretCommand {
     /// `mcp` (default) sets env vars on the MCP server Lambda. `billing` sets
     /// env vars on the subscription Lambda (for servers that opt into Stripe
     /// billing via pmcp.run's Server Status > BILLING). `billing` is only
-    /// supported when --target=pmcp-run.
+    /// supported with --provider pmcp.
     #[arg(long, value_enum, global = true, default_value_t = Audience::Mcp)]
     audience: Audience,
 
@@ -109,7 +115,7 @@ pub enum SecretAction {
     ///   cargo pmcp secret set chess/ANTHROPIC_API_KEY --prompt
     ///
     /// pmcp.run (server-side Secrets Manager):
-    ///   cargo pmcp secret set --server chess ANTHROPIC_API_KEY --target pmcp --prompt
+    ///   cargo pmcp secret set --server chess ANTHROPIC_API_KEY --provider pmcp --prompt
     Set {
         /// Secret name (format: server-id/SECRET_NAME)
         name: String,
@@ -193,29 +199,71 @@ impl SecretCommand {
         // The secret module already has its own --quiet flag.
         // Merge with global --quiet so either suppresses output.
         let effective_quiet = self.quiet || global_flags.quiet;
-        tokio::runtime::Runtime::new()?.block_on(self.execute_async_with_quiet(effective_quiet))
+        tokio::runtime::Runtime::new()?.block_on(self.execute_async(effective_quiet, global_flags))
     }
 
-    async fn execute_async_with_quiet(&self, quiet: bool) -> Result<()> {
+    /// The provider named by `--provider`, the profile or the config file.
+    fn configured_provider(&self, config: &SecretsConfig) -> Result<Option<SecretProviderKind>> {
+        match &self.provider {
+            Some(name) => Ok(Some(name.parse()?)),
+            None => Ok(config.configured_provider(self.profile.as_deref())?),
+        }
+    }
+
+    /// What this command needs from target selection. `named` is the explicitly
+    /// selected target, if any.
+    pub fn target_need(&self, named: Option<&str>, settings: &TargetSettings) -> Result<Need> {
+        let config = SecretsConfig::load(&std::env::current_dir()?)?;
+        let configured = self.configured_provider(&config)?;
+        let targets = &settings.config.targets;
+        let kind = match (named, targets.len()) {
+            (Some(name), _) => match targets.get(name) {
+                Some(entry) => Some(entry.type_tag()),
+                // Selection reports the unknown name.
+                None if configured.is_none() => return Ok(Need::Named),
+                None => None,
+            },
+            (None, 1) => targets.values().next().map(|entry| entry.type_tag()),
+            (None, 0) => None,
+            (None, _) if configured.is_some() => None,
+            // Guessing from credentials here could store the secret somewhere
+            // the user does not look, and report success.
+            (None, _) => bail!(
+                "several targets are defined and none is selected: {}. \
+                 Use `--target <name>`, `cargo pmcp configure use <name>`, or \
+                 `--provider local` for secrets on this machine",
+                targets.keys().cloned().collect::<Vec<_>>().join(", ")
+            ),
+        };
+        Ok(
+            match configured.clone().unwrap_or_else(|| infer_provider(kind)) {
+                SecretProviderKind::Pmcp => Need::pmcp_run(PMCP_PROVIDER),
+                SecretProviderKind::Local => Need::Nothing,
+                _ if configured.is_none() && named.is_none() && kind.is_some() => {
+                    Need::of_type("aws-lambda", "the aws secret provider")
+                },
+                _ => Need::Named,
+            },
+        )
+    }
+
+    async fn execute_async(
+        &self,
+        quiet: bool,
+        global_flags: &crate::commands::GlobalFlags,
+    ) -> Result<()> {
         let project_root = std::env::current_dir()?;
         let config = SecretsConfig::load(&project_root)?;
-
-        // Determine target
-        let target = if let Some(ref target_str) = self.target {
-            target_str.parse::<SecretTarget>()?
-        } else {
-            config.get_target(self.profile.as_deref())
-        };
-
-        // Auto-detect if still default
-        let target = if target == SecretTarget::Local && self.target.is_none() {
-            detect_target()
-        } else {
-            target
-        };
-
-        let registry = ProviderRegistry::new(&project_root, &config);
-        let provider = registry.get_for_target(target.clone())?;
+        let target = global_flags.target.as_deref();
+        let kind = self
+            .configured_provider(&config)?
+            .unwrap_or_else(|| infer_provider(target.map(|t| t.kind.as_str())));
+        let deployment = target
+            .filter(|t| t.kind == PMCP_RUN)
+            .map(ResolvedTarget::deployment)
+            .transpose()?;
+        let registry = ProviderRegistry::new(&project_root, &config, deployment);
+        let provider = registry.get_for_kind(kind)?;
 
         match &self.action {
             SecretAction::List { filter, metadata } => {
@@ -529,6 +577,18 @@ impl SecretCommand {
     }
 }
 
+/// Why a pmcp-run target is needed, in error messages.
+const PMCP_PROVIDER: &str = "the pmcp secret provider (choose another with --provider)";
+
+/// The provider that matches a target type, else a guess from credentials.
+fn infer_provider(target_type: Option<&str>) -> SecretProviderKind {
+    match target_type {
+        Some(PMCP_RUN) => SecretProviderKind::Pmcp,
+        Some("aws-lambda") => SecretProviderKind::Aws,
+        _ => detect_provider(),
+    }
+}
+
 /// Parse secret references from TOML content.
 fn parse_secret_references(content: &str) -> Vec<String> {
     let mut refs = Vec::new();
@@ -541,4 +601,82 @@ fn parse_secret_references(content: &str) -> Vec<String> {
     }
 
     refs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::configure::config::{AwsLambdaEntry, TargetConfigV1, TargetEntry};
+    use crate::commands::configure::test_env::Sandbox;
+    use serial_test::serial;
+
+    fn need(args: &[&str], named: Option<&str>) -> Result<Need> {
+        let args = ["secret"].iter().chain(args).chain(&["list"]);
+        SecretCommand::parse_from(args).target_need(named, &TargetSettings::load()?)
+    }
+
+    fn pmcp() -> Need {
+        Need::pmcp_run(PMCP_PROVIDER)
+    }
+
+    #[test]
+    #[serial]
+    fn the_flag_wins_over_the_selected_target() {
+        let sb = Sandbox::new();
+        sb.write_global(&[("dev", "https://dev.example.com")]);
+        assert_eq!(need(&[], Some("dev")).unwrap(), pmcp());
+        assert_eq!(need(&[], None).unwrap(), pmcp(), "the only target");
+        let local = need(&["--provider", "local"], Some("dev")).unwrap();
+        assert_eq!(local, Need::Nothing);
+        let aws = need(&["--provider", "aws"], Some("dev")).unwrap();
+        assert_eq!(aws, Need::Named);
+        assert!(need(&["--provider", "pcmp"], None).is_err());
+    }
+
+    #[test]
+    #[serial]
+    fn several_targets_are_never_replaced_by_the_local_store() {
+        let sb = Sandbox::new();
+        sb.write_global(&[
+            ("dev", "https://dev.example.com"),
+            ("prod", "https://prod.example.com"),
+        ]);
+        let err = need(&[], None).unwrap_err().to_string();
+        assert!(err.contains("dev, prod") && err.contains("--provider local"));
+        let local = need(&["--provider", "local"], None).unwrap();
+        assert_eq!(local, Need::Nothing);
+    }
+
+    #[test]
+    #[serial]
+    fn an_unknown_target_is_never_replaced_by_a_guess() {
+        let sb = Sandbox::new();
+        sb.write_global(&[("dev", "https://dev.example.com")]);
+        assert_eq!(need(&[], Some("typo")).unwrap(), Need::Named);
+    }
+
+    #[test]
+    #[serial]
+    fn an_aws_target_selects_the_aws_provider() {
+        let sb = Sandbox::new();
+        let mut config = TargetConfigV1::empty();
+        config.targets.insert(
+            "customer".into(),
+            TargetEntry::AwsLambda(AwsLambdaEntry::default()),
+        );
+        sb.write_global_config(&config);
+        let sole = Need::of_type("aws-lambda", "the aws secret provider");
+        assert_eq!(need(&[], None).unwrap(), sole);
+        assert_eq!(need(&[], Some("customer")).unwrap(), Need::Named);
+        assert_eq!(need(&["--provider", "pmcp"], None).unwrap(), pmcp());
+    }
+
+    #[test]
+    #[serial]
+    fn without_targets_a_token_selects_pmcp() {
+        let _sb = Sandbox::new();
+        assert_eq!(need(&[], None).unwrap(), Need::Nothing);
+        std::env::set_var("PMCP_ACCESS_TOKEN", "tok");
+        assert_eq!(need(&[], None).unwrap(), pmcp());
+    }
 }

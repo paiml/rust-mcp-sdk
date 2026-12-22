@@ -11,7 +11,7 @@ pub async fn deploy_cloudflare(config: &DeployConfig) -> Result<DeploymentOutput
     let deploy_dir = config.project_root.join("deploy/cloudflare");
 
     if !deploy_dir.exists() {
-        bail!("Cloudflare deployment not initialized. Run: cargo pmcp deploy init --target cloudflare-workers");
+        bail!("Cloudflare deployment not initialized. Run: cargo pmcp deploy init --target-type cloudflare-workers");
     }
 
     println!("☁️  Deploying to Cloudflare edge network...");

@@ -574,7 +574,7 @@ custom:*     - User-defined extensions
 │                           DEPLOYMENT PHASE                                   │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                                                                             │
-│  cargo pmcp deploy --target pmcp-run                                        │
+│  cargo pmcp deploy --target-type pmcp-run                                        │
 │         │                                                                   │
 │         ├──► MetadataExtractor                                              │
 │         │    Reads: builtin-manifest.toml, .pmcp/deploy.toml, Cargo.toml    │
@@ -629,7 +629,7 @@ custom:*     - User-defined extensions
 When deploying directly to AWS (not through pmcp.run):
 
 ```
-cargo pmcp deploy --target aws-lambda
+cargo pmcp deploy --target-type aws-lambda
         │
         ├──► Same metadata extraction
         ├──► Same CDK synthesis with mcp:* metadata

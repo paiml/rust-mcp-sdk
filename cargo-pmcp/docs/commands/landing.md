@@ -105,14 +105,15 @@ cargo pmcp landing deploy [OPTIONS]
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--dir <DIR>` | `./landing` | Landing page directory |
-| `--target <TARGET>` | `pmcp-run` | Deployment target |
-| `--server-id <ID>` | auto-detected | MCP server ID to link to |
+| `--target <NAME>` | active target | pmcp.run target to deploy to. See [`configure`](configure.md) |
+| `--target-type <TYPE>` | `pmcp-run` | Deployment backend |
+| `--server <ID>` | auto-detected | MCP server ID to link to |
 
 ### Example
 
 ```bash
 cargo pmcp landing deploy
-cargo pmcp landing deploy --target pmcp-run --server-id my-server
+cargo pmcp landing deploy --server my-server
 ```
 
 ## Related Commands

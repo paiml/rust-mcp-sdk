@@ -1,4 +1,7 @@
-//! `cargo pmcp configure add <name>` — define a new named target in `~/.pmcp/config.toml`.
+//! `cargo pmcp configure add <name>` — define a new named target.
+//!
+//! It goes to the project's `.pmcp/targets.toml` when there is one or with `--project`,
+//! otherwise to `~/.pmcp/config.toml`.
 //!
 //! Modes: interactive prompts (when no flags supplied) OR flag-driven (CI-friendly).
 //! Mixed mode: skip prompts for fields already passed via flag.
@@ -9,13 +12,20 @@
 use anyhow::{bail, Context, Result};
 use clap::Args;
 use std::io::{self, Write};
+use std::path::Path;
 
 use crate::commands::configure::config::{
     default_user_config_path, AwsLambdaEntry, CloudflareWorkersEntry, GoogleCloudRunEntry,
     PmcpRunEntry, TargetConfigV1, TargetEntry,
 };
-use crate::commands::configure::name_validation::validate_target_name;
+use crate::commands::configure::name_validation::validate_new_target_name;
+use crate::commands::configure::resolver::PUBLIC_API_URL;
+use crate::commands::configure::settings::{
+    find_project_root, is_home, project_file, SettingsLevel, SettingsOrigin,
+};
+use crate::commands::configure::workspace::find_workspace_root_from;
 use crate::commands::GlobalFlags;
+use crate::deployment::targets::pmcp_run::endpoint_key::normalize_api_url;
 
 /// Arguments for `cargo pmcp configure add`.
 #[derive(Debug, Args)]
@@ -54,14 +64,25 @@ pub struct AddArgs {
     /// Bypass raw-credential pattern detection (for legitimate values that match a heuristic).
     #[arg(long)]
     pub allow_credential_pattern: bool,
+
+    /// Define it in this project's .pmcp/targets.toml, which is meant to be committed.
+    /// Once that file exists, only its targets can be selected in this project.
+    #[arg(long, conflicts_with = "global")]
+    pub project: bool,
+
+    /// Define it in ~/.pmcp/config.toml, for every project without its own targets file.
+    #[arg(long)]
+    pub global: bool,
 }
 
-/// Top-level handler — resolves user config path, reads, mutates, atomic-writes.
+/// Top-level handler — picks the settings file, reads, mutates, atomic-writes.
 pub fn execute(args: AddArgs, _global_flags: &GlobalFlags) -> Result<()> {
-    validate_target_name(&args.name)?;
+    validate_new_target_name(&args.name)?;
 
-    let path = default_user_config_path();
-    let mut cfg = TargetConfigV1::read(&path)?;
+    let cwd = std::env::current_dir().context("Failed to get current directory")?;
+    let origin = destination(&args, &cwd)?;
+    let path = &origin.path;
+    let mut cfg = TargetConfigV1::read(path)?;
 
     if cfg.targets.contains_key(&args.name) {
         bail!(
@@ -71,25 +92,66 @@ pub fn execute(args: AddArgs, _global_flags: &GlobalFlags) -> Result<()> {
         );
     }
 
-    let entry = build_entry_from_args_or_prompts(&args)?;
+    let mut entry = build_entry_from_args_or_prompts(&args)?;
+    // Before the URL check, whose message quotes the value.
     validate_no_raw_credentials(&entry, args.allow_credential_pattern)?;
+    if let TargetEntry::PmcpRun(e) = &mut entry {
+        let url = e.api_url.as_deref().unwrap_or(PUBLIC_API_URL);
+        e.api_url = Some(normalize_api_url(url)?);
+    }
 
+    let new_project_file = origin.level == SettingsLevel::Project && !path.exists();
     cfg.targets.insert(args.name.clone(), entry);
-    cfg.write_atomic(&path)?;
+    match origin.level {
+        SettingsLevel::Project => cfg.write_project_file(path)?,
+        SettingsLevel::Global => cfg.write_atomic(path)?,
+    }
 
-    // A new/!changed target can point at a DIFFERENT deployment, and the discovery
-    // cache (~/.pmcp/pmcp-run-config.json) is keyed by api_url, so a stale entry for
-    // the previous target would otherwise survive until its 1-hour TTL. Best-effort:
-    // failing to clear a cache must not fail the command — the worst case is one
-    // stale lookup, which the retry in pmcp_run::graphql also covers.
-    let _ = crate::deployment::targets::pmcp_run::auth::clear_config_cache();
-
-    eprintln!("✓ target '{}' added to {}", args.name, path.display());
-    eprintln!(
-        "  run `cargo pmcp configure use {}` to make it active in this workspace",
-        args.name
-    );
+    eprintln!("✓ target '{}' added to {}", args.name, origin);
+    if new_project_file {
+        eprintln!("  only targets in this file can be selected in this project from now on");
+        eprintln!("  commit it; keep .pmcp/active-target out of version control");
+    }
+    if origin.level == SettingsLevel::Global && find_project_root(&cwd).is_some() {
+        eprintln!(
+            "  note: this project has its own targets file, so '{}' cannot be selected here",
+            args.name
+        );
+    } else {
+        eprintln!(
+            "  run `cargo pmcp configure use {}` to make it active in this workspace",
+            args.name
+        );
+    }
     Ok(())
+}
+
+/// The file to write: as asked, else the one that applies to `cwd`.
+fn destination(args: &AddArgs, cwd: &Path) -> Result<SettingsOrigin> {
+    let existing = find_project_root(cwd);
+    let root = if args.global {
+        None
+    } else if args.project {
+        let root = existing
+            .or_else(|| find_workspace_root_from(cwd).ok())
+            .unwrap_or_else(|| cwd.to_path_buf());
+        if is_home(&root) {
+            bail!("the home directory is not a project; use --global");
+        }
+        Some(root)
+    } else {
+        existing
+    };
+    Ok(match root {
+        Some(root) => SettingsOrigin {
+            level: SettingsLevel::Project,
+            path: project_file(&root),
+        },
+        None => SettingsOrigin {
+            level: SettingsLevel::Global,
+            path: default_user_config_path(),
+        },
+    })
 }
 
 /// Builds a `TargetEntry` from CLI flags, falling back to interactive prompts for any unset
@@ -118,7 +180,7 @@ fn build_entry_from_args_or_prompts(args: &AddArgs) -> Result<TargetEntry> {
 /// Builds a `pmcp-run` entry from flags / prompts.
 fn build_pmcp_run_entry(args: &AddArgs) -> Result<TargetEntry> {
     Ok(TargetEntry::PmcpRun(PmcpRunEntry {
-        api_url: optional_field(&args.api_url, "api_url (e.g. https://api.pmcp.run): ")?,
+        api_url: optional_field(&args.api_url, "api_url (empty for https://api.pmcp.run): ")?,
         aws_profile: optional_field(&args.aws_profile, "aws_profile (AWS CLI profile name): ")?,
         region: optional_field(&args.region, "region (e.g. us-west-2): ")?,
     }))
@@ -269,6 +331,8 @@ mod tests {
     use crate::commands::configure::config::{
         CloudflareWorkersEntry, PmcpRunEntry, TargetConfigV1, TargetEntry,
     };
+    use crate::commands::configure::name_validation::validate_target_name;
+    use crate::commands::configure::test_env::Sandbox;
     use serial_test::serial;
 
     /// Run `f` with `HOME` overridden to a fresh tempdir; restore HOME after.
@@ -299,6 +363,8 @@ mod tests {
             gcp_project: None,
             api_token_env: None,
             allow_credential_pattern: false,
+            project: false,
+            global: false,
         }
     }
 
@@ -311,6 +377,59 @@ mod tests {
             let cfg = TargetConfigV1::read(&home.join(".pmcp").join("config.toml")).unwrap();
             assert!(cfg.targets.contains_key("dev"));
         });
+    }
+
+    #[test]
+    #[serial]
+    fn add_follows_the_project_file_once_it_exists() {
+        let sb = Sandbox::new();
+        let gf = GlobalFlags::default();
+        let global = || TargetConfigV1::read(&sb.home().join(".pmcp/config.toml")).unwrap();
+        let project = || TargetConfigV1::read(&project_file(sb.workspace())).unwrap();
+
+        execute(args("everywhere"), &gf).unwrap();
+        assert!(!project_file(sb.workspace()).exists());
+
+        let mut first = args("dev");
+        first.project = true;
+        execute(first, &gf).unwrap();
+        execute(args("prod"), &gf).unwrap();
+        assert_eq!(project().targets.len(), 2);
+
+        let mut forced = args("other");
+        forced.global = true;
+        execute(forced, &gf).unwrap();
+        assert_eq!(global().targets.len(), 2);
+        assert_eq!(project().targets.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn a_project_file_keeps_ordinary_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let sb = Sandbox::new();
+        let dir = sb.workspace().join(".pmcp");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut a = args("dev");
+        a.project = true;
+        execute(a, &GlobalFlags::default()).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o755);
+        assert_eq!(mode(&project_file(sb.workspace())), 0o644);
+    }
+
+    #[test]
+    #[serial]
+    fn add_refuses_type_names_and_bad_urls() {
+        let _sb = Sandbox::new();
+        let gf = GlobalFlags::default();
+        let err = execute(args("pmcp-run"), &gf).unwrap_err();
+        assert!(err.to_string().contains("target type"), "got: {err}");
+        let mut bad = args("dev");
+        bad.api_url = Some("dev.example.com".into());
+        assert!(execute(bad, &gf).is_err());
     }
 
     #[test]

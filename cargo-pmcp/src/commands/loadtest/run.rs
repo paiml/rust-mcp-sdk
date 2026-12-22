@@ -224,6 +224,7 @@ mod tests {
             verbose: false,
             no_color: false,
             quiet: false,
+            ..Default::default()
         };
         apply_overrides(&mut config, Some(50), None, &gf);
         assert_eq!(config.settings.virtual_users, 50);
@@ -252,6 +253,7 @@ mod tests {
             verbose: false,
             no_color: false,
             quiet: false,
+            ..Default::default()
         };
         apply_overrides(&mut config, None, Some(120), &gf);
         assert_eq!(config.settings.virtual_users, 10);
@@ -280,6 +282,7 @@ mod tests {
             verbose: false,
             no_color: false,
             quiet: false,
+            ..Default::default()
         };
         apply_overrides(&mut config, Some(25), Some(300), &gf);
         assert_eq!(config.settings.virtual_users, 25);
@@ -308,6 +311,7 @@ mod tests {
             verbose: false,
             no_color: false,
             quiet: false,
+            ..Default::default()
         };
         apply_overrides(&mut config, None, None, &gf);
         assert_eq!(config.settings.virtual_users, 10);

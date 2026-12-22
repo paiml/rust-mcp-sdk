@@ -412,7 +412,7 @@ impl BinaryBuilder {
 
         bail!(
             "No Lambda wrapper package found. Expected '{}' or any '*-lambda' package with 'bootstrap' binary.\n\
-             Run 'cargo pmcp deploy init --target pmcp-run' to create one.",
+             Run 'cargo pmcp deploy init --target-type pmcp-run' to create one.",
             preferred_package
         );
     }
@@ -488,7 +488,7 @@ impl BinaryBuilder {
         // No Lambda wrapper found
         bail!(
             "No Lambda wrapper package found. Expected '{}' or any '*-lambda' package with 'bootstrap' binary.\n\
-             Run 'cargo pmcp deploy init --target pmcp-run' to create one.",
+             Run 'cargo pmcp deploy init --target-type pmcp-run' to create one.",
             preferred_package
         );
     }

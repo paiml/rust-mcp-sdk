@@ -2,9 +2,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-use super::auth::{
-    discover_graphql_url, load_cached_config, refresh_graphql_url, DEFAULT_GRAPHQL_URL,
-};
+use super::session::Session;
 
 /// The process-wide HTTP client every pmcp.run operation in this file shares.
 ///
@@ -45,6 +43,8 @@ fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
+            // A redirected POST would carry secret values to another host.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("HTTP client construction (TLS backend initialization) must succeed")
     })
@@ -106,45 +106,6 @@ const ARTIFACT_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 /// docs would assert different sizes for one payload. It is still an order of
 /// magnitude under the download cap, which is the property that matters.
 const DOWNLOAD_RESERVE_CEILING: u64 = 64 * 1024 * 1024;
-
-/// The explicit endpoint override, when it is set to something usable.
-///
-/// An EMPTY (or whitespace-only) `PMCP_RUN_GRAPHQL_URL` is treated as ABSENT,
-/// which is what `auth::refresh_graphql_url` already does through its own
-/// `nonempty_env`. The two must agree: a bare `std::env::var(..).ok()` here
-/// would post to the empty string while the refresh path decided no override
-/// existed and re-ran discovery, so the same variable would mean two different
-/// things on the two halves of one retry.
-fn graphql_url_override() -> Option<String> {
-    let value = std::env::var("PMCP_RUN_GRAPHQL_URL").ok()?;
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-/// Async endpoint resolution: env var > discovery cache > **discovery** > default.
-///
-/// The sync predecessor (`get_graphql_url`) could not perform discovery, so it
-/// degraded to `DEFAULT_GRAPHQL_URL` whenever the cache was cold — and that
-/// default resolves to nothing, turning a recoverable cache miss into an opaque
-/// "Failed to send GraphQL request". Every caller in this file is already async,
-/// so the sync ladder was deleted rather than left as a second, weaker copy of
-/// this one.
-async fn resolve_graphql_url() -> String {
-    if let Some(url) = graphql_url_override() {
-        return url;
-    }
-    if let Some(url) = load_cached_config().and_then(|c| c.graphql_url) {
-        return url;
-    }
-    if let Some(url) = discover_graphql_url().await {
-        return url;
-    }
-    DEFAULT_GRAPHQL_URL.to_string()
-}
 
 #[derive(Debug, Serialize)]
 struct GraphQLRequest {
@@ -210,7 +171,7 @@ pub struct DeploymentStatus {
 
 /// Get presigned S3 upload URLs
 pub async fn get_upload_urls(
-    access_token: &str,
+    session: &Session,
     project_name: &str,
     template_size: usize,
     bootstrap_size: usize,
@@ -247,7 +208,7 @@ pub async fn get_upload_urls(
         get_upload_urls: UploadUrls,
     }
 
-    let response: GetUploadUrlsResponse = execute_graphql(access_token, query, variables).await?;
+    let response: GetUploadUrlsResponse = execute_graphql(session, query, variables).await?;
 
     Ok(response.get_upload_urls)
 }
@@ -400,12 +361,12 @@ pub struct CompositionSettings {
 /// Create deployment from S3 files
 #[allow(dead_code)]
 pub async fn create_deployment_from_s3(
-    access_token: &str,
+    session: &Session,
     urls: &UploadUrls,
     project_name: &str,
 ) -> Result<DeploymentInfo> {
     create_deployment_from_s3_with_composition(
-        access_token,
+        session,
         urls,
         project_name,
         CompositionSettings::default(),
@@ -415,7 +376,7 @@ pub async fn create_deployment_from_s3(
 
 /// Create deployment from S3 files with composition settings
 pub async fn create_deployment_from_s3_with_composition(
-    access_token: &str,
+    session: &Session,
     urls: &UploadUrls,
     project_name: &str,
     composition: CompositionSettings,
@@ -475,8 +436,7 @@ pub async fn create_deployment_from_s3_with_composition(
         create_deployment_from_s3: Option<DeploymentInfo>,
     }
 
-    let response: CreateDeploymentResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: CreateDeploymentResponse = execute_graphql(session, query, variables).await?;
 
     response
         .create_deployment_from_s3
@@ -484,7 +444,7 @@ pub async fn create_deployment_from_s3_with_composition(
 }
 
 /// Get deployment status
-pub async fn get_deployment(access_token: &str, deployment_id: &str) -> Result<DeploymentStatus> {
+pub async fn get_deployment(session: &Session, deployment_id: &str) -> Result<DeploymentStatus> {
     let query = r#"
         query GetDeployment($id: ID!) {
             getDeployment(id: $id) {
@@ -509,7 +469,7 @@ pub async fn get_deployment(access_token: &str, deployment_id: &str) -> Result<D
         get_deployment: Option<DeploymentStatus>,
     }
 
-    let response: GetDeploymentResponse = execute_graphql(access_token, query, variables).await?;
+    let response: GetDeploymentResponse = execute_graphql(session, query, variables).await?;
 
     response.get_deployment.context("Deployment not found")
 }
@@ -533,39 +493,30 @@ fn looks_like_unknown_schema(err: &anyhow::Error) -> bool {
 /// Execute a GraphQL request, re-running discovery once if the endpoint reports our
 /// operation as undefined.
 ///
-/// The discovery cache is keyed by `api_url`, so it does not notice when the server
-/// changes which endpoint it advertises under a stable `api_url` — the entry then
-/// stays wrong for up to an hour. Rather than make users wait out the TTL (or know to
-/// delete a cache file), treat a schema-validation failure as evidence the cached
-/// endpoint is stale, refresh, and retry ONCE — and only when the refreshed URL is
-/// actually different, so a genuine client-side schema bug fails at its original
-/// speed instead of paying an extra round-trip to fail identically.
-async fn execute_graphql<T>(
-    access_token: &str,
+/// The discovery cache does not notice when the server changes which endpoint it
+/// advertises, so a schema-validation failure is treated as evidence that the
+/// cached endpoint is stale. The request is retried ONCE, and only when discovery
+/// now advertises a different endpoint, so a genuine client-side schema bug fails
+/// without a second attempt.
+pub(crate) async fn execute_graphql<T>(
+    session: &Session,
     query: &str,
     variables: serde_json::Value,
 ) -> Result<T>
 where
     T: for<'de> Deserialize<'de>,
 {
-    // NOT get_graphql_url(): that is sync, so with an empty cache it can only fall
-    // through to DEFAULT_GRAPHQL_URL — a host that does not resolve. Deleting the
-    // cache (or a first run on a fresh machine) would then fail with a transport
-    // error naming no endpoint. Here we are already async, so an absent cache is
-    // resolved by running discovery, which is what the sync path cannot do.
-    let url = resolve_graphql_url().await;
-    match execute_graphql_at(&url, access_token, query, variables.clone()).await {
+    let url = session.graphql_url();
+    let token = session.access_token();
+    match execute_graphql_at(&url, token, query, variables.clone()).await {
         Err(e) if looks_like_unknown_schema(&e) => {
-            let Some(fresh) = refresh_graphql_url().await else {
+            let Some(fresh) = session.refresh_graphql_url().await else {
                 return Err(e);
             };
-            if fresh == url {
-                return Err(e);
-            }
             eprintln!(
                 "note: endpoint did not recognize the operation; discovery now advertises \n      {fresh}\n      (cached endpoint was stale) — retrying once."
             );
-            execute_graphql_at(&fresh, access_token, query, variables).await
+            execute_graphql_at(&fresh, token, query, variables).await
         },
         other => other,
     }
@@ -666,7 +617,7 @@ pub struct DestroyDeploymentResult {
 ///
 /// Returns the operation result which may be async (initiated) or sync (completed/failed).
 pub async fn destroy_deployment(
-    access_token: &str,
+    session: &Session,
     deployment_id: &str,
 ) -> Result<DestroyDeploymentResult> {
     let query = r#"
@@ -691,8 +642,7 @@ pub async fn destroy_deployment(
         destroy_deployment: Option<DestroyDeploymentResult>,
     }
 
-    let response: DestroyDeploymentResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: DestroyDeploymentResponse = execute_graphql(session, query, variables).await?;
 
     response
         .destroy_deployment
@@ -715,7 +665,7 @@ pub struct OperationStatusResult {
 ///
 /// Use this to poll for completion of long-running operations like destroy.
 pub async fn get_deployment_operation_status(
-    access_token: &str,
+    session: &Session,
     operation_id: &str,
 ) -> Result<OperationStatusResult> {
     let query = r#"
@@ -740,8 +690,7 @@ pub async fn get_deployment_operation_status(
         get_deployment_operation_status: Option<OperationStatusResult>,
     }
 
-    let response: GetOperationStatusResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: GetOperationStatusResponse = execute_graphql(session, query, variables).await?;
 
     response
         .get_deployment_operation_status
@@ -749,7 +698,7 @@ pub async fn get_deployment_operation_status(
 }
 
 /// Find deployment ID by project name
-pub async fn find_deployment_id_by_name(access_token: &str, project_name: &str) -> Result<String> {
+pub async fn find_deployment_id_by_name(session: &Session, project_name: &str) -> Result<String> {
     let query = r#"
         query ListDeployments {
             listDeployments {
@@ -781,7 +730,7 @@ pub async fn find_deployment_id_by_name(access_token: &str, project_name: &str) 
         project_name: String,
     }
 
-    let response: ListDeploymentsResponse = execute_graphql(access_token, query, variables).await?;
+    let response: ListDeploymentsResponse = execute_graphql(session, query, variables).await?;
 
     // Find deployment by project name
     response
@@ -795,7 +744,7 @@ pub async fn find_deployment_id_by_name(access_token: &str, project_name: &str) 
 
 /// Get deployment outputs (for outputs command)
 pub async fn get_deployment_outputs(
-    access_token: &str,
+    session: &Session,
     project_name: &str,
 ) -> Result<crate::deployment::r#trait::DeploymentOutputs> {
     // Reuse get_deployment but find by project name
@@ -835,7 +784,7 @@ pub async fn get_deployment_outputs(
         url: Option<String>,
     }
 
-    let response: ListDeploymentsResponse = execute_graphql(access_token, query, variables).await?;
+    let response: ListDeploymentsResponse = execute_graphql(session, query, variables).await?;
 
     // Find deployment by project name
     let deployment = response
@@ -908,7 +857,7 @@ pub struct LandingStatus {
 
 /// Get presigned S3 upload URL for landing page zip
 pub async fn get_landing_upload_url(
-    access_token: &str,
+    session: &Session,
     server_id: &str,
     zip_size: usize,
 ) -> Result<LandingUploadUrl> {
@@ -940,15 +889,14 @@ pub async fn get_landing_upload_url(
         get_landing_upload_url: LandingUploadUrl,
     }
 
-    let response: GetLandingUploadUrlResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: GetLandingUploadUrlResponse = execute_graphql(session, query, variables).await?;
 
     Ok(response.get_landing_upload_url)
 }
 
 /// Deploy landing page from S3 zip file
 pub async fn deploy_landing_page(
-    access_token: &str,
+    session: &Session,
     s3_key: &str,
     server_id: &str,
     server_name: &str,
@@ -990,14 +938,14 @@ pub async fn deploy_landing_page(
         deploy_landing_page: LandingInfo,
     }
 
-    let response: DeployLandingResponse = execute_graphql(access_token, query, variables).await?;
+    let response: DeployLandingResponse = execute_graphql(session, query, variables).await?;
 
     Ok(response.deploy_landing_page)
 }
 
 /// Get landing page status
 /// NOTE: This is a MUTATION, not a Query! It checks Amplify job status and updates DB.
-pub async fn get_landing_status(access_token: &str, landing_id: &str) -> Result<LandingStatus> {
+pub async fn get_landing_status(session: &Session, landing_id: &str) -> Result<LandingStatus> {
     let query = r#"
         mutation GetLandingStatus($landingId: String!) {
             getLandingStatus(landingId: $landingId) {
@@ -1022,8 +970,7 @@ pub async fn get_landing_status(access_token: &str, landing_id: &str) -> Result<
         get_landing_status: Option<LandingStatus>,
     }
 
-    let response: GetLandingStatusResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: GetLandingStatusResponse = execute_graphql(session, query, variables).await?;
 
     response
         .get_landing_status
@@ -1085,7 +1032,7 @@ pub struct OAuthEndpoints {
 /// This creates a Cognito User Pool if one doesn't exist and configures
 /// the API Gateway routes with the shared authorizer Lambda.
 pub async fn configure_server_oauth(
-    access_token: &str,
+    session: &Session,
     server_id: &str,
     enabled: bool,
     scopes: Option<Vec<String>>,
@@ -1137,14 +1084,13 @@ pub async fn configure_server_oauth(
         configure_server_oauth: OAuthConfig,
     }
 
-    let response: ConfigureServerOAuthResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: ConfigureServerOAuthResponse = execute_graphql(session, query, variables).await?;
 
     Ok(response.configure_server_oauth)
 }
 
 /// Disable OAuth for an MCP server
-pub async fn disable_server_oauth(access_token: &str, server_id: &str) -> Result<()> {
+pub async fn disable_server_oauth(session: &Session, server_id: &str) -> Result<()> {
     let query = r#"
         mutation DisableServerOAuth($serverId: String!) {
             disableServerOAuth(serverId: $serverId) {
@@ -1172,8 +1118,7 @@ pub async fn disable_server_oauth(access_token: &str, server_id: &str) -> Result
         oauth_enabled: bool,
     }
 
-    let response: DisableServerOAuthResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: DisableServerOAuthResponse = execute_graphql(session, query, variables).await?;
 
     if response.disable_server_oauth.oauth_enabled {
         bail!("Failed to disable OAuth - server still reports OAuth enabled");
@@ -1184,7 +1129,7 @@ pub async fn disable_server_oauth(access_token: &str, server_id: &str) -> Result
 
 /// Fetch OAuth endpoints for an MCP server
 pub async fn fetch_server_oauth_endpoints(
-    access_token: &str,
+    session: &Session,
     server_id: &str,
 ) -> Result<OAuthEndpoints> {
     let query = r#"
@@ -1216,7 +1161,7 @@ pub async fn fetch_server_oauth_endpoints(
     }
 
     let response: FetchServerOAuthEndpointsResponse =
-        execute_graphql(access_token, query, variables).await?;
+        execute_graphql(session, query, variables).await?;
 
     response
         .fetch_server_oauth_endpoints
@@ -1270,7 +1215,7 @@ pub struct ListScenariosResult {
 
 /// Upload a test scenario to pmcp.run
 pub async fn upload_test_scenario(
-    access_token: &str,
+    session: &Session,
     server_id: &str,
     name: &str,
     description: Option<&str>,
@@ -1312,15 +1257,14 @@ pub async fn upload_test_scenario(
         upload_test_scenario: UploadScenarioResult,
     }
 
-    let response: UploadTestScenarioResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: UploadTestScenarioResponse = execute_graphql(session, query, variables).await?;
 
     Ok(response.upload_test_scenario)
 }
 
 /// Download a test scenario from pmcp.run
 pub async fn download_test_scenario(
-    access_token: &str,
+    session: &Session,
     scenario_id: &str,
     format: &str,
 ) -> Result<DownloadScenarioResult> {
@@ -1351,15 +1295,14 @@ pub async fn download_test_scenario(
         download_test_scenario: DownloadScenarioResult,
     }
 
-    let response: DownloadTestScenarioResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: DownloadTestScenarioResponse = execute_graphql(session, query, variables).await?;
 
     Ok(response.download_test_scenario)
 }
 
 /// List test scenarios for an MCP server on pmcp.run
 pub async fn list_test_scenarios(
-    access_token: &str,
+    session: &Session,
     server_id: &str,
 ) -> Result<ListScenariosResult> {
     let query = r#"
@@ -1385,8 +1328,7 @@ pub async fn list_test_scenarios(
         scenarios: serde_json::Value,
     }
 
-    let response: QueryTestScenariosResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: QueryTestScenariosResponse = execute_graphql(session, query, variables).await?;
 
     // Parse the JSON scenarios array
     let scenarios: Vec<ScenarioInfo> =
@@ -1400,7 +1342,7 @@ pub async fn list_test_scenarios(
 
 /// Upload a loadtest scenario to pmcp.run
 pub async fn upload_loadtest_scenario(
-    access_token: &str,
+    session: &Session,
     server_id: &str,
     name: &str,
     description: Option<&str>,
@@ -1439,7 +1381,7 @@ pub async fn upload_loadtest_scenario(
     }
 
     let response: UploadLoadTestScenarioResponse =
-        execute_graphql(access_token, query, variables).await?;
+        execute_graphql(session, query, variables).await?;
 
     Ok(response.upload_loadtest_scenario)
 }
@@ -1511,7 +1453,7 @@ pub(crate) use super::graphql_contract::{
 /// (170-08 D-A). `root_type` is always `"team"` in v1; `root_id` is the
 /// `AgentTeam` UUID. Never awaits the walk — returns the queued job id.
 pub async fn submit_package_capture(
-    access_token: &str,
+    session: &Session,
     root_type: &str,
     root_id: &str,
     version: &str,
@@ -1532,8 +1474,7 @@ pub async fn submit_package_capture(
         submit_package_capture: Option<CaptureInfo>,
     }
 
-    let response: SubmitPackageCaptureResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: SubmitPackageCaptureResponse = execute_graphql(session, query, variables).await?;
 
     response
         .submit_package_capture
@@ -1544,7 +1485,7 @@ pub async fn submit_package_capture(
 /// responsible for looping/sleeping between calls — this fn does a single
 /// consistent-read-backed fetch.
 pub async fn get_package_capture_status(
-    access_token: &str,
+    session: &Session,
     capture_id: &str,
 ) -> Result<CaptureStatus> {
     let query = GET_PACKAGE_CAPTURE_STATUS_QUERY;
@@ -1560,7 +1501,7 @@ pub async fn get_package_capture_status(
     }
 
     let response: GetPackageCaptureStatusResponse =
-        execute_graphql(access_token, query, variables).await?;
+        execute_graphql(session, query, variables).await?;
 
     response
         .get_package_capture_status
@@ -1570,7 +1511,7 @@ pub async fn get_package_capture_status(
 /// Fetch a published workflow manifest by `name`+`version` (170-08 D-D
 /// `package show`) — a plain org-scoped DDB read server-side, NOT ECR.
 pub async fn get_workflow_package(
-    access_token: &str,
+    session: &Session,
     name: &str,
     version: &str,
 ) -> Result<WorkflowPackageResp> {
@@ -1596,8 +1537,7 @@ pub async fn get_workflow_package(
         get_workflow_package: Option<WorkflowPackageResp>,
     }
 
-    let response: GetWorkflowPackageResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: GetWorkflowPackageResponse = execute_graphql(session, query, variables).await?;
 
     response
         .get_workflow_package
@@ -1675,7 +1615,7 @@ pub struct BindingInfo {
 /// (D-02/D-04). ALWAYS sends `dryRun: true` — the server rejects any submit
 /// where `dryRun` is not explicitly `true` (171-07); there is no client-side
 /// way to request real execution this phase (deferred to Phase 172).
-pub async fn submit_package_import(access_token: &str, reference: &str) -> Result<ImportInfo> {
+pub async fn submit_package_import(session: &Session, reference: &str) -> Result<ImportInfo> {
     let query = r#"
         mutation SubmitImport($reference: String!, $dryRun: Boolean) {
             submitImport(reference: $reference, dryRun: $dryRun) {
@@ -1696,7 +1636,7 @@ pub async fn submit_package_import(access_token: &str, reference: &str) -> Resul
         submit_import: Option<ImportInfo>,
     }
 
-    let response: SubmitImportResponse = execute_graphql(access_token, query, variables).await?;
+    let response: SubmitImportResponse = execute_graphql(session, query, variables).await?;
 
     response
         .submit_import
@@ -1706,7 +1646,7 @@ pub async fn submit_package_import(access_token: &str, reference: &str) -> Resul
 /// Poll an import job's status once (D-04). The caller is responsible for
 /// looping/sleeping between calls — this fn does a single
 /// consistent-read-backed fetch.
-pub async fn get_import_status(access_token: &str, import_id: &str) -> Result<ImportStatus> {
+pub async fn get_import_status(session: &Session, import_id: &str) -> Result<ImportStatus> {
     let query = r#"
         query GetImportStatus($importId: String!) {
             getImportStatus(importId: $importId) {
@@ -1728,7 +1668,7 @@ pub async fn get_import_status(access_token: &str, import_id: &str) -> Result<Im
         get_import_status: Option<ImportStatus>,
     }
 
-    let response: GetImportStatusResponse = execute_graphql(access_token, query, variables).await?;
+    let response: GetImportStatusResponse = execute_graphql(session, query, variables).await?;
 
     response.get_import_status.context("Import job not found")
 }
@@ -1738,7 +1678,7 @@ pub async fn get_import_status(access_token: &str, import_id: &str) -> Result<Im
 /// CLI never derives or sends a digest (Codex #1 / T-171-25b). `evidence` is
 /// an optional freeform link/note (D-07).
 pub async fn approve_package(
-    access_token: &str,
+    session: &Session,
     organization_id: &str,
     workflow_name: &str,
     workflow_version: &str,
@@ -1776,7 +1716,7 @@ pub async fn approve_package(
         approve_package: Option<ApprovalInfo>,
     }
 
-    let response: ApprovePackageResponse = execute_graphql(access_token, query, variables).await?;
+    let response: ApprovePackageResponse = execute_graphql(session, query, variables).await?;
 
     response
         .approve_package
@@ -1789,7 +1729,7 @@ pub async fn approve_package(
 /// second, divergent client implementation of this mutation.
 #[allow(dead_code)]
 pub async fn revoke_approved_package(
-    access_token: &str,
+    session: &Session,
     organization_id: &str,
     workflow_name: &str,
     workflow_version: &str,
@@ -1824,7 +1764,7 @@ pub async fn revoke_approved_package(
     }
 
     let response: RevokeApprovedPackageResponse =
-        execute_graphql(access_token, query, variables).await?;
+        execute_graphql(session, query, variables).await?;
 
     response
         .revoke_approved_package
@@ -1839,7 +1779,7 @@ pub async fn revoke_approved_package(
 /// reason as `revoke_approved_package` above.
 #[allow(dead_code)]
 pub async fn set_package_binding(
-    access_token: &str,
+    session: &Session,
     import_id: &str,
     organization_id: &str,
     component_name: &str,
@@ -1889,8 +1829,7 @@ pub async fn set_package_binding(
         set_package_binding: Option<BindingInfo>,
     }
 
-    let response: SetPackageBindingResponse =
-        execute_graphql(access_token, query, variables).await?;
+    let response: SetPackageBindingResponse = execute_graphql(session, query, variables).await?;
 
     response
         .set_package_binding
@@ -1909,21 +1848,21 @@ pub async fn set_package_binding(
 /// the pipeline is mounted into the lib exactly once — which is what makes them
 /// interchangeable and the whole verification tail testable with no backend.
 ///
-/// Holds the access token so the token is available to the GraphQL POST and to
+/// Holds the session so the token is available to the GraphQL POST and to
 /// nothing else. `download_artifact_bytes` below cannot see it: it takes no
 /// credential parameter.
 pub struct PmcpRunArtifactTransport {
-    access_token: String,
+    session: Session,
     download_cap: u64,
 }
 
 impl PmcpRunArtifactTransport {
-    /// Build a transport that authenticates with `access_token` and refuses a
+    /// Build a transport that fetches through `session` and refuses a
     /// download larger than `download_cap` bytes.
     #[must_use]
-    pub fn new(access_token: String, download_cap: u64) -> Self {
+    pub fn new(session: Session, download_cap: u64) -> Self {
         Self {
-            access_token,
+            session,
             download_cap,
         }
     }
@@ -1950,7 +1889,7 @@ impl cargo_pmcp::package_pull_pipeline::ArtifactTransport for PmcpRunArtifactTra
             .cloned()
             .unwrap_or(serde_json::Value::Null);
 
-        let data: serde_json::Value = execute_graphql(&self.access_token, query, variables).await?;
+        let data: serde_json::Value = execute_graphql(&self.session, query, variables).await?;
 
         // `execute_graphql` returns the `data` object; the decoder wants the
         // whole envelope, so re-wrap rather than teach the decoder a second

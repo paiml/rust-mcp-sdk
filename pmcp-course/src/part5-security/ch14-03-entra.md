@@ -12,7 +12,7 @@ Microsoft Entra ID (formerly Azure Active Directory) is the identity platform fo
 
 ```bash
 # Initialize deployment with Entra ID OAuth
-cargo pmcp deploy init --target pmcp-run --oauth entra
+cargo pmcp deploy init --target-type pmcp-run --oauth entra
 
 # This creates/updates .pmcp/deploy.toml with:
 ```

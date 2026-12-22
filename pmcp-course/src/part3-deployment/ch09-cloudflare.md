@@ -110,7 +110,7 @@ V8 isolates are lightweight sandboxes that:
 
 ```bash
 # From your MCP server project
-cargo pmcp deploy init --target cloudflare-workers
+cargo pmcp deploy init --target-type cloudflare-workers
 ```
 
 This creates the deployment configuration:
@@ -169,7 +169,7 @@ main = "build/worker/shim.mjs"
 compatibility_date = "2024-01-01"
 
 [build]
-command = "cargo pmcp deploy build --target cloudflare-workers"
+command = "cargo pmcp deploy build --target-type cloudflare-workers"
 
 # Route configuration
 [[routes]]
@@ -184,10 +184,10 @@ zone_id = "your-zone-id"
 
 ```bash
 # Build WASM and deploy
-cargo pmcp deploy --target cloudflare-workers
+cargo pmcp deploy --target-type cloudflare-workers
 
 # Or step by step:
-cargo pmcp deploy build --target cloudflare-workers
+cargo pmcp deploy build --target-type cloudflare-workers
 wrangler deploy
 ```
 
@@ -200,7 +200,7 @@ wrangler deploy
 
 ```bash
 # Get deployment URL
-cargo pmcp deploy outputs --target cloudflare-workers
+cargo pmcp deploy outputs --target-type cloudflare-workers
 
 # Output:
 # WorkerUrl: https://my-mcp-server.username.workers.dev
@@ -709,8 +709,8 @@ Cloudflare Workers deployment provides:
 Key commands:
 
 ```bash
-cargo pmcp deploy init --target cloudflare-workers  # Initialize
-cargo pmcp deploy --target cloudflare-workers       # Deploy
+cargo pmcp deploy init --target-type cloudflare-workers  # Initialize
+cargo pmcp deploy --target-type cloudflare-workers       # Deploy
 wrangler tail                                       # View logs
 wrangler dev                                        # Local development
 wrangler secret put KEY                             # Set secrets

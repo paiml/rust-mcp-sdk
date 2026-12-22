@@ -29,6 +29,9 @@ mod pentest;
 mod publishing;
 mod secrets;
 mod templates;
+use commands::configure::name_validation::is_target_type;
+use commands::configure::resolver::{self, Need, ResolvedTarget, PMCP_RUN};
+use commands::configure::settings::TargetSettings;
 mod utils;
 
 use commands::flags::AuthFlags;
@@ -79,17 +82,13 @@ struct Cli {
     #[arg(long, global = true)]
     quiet: bool,
 
-    /// Named target from ~/.pmcp/config.toml (one-off override of .pmcp/active-target).
+    /// Named target (environment) to use, such as dev or prod.
     ///
-    /// Phase 77: this flag selects a NAMED target defined via `cargo pmcp configure add <name>`.
-    /// Distinct from `cargo pmcp deploy --target-type <type>` which selects the deployment backend.
-    /// Resolution order: PMCP_TARGET env > this flag > .pmcp/active-target file > none.
-    ///
-    /// Note: `global = true` is intentionally NOT set on this flag — the deploy subcommand
-    /// owns a `--target` alias (deprecated, points to `--target-type`) and clap requires
-    /// unique long-option names across the global+local arg namespace. Top-level resolution
-    /// is sufficient since main.rs reads `cli.target` directly before dispatching.
-    #[arg(long)]
+    /// Defined with `cargo pmcp configure add <name>` in the project's
+    /// .pmcp/targets.toml or in ~/.pmcp/config.toml. Order: PMCP_TARGET env, this
+    /// flag, .pmcp/active-target, then the only target of the needed type. To choose
+    /// a deployment backend instead, use `deploy --target-type <type>`.
+    #[arg(long, global = true, value_name = "NAME")]
     pub target: Option<String>,
 
     #[command(subcommand)]
@@ -160,11 +159,12 @@ enum Commands {
 
     /// Manage named deployment targets (dev, prod, staging, …)
     ///
-    /// Define and select target environments stored in `~/.pmcp/config.toml`
-    /// — modeled on `aws configure`. Each target carries the type, region, AWS
+    /// Define and select target environments, stored in the project's
+    /// `.pmcp/targets.toml` or in `~/.pmcp/config.toml`. Each target carries the type, region, AWS
     /// profile, and api_url; deploy/upload commands resolve via the active target.
     #[command(after_long_help = "Examples:
-  cargo pmcp configure add dev --type pmcp-run --region us-west-2
+  cargo pmcp configure add dev --type pmcp-run --api-url https://dev.example.com
+  cargo pmcp configure add prod --project --type pmcp-run --api-url https://prod.example.com
   cargo pmcp configure use dev
   cargo pmcp configure list
   cargo pmcp configure list --format json
@@ -484,26 +484,90 @@ enum Commands {
     },
 }
 
+/// How a command uses a deployment target.
+enum TargetUse<'a> {
+    /// Not at all.
+    No,
+    /// It talks to pmcp.run.
+    PmcpRun,
+    /// It deploys, to the type given by its flags or `.pmcp/deploy.toml`.
+    Deploy(&'a commands::deploy::DeployCommand),
+    /// It manages secrets, on pmcp.run or elsewhere.
+    Secret(&'a commands::secret::SecretCommand),
+}
+
 impl Commands {
-    /// MED-2 per 77-REVIEWS.md: determine whether this subcommand consumes a resolved
-    /// Phase 77 target. Only target-consuming commands trigger env injection in `main`.
-    ///
-    /// Target-consuming = invokes AWS API, CDK, GraphQL upload to pmcp.run, or otherwise
-    /// reads `region` / `aws_profile` / `api_url` from the resolved target.
-    ///
-    /// Non-target-consuming commands (configure, auth, doctor, completions, schema, etc.)
-    /// must NOT side-effect into process env: doing so would (a) fail when `PMCP_TARGET`
-    /// is set to a non-existent target, (b) clobber user-set `AWS_PROFILE` / `AWS_REGION`
-    /// for commands that have nothing to do with AWS.
-    pub fn is_target_consuming(&self) -> bool {
-        matches!(
-            self,
-            Commands::Deploy(_)
-                | Commands::Loadtest { .. }
-                | Commands::Test { .. }
-                | Commands::Landing { .. }
-        )
+    /// Whether this command uses a target. The others must not read target
+    /// settings or change `AWS_PROFILE` and `AWS_REGION`: a broken settings file
+    /// must not stop `cargo pmcp new`.
+    fn target_use(&self) -> TargetUse<'_> {
+        use commands::{
+            landing::LandingCommand, loadtest::LoadtestCommand, package::PackageCommand,
+            test::TestCommand,
+        };
+        match self {
+            Commands::Deploy(command) => TargetUse::Deploy(command),
+            Commands::Secret(command) => TargetUse::Secret(command),
+            Commands::Test {
+                command:
+                    TestCommand::Upload { .. } | TestCommand::Download { .. } | TestCommand::List { .. },
+            }
+            | Commands::Loadtest {
+                command: LoadtestCommand::Upload { .. },
+            }
+            | Commands::Package {
+                command:
+                    PackageCommand::Pull(_)
+                    | PackageCommand::Capture(_)
+                    | PackageCommand::Show(_)
+                    | PackageCommand::Import(_)
+                    | PackageCommand::Approve(_),
+            } => TargetUse::PmcpRun,
+            Commands::Landing {
+                command: LandingCommand::Deploy { target_type, .. },
+            } if target_type == PMCP_RUN => TargetUse::PmcpRun,
+            _ => TargetUse::No,
+        }
     }
+}
+
+/// Resolve the target for `command`: the only place this happens.
+fn resolve_command_target(
+    command: &Commands,
+    flag: Option<&str>,
+    quiet: bool,
+) -> Result<Option<ResolvedTarget>> {
+    let target_use = command.target_use();
+    if matches!(target_use, TargetUse::No) {
+        if let Some(flag) = flag {
+            if is_target_type(flag) {
+                resolver::check_flag(Some(flag), &TargetSettings::load()?)?;
+            }
+            if !quiet {
+                eprintln!("note: this command does not use a target; --target has no effect");
+            }
+        }
+        return Ok(None);
+    }
+
+    let settings = match target_use {
+        TargetUse::Deploy(deploy) => TargetSettings::load_from(&deploy.settings_dir()?)?,
+        _ => TargetSettings::load()?,
+    };
+    resolver::check_flag(flag, &settings)?;
+    let named = resolver::explicit_for(flag, &settings)?.map(|(name, _)| name);
+    if let (Some(name), Some(flag)) = (&named, flag) {
+        // Shown even with --quiet: the command goes elsewhere than it says.
+        if name != flag.trim() {
+            eprintln!("note: PMCP_TARGET={name} overrides --target {flag}");
+        }
+    }
+    let (need, deploy_config) = match target_use {
+        TargetUse::Deploy(deploy) => deploy.target_need(named.is_some())?,
+        TargetUse::Secret(secret) => (secret.target_need(named.as_deref(), &settings)?, None),
+        TargetUse::PmcpRun | TargetUse::No => (Need::pmcp_run("this command"), None),
+    };
+    resolver::resolve(&need, flag, &settings, deploy_config.as_ref())
 }
 
 #[derive(Subcommand)]
@@ -636,57 +700,21 @@ fn main() -> Result<()> {
         verbose: cli.verbose,
         no_color: effective_no_color,
         quiet: effective_quiet,
+        // Before any AWS client exists: the SDK caches its credential provider at
+        // first use, so `AWS_PROFILE` and `AWS_REGION` must be set by then.
+        target: resolve_command_target(&cli.command, cli.target.as_deref(), effective_quiet)?
+            .map(std::sync::Arc::new),
     };
-
-    // Phase 77: resolve named target and inject env vars for downstream consumers.
-    // MUST happen BEFORE any aws-config code path (the AWS SDK caches its credential
-    // provider at first use; env injection after that point would be ignored).
-    //
-    // **MED-2 per 77-REVIEWS.md**: env injection is gated to target-consuming commands ONLY.
-    // Running `cargo pmcp configure list` or `cargo pmcp doctor` with PMCP_TARGET=foo set must
-    // NOT mutate process env (or fail because foo doesn't exist) — those commands are NOT
-    // target consumers. The gate uses `Commands::is_target_consuming()`.
-    //
-    // Returns Ok(None) when no target selected AND ~/.pmcp/config.toml does not exist
-    // (D-11 zero-touch).
-    if cli.command.is_target_consuming() {
-        // Discover the workspace root for the resolver. Fall back to current_dir when the walk
-        // fails (e.g. from a system-tmp dir during tests) — the resolver tolerates a non-Cargo
-        // path and just won't find deploy.toml.
-        let project_root =
-            commands::configure::workspace::find_workspace_root().unwrap_or_else(|_| {
-                std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-            });
-
-        // For dispatch-time injection we don't yet have a parsed DeployConfig (the deploy
-        // command will load its own as part of its action path). We pass `None` here so
-        // env-source vars take effect early, before any AWS SDK initializes its provider chain.
-        // The deploy/test/loadtest commands additionally call resolve_target with their loaded
-        // `Some(&deploy_config)` to get the deploy.toml fall-through layer.
-        match commands::configure::resolver::resolve_target(
-            None,
-            cli.target.as_deref(),
-            &project_root,
-            None,
-        ) {
-            Ok(Some(resolved)) => {
-                commands::configure::resolver::inject_resolved_env_into_process(&resolved);
-            },
-            Ok(None) => { /* D-11 zero-touch: no config, no target — Phase 76 behavior */ },
-            Err(e) => {
-                eprintln!("error: {}", e);
-                std::process::exit(2);
-            },
-        }
+    if let Some(target) = &global_flags.target {
+        resolver::inject_resolved_env_into_process(target);
+        commands::configure::banner::emit(target, effective_quiet, &mut std::io::stderr())?;
     }
 
     // Dispatch the command. A returned `Err` is first downcast to `WorkbookExit`
     // (D-10): a governance gate block must reach the shell as the DISTINCT exit
     // code 2, not be collapsed to anyhow's default `1`. The gate-block render is
     // already printed to stdout by the handler before it constructs the error;
-    // here we re-surface a concise message to stderr and exit with its code. This
-    // MIRRORS the existing `eprintln!()+std::process::exit(2)` precedent above
-    // (the Phase-77 resolver path).
+    // here we re-surface a concise message to stderr and exit with its code.
     match execute_command(cli.command, &global_flags) {
         Ok(()) => {},
         Err(e) => {
@@ -858,171 +886,68 @@ mod cli_target_flag_tests {
     use super::*;
     use clap::Parser;
 
-    #[test]
-    fn parses_global_target_named_flag() {
-        // Note: cargo subcommand parsing puts the bin name first
-        let cli = Cli::parse_from(["cargo-pmcp", "--target", "dev", "auth", "status"]);
-        assert_eq!(cli.target.as_deref(), Some("dev"));
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(["cargo-pmcp"].iter().chain(args)).expect("must parse")
     }
 
     #[test]
-    fn legacy_deploy_target_alias_still_works() {
-        // The DEPLOY-level `--target aws-lambda` (alias for `--target-type`) still parses
-        let cli = Cli::parse_from(["cargo-pmcp", "deploy", "--target", "aws-lambda", "outputs"]);
-        assert!(
-            cli.target.is_none(),
-            "global --target should NOT consume the deploy-scoped --target alias"
-        );
+    fn the_command_tree_has_no_conflicting_arguments() {
+        Cli::command().debug_assert();
     }
 
     #[test]
-    fn both_flags_coexist() {
-        let cli = Cli::parse_from([
-            "cargo-pmcp",
-            "--target",
-            "dev",
-            "deploy",
-            "--target-type",
-            "aws-lambda",
-            "outputs",
-        ]);
-        assert_eq!(cli.target.as_deref(), Some("dev"));
-    }
-
-    // MED-3 fix per 77-REVIEWS.md: clap matrix tests covering the `--target` (top-level
-    // named target) vs `--target-type` (deploy-scoped, with `alias = "target"`) ambiguity
-    // edge cases. These are explicit snapshot/parse tests; if clap conflates the two flags
-    // for any of these invocations, these tests fail before any wiring runs.
-
-    #[test]
-    fn med3_top_target_and_deploy_target_type_disjoint() {
-        // `cargo pmcp --target dev deploy --target-type aws-lambda <args>`
-        // — top-level Cli.target is "dev"; deploy-scoped target_type is "aws-lambda".
-        let cli = Cli::parse_from([
-            "cargo-pmcp",
-            "--target",
-            "dev",
-            "deploy",
-            "--target-type",
-            "aws-lambda",
-            "outputs",
-        ]);
-        assert_eq!(
-            cli.target.as_deref(),
-            Some("dev"),
-            "top-level --target = dev"
-        );
-        if let Commands::Deploy(deploy_cmd) = cli.command {
-            let dbg = format!("{:?}", deploy_cmd);
-            assert!(
-                dbg.contains("aws-lambda") || dbg.contains("AwsLambda"),
-                "deploy.target_type must contain `aws-lambda`; debug repr: {dbg}"
-            );
-        } else {
-            panic!("expected Commands::Deploy");
+    fn target_works_before_and_after_every_kind_of_subcommand() {
+        for args in [
+            &["--target", "dev", "auth", "status"][..],
+            &["deploy", "--target", "dev", "outputs"],
+            &["deploy", "outputs", "--target", "dev"],
+            &["deploy", "--target-type", "aws-lambda", "--target", "dev"],
+            &["secret", "list", "--target", "dev"],
+            &["package", "show", "x@1.0.0", "--target", "dev"],
+            &["landing", "deploy", "--target", "dev"],
+            &["test", "list", "--server", "x", "--target", "dev"],
+        ] {
+            assert_eq!(parse(args).target.as_deref(), Some("dev"), "{args:?}");
         }
     }
 
     #[test]
-    fn med3_legacy_alias_still_works_via_alias() {
-        // `cargo pmcp deploy --target aws-lambda <args>` — `--target` is the deprecated
-        // alias for `--target-type`. The top-level Cli.target must REMAIN None (the deploy-scoped
-        // alias is not consumed by the global --target).
-        let cli = Cli::parse_from(["cargo-pmcp", "deploy", "--target", "aws-lambda", "outputs"]);
-        assert!(
-            cli.target.is_none(),
-            "top-level --target must NOT be populated by deploy-scoped alias"
-        );
-    }
-
-    #[test]
-    fn med3_top_target_and_deploy_target_alias_disjoint() {
-        // `cargo pmcp --target dev deploy --target prod <args>`
-        // — top-level Cli.target = "dev"; deploy-scoped --target alias = "prod" (target_type).
-        let cli = Cli::parse_from([
-            "cargo-pmcp",
-            "--target",
-            "dev",
-            "deploy",
-            "--target",
-            "prod",
-            "outputs",
-        ]);
-        assert_eq!(
-            cli.target.as_deref(),
-            Some("dev"),
-            "top-level --target = dev"
-        );
-        if let Commands::Deploy(deploy_cmd) = cli.command {
-            let dbg = format!("{:?}", deploy_cmd);
-            assert!(
-                dbg.contains("prod"),
-                "deploy-scoped --target alias must = `prod`; debug repr: {dbg}"
-            );
+    fn target_type_takes_types_only() {
+        for args in [
+            &["cargo-pmcp", "deploy", "--target-type", "prod"][..],
+            &["cargo-pmcp", "landing", "deploy", "--target-type", "prod"],
+        ] {
+            let Err(err) = Cli::try_parse_from(args) else {
+                panic!("a name must be refused");
+            };
+            assert!(err.to_string().contains("--target <name>"), "{err}");
         }
     }
 
-    // Phase 77 Plan 07 — MED-2 gating tests for is_target_consuming() + Configure dispatch.
-    // These tests verify that env injection in main.rs is gated to commands that actually
-    // consume a resolved target (deploy/test/loadtest/landing) and skipped for everything else
-    // (configure/auth/doctor/completions/etc.).
-
     #[test]
-    fn is_target_consuming_returns_true_only_for_target_commands() {
-        let deploy_cli = Cli::parse_from(["cargo-pmcp", "deploy", "outputs"]);
-        assert!(
-            deploy_cli.command.is_target_consuming(),
-            "deploy must be target-consuming"
-        );
-
-        let configure_cli = Cli::parse_from(["cargo-pmcp", "configure", "list"]);
-        assert!(
-            !configure_cli.command.is_target_consuming(),
-            "configure must NOT be target-consuming"
-        );
-
-        let auth_cli = Cli::parse_from(["cargo-pmcp", "auth", "status"]);
-        assert!(
-            !auth_cli.command.is_target_consuming(),
-            "auth must NOT be target-consuming"
-        );
-
-        let doctor_cli = Cli::parse_from(["cargo-pmcp", "doctor"]);
-        assert!(
-            !doctor_cli.command.is_target_consuming(),
-            "doctor must NOT be target-consuming"
-        );
-    }
-
-    #[test]
-    fn pmcp_target_does_not_pollute_env_for_non_target_command() {
-        // MED-2 acceptance: running `cargo pmcp configure list` with PMCP_TARGET=foo set must
-        // NOT mutate process env. We test this by parsing the CLI and checking that
-        // is_target_consuming() returns false — main.rs's gate uses this method.
-        let cli = Cli::parse_from(["cargo-pmcp", "configure", "list"]);
-        assert!(!cli.command.is_target_consuming());
-    }
-
-    #[test]
-    fn med3_deploy_help_renders_both_flags() {
-        // `cargo pmcp deploy --help` must render both `--target` (alias [DEPRECATED]) and
-        // `--target-type` in the help output. We can't easily assert on stdout from inside a
-        // test without spawning a subprocess; verify the structure compiles and clap doesn't
-        // panic at help-render time. Use `Cli::command()` for the parsed command tree.
-        use clap::CommandFactory;
-        let cmd = Cli::command();
-        let deploy = cmd
-            .find_subcommand("deploy")
-            .expect("deploy subcommand exists");
-        let arg_names: Vec<String> = deploy
-            .get_arguments()
-            .map(|a| a.get_id().to_string())
-            .collect();
-        assert!(
-            arg_names.iter().any(|n| n == "target_type"),
-            "deploy must declare target_type arg; got: {:?}",
-            arg_names
-        );
+    fn only_commands_that_reach_a_deployment_use_a_target() {
+        let uses = |args: &[&str]| !matches!(parse(args).command.target_use(), TargetUse::No);
+        for args in [
+            &["deploy", "outputs"][..],
+            &["secret", "list"],
+            &["package", "show", "x@1.0.0"],
+            &["test", "list", "--server", "x"],
+            &["loadtest", "upload", "--server", "x", "f.toml"],
+            &["landing", "deploy"],
+        ] {
+            assert!(uses(args), "{args:?}");
+        }
+        for args in [
+            &["configure", "list"][..],
+            &["auth", "status"],
+            &["doctor"],
+            &["test", "check", "http://localhost:3000"],
+            &["loadtest", "run", "http://localhost:3000"],
+            &["landing", "dev"],
+            &["package", "inspect", "dir"],
+        ] {
+            assert!(!uses(args), "{args:?}");
+        }
     }
 }
 

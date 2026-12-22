@@ -1,11 +1,13 @@
-pub mod auth;
+mod auth;
 mod deploy;
+pub mod endpoint_key;
 pub mod graphql;
 // Dependency-light leaf shared with the `cargo-pmcp` lib target (mounted via
 // `#[path]` in `lib.rs`) so the offline contract test can reach the two
 // capture GraphQL query consts without pulling this tree's reqwest/auth/deploy
 // deps into the lib target. See `graphql_contract.rs` for details.
 mod graphql_contract;
+pub mod session;
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
@@ -18,19 +20,26 @@ use crate::deployment::{
     DeployConfig,
 };
 
-pub use auth::{login, logout};
+use session::{Deployment, Session};
 
-pub struct PmcpRunTarget;
-
-impl PmcpRunTarget {
-    pub fn new() -> Self {
-        Self
-    }
+/// The pmcp.run backend, bound to the deployment the CLI resolved.
+pub struct PmcpRunTarget {
+    deployment: Option<Deployment>,
 }
 
-impl Default for PmcpRunTarget {
-    fn default() -> Self {
-        Self::new()
+impl PmcpRunTarget {
+    /// `deployment` is `None` for commands that only look the backend up;
+    /// anything that needs pmcp.run then fails instead of guessing a host.
+    pub fn new(deployment: Option<Deployment>) -> Self {
+        Self { deployment }
+    }
+
+    async fn session(&self) -> Result<Session> {
+        self.deployment
+            .as_ref()
+            .context("no pmcp.run target was resolved for this command")?
+            .session()
+            .await
     }
 }
 
@@ -155,11 +164,8 @@ impl DeploymentTarget for PmcpRunTarget {
         }
 
         // Check authentication
-        if auth::get_credentials().await.is_err() {
-            missing.push(
-                "pmcp.run authentication (run: cargo pmcp deploy login --target pmcp-run)"
-                    .to_string(),
-            );
+        if let Err(e) = self.session().await {
+            missing.push(format!("pmcp.run authentication: {e:#}"));
         }
 
         missing
@@ -178,8 +184,14 @@ impl DeploymentTarget for PmcpRunTarget {
         println!("✅ pmcp.run deployment initialized!");
         println!();
         println!("📝 Next steps:");
-        println!("   1. Authenticate: cargo pmcp login --target pmcp-run");
-        println!("   2. Deploy: cargo pmcp deploy --target pmcp-run");
+        let command = |subcommand: &str| {
+            self.deployment.as_ref().map_or_else(
+                || format!("cargo pmcp {subcommand}"),
+                |deployment| deployment.command(subcommand),
+            )
+        };
+        println!("   1. Authenticate: {}", command("deploy login"));
+        println!("   2. Deploy: {}", command("deploy"));
         println!();
         println!("💡 The CDK scaffolding in deploy/ can be customized");
         println!("   before deployment for advanced configurations.");
@@ -203,7 +215,7 @@ impl DeploymentTarget for PmcpRunTarget {
         config: &DeployConfig,
         artifact: BuildArtifact,
     ) -> Result<DeploymentOutputs> {
-        deploy::deploy_to_pmcp_run(config, artifact).await
+        deploy::deploy_to_pmcp_run(&self.session().await?, config, artifact).await
     }
 
     async fn destroy(&self, config: &DeployConfig, clean: bool) -> Result<()> {
@@ -231,18 +243,16 @@ impl DeploymentTarget for PmcpRunTarget {
         println!();
 
         // Call pmcp.run API to delete deployment
-        let credentials = auth::get_credentials().await?;
+        let session = self.session().await?;
 
         // First, find the deployment ID by project name
         let deployment_id =
-            graphql::find_deployment_id_by_name(&credentials.access_token, &config.server.name)
-                .await?;
+            graphql::find_deployment_id_by_name(&session, &config.server.name).await?;
 
         println!("   Found deployment: {}", deployment_id);
 
         // Destroy the deployment (complete cleanup including CloudFormation stack)
-        let destroy_result =
-            graphql::destroy_deployment(&credentials.access_token, &deployment_id).await?;
+        let destroy_result = graphql::destroy_deployment(&session, &deployment_id).await?;
 
         // Check if this is an async operation (initiated) or sync (completed/failed)
         match destroy_result.status.as_str() {
@@ -318,10 +328,8 @@ impl DeploymentTarget for PmcpRunTarget {
     }
 
     async fn get_operation_status(&self, operation_id: &str) -> Result<AsyncOperation> {
-        let credentials = auth::get_credentials().await?;
-        let status =
-            graphql::get_deployment_operation_status(&credentials.access_token, operation_id)
-                .await?;
+        let session = self.session().await?;
+        let status = graphql::get_deployment_operation_status(&session, operation_id).await?;
 
         // Map server status to OperationStatus
         let op_status = match status.status.as_str() {
@@ -346,8 +354,8 @@ impl DeploymentTarget for PmcpRunTarget {
     }
 
     async fn outputs(&self, config: &DeployConfig) -> Result<DeploymentOutputs> {
-        let credentials = auth::get_credentials().await?;
-        graphql::get_deployment_outputs(&credentials.access_token, &config.server.name).await
+        let session = self.session().await?;
+        graphql::get_deployment_outputs(&session, &config.server.name).await
     }
 
     async fn logs(&self, _config: &DeployConfig, _tail: bool, _lines: usize) -> Result<()> {

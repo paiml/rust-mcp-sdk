@@ -268,7 +268,9 @@ mod tests {
 
         for target in [
             Box::new(AwsLambdaTarget::new()) as Box<dyn DeploymentTarget>,
-            Box::new(crate::deployment::targets::pmcp_run::PmcpRunTarget::new()),
+            Box::new(crate::deployment::targets::pmcp_run::PmcpRunTarget::new(
+                None,
+            )),
         ] {
             let err = target
                 .build(&config)

@@ -67,7 +67,7 @@ cd my-mcp-server
 cargo pmcp add server calculator --template complete
 
 # 2. Generate the Azure deploy artifacts
-cargo pmcp deploy init --target azure-container-apps
+cargo pmcp deploy init --target-type azure-container-apps
 #   writes: Dockerfile, .dockerignore, .pmcp/deploy.toml (type = "azure-container-apps")
 #   skips:  AWS credentials + CDK entirely
 
@@ -86,7 +86,7 @@ https://<app>.<env-suffix>.<region>.azurecontainerapps.io/
 
 ### What `init` generates
 
-`cargo pmcp deploy init --target azure-container-apps` produces a proven multi-stage
+`cargo pmcp deploy init --target-type azure-container-apps` produces a proven multi-stage
 Dockerfile:
 
 ```dockerfile
@@ -259,7 +259,7 @@ and the pmcp auth docs for the patterns. Authentication is what turns "reachable
 Azure Container Apps gives MCP servers a managed, auto-HTTPS container runtime with a
 zero-local-Docker deploy path:
 
-- `cargo pmcp deploy init --target azure-container-apps` → `az login` →
+- `cargo pmcp deploy init --target-type azure-container-apps` → `az login` →
   `cargo pmcp deploy --target-type azure-container-apps` is the whole loop.
 - `az containerapp up --source` cloud-builds in ACR — no Docker on your machine.
 - Configure via `[azure]` with `ENV > section > defaults` precedence.

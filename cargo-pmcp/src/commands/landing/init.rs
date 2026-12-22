@@ -132,7 +132,7 @@ pub async fn init_landing_page(
         println!("   1. cd {}", output.display());
         println!("   2. Customize pmcp-landing.toml to update content");
         println!("   3. Run: cargo pmcp landing dev");
-        println!("   4. Deploy: cargo pmcp landing deploy --target pmcp-run");
+        println!("   4. Deploy: cargo pmcp landing deploy");
         println!();
         println!("Tip: Add your logo to public/assets/ and reference it in pmcp-landing.toml");
     }

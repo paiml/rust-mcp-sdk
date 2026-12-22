@@ -570,7 +570,7 @@ cargo pmcp deploy azure-aca-staging
 cargo pmcp deploy compare aws-lambda-prod azure-aca-staging
 
 # Clone deployment to new target
-cargo pmcp deploy clone aws-lambda-prod azure-aca-prod --target azure-container-apps
+cargo pmcp deploy clone aws-lambda-prod azure-aca-prod --target-type azure-container-apps
 ```
 
 ### Deployment Target Trait
@@ -766,9 +766,9 @@ cargo pmcp deploy migrate \
 **Use Case**: Deploy same server to multiple regions
 
 ```bash
-cargo pmcp deploy init --target aws-lambda --name aws-us-east --region us-east-1
-cargo pmcp deploy init --target aws-lambda --name aws-eu-west --region eu-west-1
-cargo pmcp deploy init --target aws-lambda --name aws-ap-south --region ap-south-1
+cargo pmcp deploy init --target-type aws-lambda --name aws-us-east --region us-east-1
+cargo pmcp deploy init --target-type aws-lambda --name aws-eu-west --region eu-west-1
+cargo pmcp deploy init --target-type aws-lambda --name aws-ap-south --region ap-south-1
 
 cargo pmcp deploy aws-us-east aws-eu-west aws-ap-south
 
@@ -1236,7 +1236,7 @@ cd my-mcp-server
 cargo pmcp add server calculator --template complete
 
 # 2. Generate the Azure deploy artifacts (Dockerfile + .dockerignore + deploy.toml stub)
-cargo pmcp deploy init --target azure-container-apps
+cargo pmcp deploy init --target-type azure-container-apps
 
 # 3. Authenticate (management-plane calls need a fresh interactive token)
 az login           # pick the target subscription if prompted
@@ -1347,7 +1347,7 @@ full option reference is [docs/commands/deploy.md](./docs/commands/deploy.md#goo
 ```bash
 cargo pmcp deploy init --target-type google-cloud-run   # deploy.toml, Dockerfile, .dockerignore, cloudbuild.yaml
 gcloud auth login && gcloud config set project my-project
-cargo pmcp deploy --target google-cloud-run
+cargo pmcp deploy --target-type google-cloud-run
 ```
 
 ### Where the image goes (`[gcp] repository`)

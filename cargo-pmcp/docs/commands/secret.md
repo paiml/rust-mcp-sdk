@@ -20,13 +20,22 @@ These options apply to all subcommands:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--target <PROVIDER>` | auto-detected | Target provider: `pmcp`, `aws`, `local` |
+| `--provider <PROVIDER>` | see below | Where secrets are stored: `pmcp`, `aws`, `local` |
+| `--target <NAME>` | active target | Environment whose secrets to manage. See [`configure`](configure.md) |
 | `--profile <NAME>` | - | Profile from `.pmcp/config.toml` |
 | `--server <ID>` | - | Server ID for namespacing secrets |
 | `--format <FMT>` | `text` | Output format: `text` or `json` |
 | `--quiet` | - | Suppress non-essential output |
 
-**Auto-detection priority:** pmcp.run auth > AWS credentials > local filesystem.
+**How the provider is chosen**, first match wins:
+
+1. `--provider`
+2. The profile's `provider`, then the top-level `provider`, in `.pmcp/config.toml`
+3. The type of the selected target: `pmcp` for `pmcp-run`, `aws` for `aws-lambda`
+4. Credentials found: a pmcp.run login, then AWS credentials, else `local`
+
+The `pmcp` provider always talks to the selected target's deployment, and names it before it
+starts.
 
 ## Subcommands
 
@@ -60,7 +69,7 @@ cargo pmcp secret list [OPTIONS]
 
 ```bash
 cargo pmcp secret list --server myserver
-cargo pmcp secret list --server myserver --target pmcp --format json
+cargo pmcp secret list --server myserver --target prod --format json
 ```
 
 ---

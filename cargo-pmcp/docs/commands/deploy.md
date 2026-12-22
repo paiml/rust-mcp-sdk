@@ -18,7 +18,8 @@ Deploy to AWS Lambda, Google Cloud Run, Cloudflare Workers, or pmcp.run. Include
 
 | Option | Description |
 |--------|-------------|
-| `--target <TARGET>` | Deployment target: `aws-lambda`, `cloudflare-workers`, `google-cloud-run`, `pmcp-run` |
+| `--target <NAME>` | Named target (environment) such as `dev` or `prod`. See [`configure`](configure.md) |
+| `--target-type <TYPE>` | Deployment backend: `aws-lambda`, `azure-container-apps`, `cloudflare-workers`, `google-cloud-run`, `pmcp-run`. Only needed when no target is selected and `.pmcp/deploy.toml` does not say |
 | `--shared-pool <POOL>` | Use shared OAuth pool for SSO (pmcp-run only) |
 | `--no-oauth` | Skip OAuth configuration during deployment |
 | `--regenerate-stack` (alias `--force`) | Overwrite a **hand-modified** `deploy/lib/stack.ts`. By default a hand-modified file is **preserved** (so an operator-curated stack is never silently clobbered); an unmodified scaffold is regenerated from the loaded config without this flag. See [Unmodified vs hand-modified `stack.ts`](#unmodified-vs-hand-modified-stackts). |
@@ -51,8 +52,8 @@ Deploy to AWS Lambda, Google Cloud Run, Cloudflare Workers, or pmcp.run. Include
 Build and deploy to the configured target.
 
 ```
-cargo pmcp deploy --target aws-lambda
-cargo pmcp deploy --target pmcp-run --shared-pool agent-framework
+cargo pmcp deploy --target-type aws-lambda
+cargo pmcp deploy --target-type pmcp-run --shared-pool agent-framework
 ```
 
 ### Flow
@@ -400,7 +401,7 @@ Before 0.28.0, the workspace template built every package except those a text se
 
 **`.dockerignore`.** The builder stage compiles from source, so the whole host `target/` is ignored (and each crate's `target/` for the multi-crate isolated layout), as are `.git/`, `**/node_modules/`, `deploy/`, `cdk.out/`, `.pmcp/` and `.env` files. Paths `cargo build` reads stay in the build context: `tests/` and `benches/` (a declared `[[test]]` or `[[bench]]` whose file is missing fails the build), `README.md` (`#![doc = include_str!("../README.md")]`) and `vendor/` (a `.cargo/config.toml` source replacement). Before 0.28.0 only some `target/release` subdirectories were ignored, and a field report's build context carried 899 MB of host binaries.
 
-**Absolute path dependencies.** `cargo pmcp deploy --target google-cloud-run` refuses to build when a dependency the build loads has an absolute `path`, because that path does not exist inside the Docker build context. The check parses the manifests: `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, the same tables under `[target.<cfg>]`, `[patch.<source>]`, `[replace]` and `[workspace.dependencies]`. It reads the root (or `[layout]` primary) manifest, the workspace members, and the crates that relative path dependencies inside the project point at. Comments are not dependencies, so a commented-out `[patch]` line no longer blocks the deploy. The error names each manifest and dependency:
+**Absolute path dependencies.** `cargo pmcp deploy --target-type google-cloud-run` refuses to build when a dependency the build loads has an absolute `path`, because that path does not exist inside the Docker build context. The check parses the manifests: `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, the same tables under `[target.<cfg>]`, `[patch.<source>]`, `[replace]` and `[workspace.dependencies]`. It reads the root (or `[layout]` primary) manifest, the workspace members, and the crates that relative path dependencies inside the project point at. Comments are not dependencies, so a commented-out `[patch]` line no longer blocks the deploy. The error names each manifest and dependency:
 
 ```
 Cannot deploy: these path dependencies are absolute, so they do not exist inside the Docker build context:
@@ -411,16 +412,16 @@ Cannot deploy: these path dependencies are absolute, so they do not exist inside
 
 ```bash
 # AWS Lambda with OAuth
-cargo pmcp deploy init --target aws-lambda --oauth cognito
+cargo pmcp deploy init --target-type aws-lambda --oauth cognito
 
 # Without OAuth (add later)
-cargo pmcp deploy init --target aws-lambda
+cargo pmcp deploy init --target-type aws-lambda
 
 # Google Cloud Run (in us-central1 unless --region says otherwise)
-cargo pmcp deploy init --target google-cloud-run
+cargo pmcp deploy init --target-type google-cloud-run
 
 # Rename the server of an existing deployment config (everything else is kept)
-cargo pmcp deploy init --target aws-lambda --name acme-forecast
+cargo pmcp deploy init --target-type aws-lambda --name acme-forecast
 ```
 
 ---
@@ -555,11 +556,14 @@ cargo pmcp deploy outputs [OPTIONS]
 ## deploy login / logout
 
 ```
-cargo pmcp deploy login
-cargo pmcp deploy logout
+cargo pmcp deploy login [--target <NAME>]
+cargo pmcp deploy logout [--target <NAME>]
 ```
 
-Authenticate or deauthenticate with the deployment target.
+Log in to or out of a pmcp.run target. Each target keeps its own login under `~/.pmcp/sessions/`,
+so logging in to `prod` leaves the `dev` login in place. Both work from any directory.
+
+Logins made with `cargo-pmcp` 0.31 or earlier are not used; log in once per target.
 
 ---
 
@@ -612,10 +616,10 @@ cargo pmcp deploy status <OPERATION_ID>
 
 ```bash
 # 1. Initialize for AWS Lambda with OAuth
-cargo pmcp deploy init --target aws-lambda --oauth cognito --region us-east-1
+cargo pmcp deploy init --target-type aws-lambda --oauth cognito --region us-east-1
 
 # 2. Deploy
-cargo pmcp deploy --target aws-lambda
+cargo pmcp deploy --target-type aws-lambda
 
 # 3. Test the deployment
 cargo pmcp deploy test --verbose

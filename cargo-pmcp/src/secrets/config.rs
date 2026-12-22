@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use super::error::{SecretError, SecretResult};
 
-/// Target provider for secret operations.
+/// Which provider stores the secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum SecretTarget {
+pub enum SecretProviderKind {
     /// pmcp.run managed platform (enterprise)
     Pmcp,
     /// AWS Secrets Manager
@@ -22,32 +22,32 @@ pub enum SecretTarget {
     Local,
 }
 
-impl std::str::FromStr for SecretTarget {
+impl std::str::FromStr for SecretProviderKind {
     type Err = SecretError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
-            "pmcp" | "pmcp-run" | "pmcp.run" => Ok(SecretTarget::Pmcp),
-            "aws" | "aws-secrets-manager" => Ok(SecretTarget::Aws),
-            "gcp" | "google" | "gcp-secret-manager" => Ok(SecretTarget::Gcp),
-            "cloudflare" | "cf" => Ok(SecretTarget::Cloudflare),
-            "local" | "file" | "filesystem" => Ok(SecretTarget::Local),
+            "pmcp" | "pmcp-run" | "pmcp.run" => Ok(SecretProviderKind::Pmcp),
+            "aws" | "aws-secrets-manager" => Ok(SecretProviderKind::Aws),
+            "gcp" | "google" | "gcp-secret-manager" => Ok(SecretProviderKind::Gcp),
+            "cloudflare" | "cf" => Ok(SecretProviderKind::Cloudflare),
+            "local" | "file" | "filesystem" => Ok(SecretProviderKind::Local),
             _ => Err(SecretError::ConfigError(format!(
-                "Unknown secret target: {}. Valid targets: pmcp, aws, gcp, cloudflare, local",
+                "Unknown secret provider: {}. Valid providers: pmcp, aws, gcp, cloudflare, local",
                 s
             ))),
         }
     }
 }
 
-impl std::fmt::Display for SecretTarget {
+impl std::fmt::Display for SecretProviderKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SecretTarget::Pmcp => write!(f, "pmcp"),
-            SecretTarget::Aws => write!(f, "aws"),
-            SecretTarget::Gcp => write!(f, "gcp"),
-            SecretTarget::Cloudflare => write!(f, "cloudflare"),
-            SecretTarget::Local => write!(f, "local"),
+            SecretProviderKind::Pmcp => write!(f, "pmcp"),
+            SecretProviderKind::Aws => write!(f, "aws"),
+            SecretProviderKind::Gcp => write!(f, "gcp"),
+            SecretProviderKind::Cloudflare => write!(f, "cloudflare"),
+            SecretProviderKind::Local => write!(f, "local"),
         }
     }
 }
@@ -66,9 +66,6 @@ pub struct LocalProviderConfig {
 /// Configuration for the pmcp.run secrets provider.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PmcpProviderConfig {
-    /// GraphQL API URL (default: https://api.pmcp.run/graphql)
-    #[serde(default)]
-    pub api_url: Option<String>,
     /// Organization ID (DEPRECATED: no longer needed, derived from server ID)
     #[serde(default)]
     #[allow(dead_code)]
@@ -135,8 +132,8 @@ impl Default for SecurityConfig {
 /// Profile for different environments.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SecretsProfile {
-    /// Target provider for this profile
-    pub target: Option<String>,
+    /// Provider for this profile
+    pub provider: Option<String>,
     /// Organization ID (for pmcp)
     pub org_id: Option<String>,
     /// Provider-specific overrides
@@ -147,9 +144,9 @@ pub struct SecretsProfile {
 /// Main secrets configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SecretsConfig {
-    /// Default target provider
+    /// Default provider
     #[serde(default)]
-    pub target: Option<String>,
+    pub provider: Option<String>,
     /// Default organization ID
     #[serde(default)]
     pub org_id: Option<String>,
@@ -176,32 +173,44 @@ impl SecretsConfig {
         let content = std::fs::read_to_string(&config_path)
             .map_err(|e| SecretError::ConfigError(format!("Failed to read config file: {}", e)))?;
 
-        toml::from_str(&content)
-            .map_err(|e| SecretError::ConfigError(format!("Failed to parse config file: {}", e)))
+        Self::parse(&content)
+            .map_err(|e| SecretError::ConfigError(format!("{}: {e}", config_path.display())))
     }
 
-    /// Get the target for the current context.
-    pub fn get_target(&self, profile: Option<&str>) -> SecretTarget {
-        // Check profile first
-        if let Some(profile_name) = profile {
-            if let Some(profile) = self.profiles.get(profile_name) {
-                if let Some(target_str) = &profile.target {
-                    if let Ok(target) = target_str.parse() {
-                        return target;
-                    }
-                }
-            }
-        }
+    fn parse(content: &str) -> Result<Self, String> {
+        let raw: toml::Table =
+            toml::from_str(content).map_err(|e| format!("failed to parse: {e}"))?;
+        refuse_retired_keys(&raw)?;
+        raw.try_into().map_err(|e| format!("failed to parse: {e}"))
+    }
 
-        // Then check default target
-        if let Some(target_str) = &self.target {
-            if let Ok(target) = target_str.parse() {
-                return target;
-            }
-        }
-
-        // Default to local
-        SecretTarget::Local
+    /// The provider this file names: the profile's, else the default.
+    ///
+    /// # Errors
+    ///
+    /// When `profile` is not defined, or a named provider does not exist. A typo
+    /// must not send a secret to another store.
+    pub fn configured_provider(
+        &self,
+        profile: Option<&str>,
+    ) -> SecretResult<Option<SecretProviderKind>> {
+        let from_profile = match profile {
+            Some(name) => self
+                .profiles
+                .get(name)
+                .ok_or_else(|| {
+                    SecretError::ConfigError(format!(
+                        "Profile '{name}' is not defined in .pmcp/config.toml"
+                    ))
+                })?
+                .provider
+                .as_deref(),
+            None => None,
+        };
+        from_profile
+            .or(self.provider.as_deref())
+            .map(str::parse)
+            .transpose()
     }
 
     /// Get the secrets directory for local provider.
@@ -214,34 +223,54 @@ impl SecretsConfig {
     }
 }
 
-/// Detect the best target based on available credentials.
-pub fn detect_target() -> SecretTarget {
-    // Check for pmcp.run OAuth token
-    if has_pmcp_credentials() {
-        return SecretTarget::Pmcp;
+/// Refuse keys that used to choose a provider or an endpoint here. Ignoring them
+/// would silently send secrets somewhere else than the file says.
+fn refuse_retired_keys(raw: &toml::Table) -> Result<(), String> {
+    let renamed = |place: &str| Err(format!("`target` {place} is now called `provider`"));
+    if raw.contains_key("target") {
+        return renamed("at the top level");
     }
-
-    // Check for AWS credentials
-    if has_aws_credentials() {
-        return SecretTarget::Aws;
-    }
-
-    // Default to local
-    SecretTarget::Local
-}
-
-fn has_pmcp_credentials() -> bool {
-    // Check for stored OAuth token
-    let home = dirs::home_dir();
-    if let Some(home) = home {
-        let token_path = home.join(".pmcp").join("tokens.json");
-        if token_path.exists() {
-            return true;
+    let profiles = raw.get("profiles").and_then(toml::Value::as_table);
+    for (name, profile) in profiles.into_iter().flatten() {
+        if profile.get("target").is_some() {
+            return renamed(&format!("in [profiles.{name}]"));
         }
     }
+    let api_url = raw
+        .get("providers")
+        .and_then(|p| p.get("pmcp"))
+        .and_then(|p| p.get("api_url"));
+    if api_url.is_some() {
+        return Err(
+            "`api_url` in [providers.pmcp] is no longer read. The endpoint comes from the \
+             selected target: add one with `cargo pmcp configure add <name> --type pmcp-run \
+             --api-url <url>` and remove this key"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
 
-    // Check environment variable
-    std::env::var("PMCP_ACCESS_TOKEN").is_ok()
+/// Guess the provider from available credentials.
+pub fn detect_provider() -> SecretProviderKind {
+    if has_pmcp_credentials() {
+        return SecretProviderKind::Pmcp;
+    }
+    if has_aws_credentials() {
+        return SecretProviderKind::Aws;
+    }
+    SecretProviderKind::Local
+}
+
+/// A stored pmcp.run login, or a token in the environment.
+fn has_pmcp_credentials() -> bool {
+    let stored = dirs::home_dir()
+        .and_then(|home| std::fs::read_dir(home.join(".pmcp").join("sessions")).ok())
+        .is_some_and(|mut files| {
+            files.any(|f| f.is_ok_and(|f| f.path().extension().is_some_and(|e| e == "toml")))
+        });
+    let set = |key| std::env::var(key).is_ok_and(|v| !v.trim().is_empty());
+    stored || set("PMCP_ACCESS_TOKEN") || (set("PMCP_CLIENT_ID") && set("PMCP_CLIENT_SECRET"))
 }
 
 fn has_aws_credentials() -> bool {
@@ -261,24 +290,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_secret_target_parse() {
-        assert_eq!("pmcp".parse::<SecretTarget>().unwrap(), SecretTarget::Pmcp);
+    fn test_secret_provider_parse() {
         assert_eq!(
-            "pmcp-run".parse::<SecretTarget>().unwrap(),
-            SecretTarget::Pmcp
+            "pmcp".parse::<SecretProviderKind>().unwrap(),
+            SecretProviderKind::Pmcp
         );
-        assert_eq!("aws".parse::<SecretTarget>().unwrap(), SecretTarget::Aws);
         assert_eq!(
-            "local".parse::<SecretTarget>().unwrap(),
-            SecretTarget::Local
+            "pmcp-run".parse::<SecretProviderKind>().unwrap(),
+            SecretProviderKind::Pmcp
+        );
+        assert_eq!(
+            "aws".parse::<SecretProviderKind>().unwrap(),
+            SecretProviderKind::Aws
+        );
+        assert_eq!(
+            "local".parse::<SecretProviderKind>().unwrap(),
+            SecretProviderKind::Local
         );
     }
 
     #[test]
-    fn test_secret_target_display() {
-        assert_eq!(SecretTarget::Pmcp.to_string(), "pmcp");
-        assert_eq!(SecretTarget::Aws.to_string(), "aws");
-        assert_eq!(SecretTarget::Local.to_string(), "local");
+    fn test_secret_provider_display() {
+        assert_eq!(SecretProviderKind::Pmcp.to_string(), "pmcp");
+        assert_eq!(SecretProviderKind::Aws.to_string(), "aws");
+        assert_eq!(SecretProviderKind::Local.to_string(), "local");
+    }
+
+    #[test]
+    fn retired_keys_are_refused_with_the_replacement() {
+        for (text, expected) in [
+            ("target = \"pmcp\"", "`provider`"),
+            ("[profiles.ci]\ntarget = \"aws\"", "[profiles.ci]"),
+            ("[providers.pmcp]\napi_url = \"https://x\"", "configure add"),
+        ] {
+            let err = SecretsConfig::parse(text).unwrap_err();
+            assert!(err.contains(expected), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_profile_wins_and_unknown_names_are_errors() {
+        let config = SecretsConfig::parse(
+            "provider = \"local\"\n[profiles.ci]\nprovider = \"aws\"\n[profiles.plain]\n",
+        )
+        .unwrap();
+        let provider = |profile| config.configured_provider(profile).unwrap();
+        assert_eq!(provider(None), Some(SecretProviderKind::Local));
+        assert_eq!(provider(Some("ci")), Some(SecretProviderKind::Aws));
+        assert_eq!(provider(Some("plain")), Some(SecretProviderKind::Local));
+        assert!(config.configured_provider(Some("missing")).is_err());
+        let typo = SecretsConfig::parse("provider = \"pcmp\"").unwrap();
+        assert!(typo.configured_provider(None).is_err());
     }
 
     #[test]

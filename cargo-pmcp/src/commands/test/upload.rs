@@ -5,7 +5,7 @@ use colored::Colorize;
 use std::path::PathBuf;
 
 use crate::commands::GlobalFlags;
-use crate::deployment::targets::pmcp_run::{auth, graphql};
+use crate::deployment::targets::pmcp_run::{graphql, session::Session};
 
 use super::visual_run::has_visual_name;
 
@@ -17,20 +17,6 @@ pub async fn execute(
     description: Option<String>,
     global_flags: &GlobalFlags,
 ) -> Result<()> {
-    // Phase 77 banner — emit before any AWS/pmcp.run upload call. Idempotent (OnceLock-guarded).
-    let project_root =
-        crate::commands::configure::workspace::find_workspace_root().unwrap_or_else(|_| {
-            std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-        });
-    if let Ok(Some(resolved)) =
-        crate::commands::configure::resolver::resolve_target(None, None, &project_root, None)
-    {
-        let _ = crate::commands::configure::banner::emit_resolved_banner_once(
-            &resolved,
-            global_flags.quiet,
-        );
-    }
-
     if global_flags.should_output() {
         println!(
             "\n{}",
@@ -47,7 +33,7 @@ pub async fn execute(
     let scenario_files = select_uploads(paths, global_flags)?;
 
     // Get credentials
-    let credentials = auth::get_credentials().await?;
+    let session = global_flags.pmcp_session().await?;
 
     if global_flags.should_output() {
         println!(
@@ -71,7 +57,7 @@ pub async fn execute(
         }
 
         if upload_one_scenario(
-            &credentials.access_token,
+            &session,
             &server_id,
             &scenario_name,
             description.as_deref(),
@@ -234,7 +220,7 @@ fn file_stem_or_unnamed(path: &std::path::Path) -> String {
 /// Read, call graphql::upload_test_scenario, and log success/failure. Returns
 /// true on success.
 async fn upload_one_scenario(
-    access_token: &str,
+    session: &Session,
     server_id: &str,
     scenario_name: &str,
     description: Option<&str>,
@@ -251,7 +237,7 @@ async fn upload_one_scenario(
     };
 
     match graphql::upload_test_scenario(
-        access_token,
+        session,
         server_id,
         scenario_name,
         description,

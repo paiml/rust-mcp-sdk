@@ -199,7 +199,7 @@ fn next_steps_text(kept: &[&str], config: &DeployConfig) -> String {
          \x20     and any [environment] keys your server requires\n\
          \x20  2. Authenticate: gcloud auth login\n\
          \x20  3. Set project: gcloud config set project PROJECT_ID\n\
-         \x20  4. Deploy: cargo pmcp deploy --target google-cloud-run\n\
+         \x20  4. Deploy: cargo pmcp deploy --target-type google-cloud-run\n\
          \n💡 Files:\n\
          \x20  • .pmcp/deploy.toml - IaC source of truth\n\
          \x20  • Dockerfile - Multi-stage Rust build of [server] binary\n\

@@ -1,8 +1,9 @@
 //! `cargo pmcp configure use <name>` — set the active target for the current workspace.
 //!
-//! Writes `<name>\n` to `<workspace_root>/.pmcp/active-target` (single-line plain text).
-//! Errors if `<name>` is not present in `~/.pmcp/config.toml` (so a typo is caught now,
-//! not at deploy time).
+//! Writes `<name>\n` to `.pmcp/active-target` (single-line plain text) beside the
+//! project's `targets.toml`, or in the workspace root when there is no project file.
+//! Errors if `<name>` is not defined in the settings file that applies here (so a typo
+//! is caught now, not at deploy time).
 //!
 //! Implements REQ-77-03 (workspace marker file, permissive read / strict write).
 //! See also `read_active_marker` (consumed by Plan 77-05 resolver).
@@ -10,39 +11,45 @@
 use anyhow::{bail, Context, Result};
 use clap::Args;
 
-use crate::commands::configure::config::{default_user_config_path, TargetConfigV1};
-use crate::commands::configure::name_validation::validate_target_name;
-use crate::commands::configure::workspace::find_workspace_root;
+use crate::commands::configure::name_validation::{is_target_type, validate_target_name};
+use crate::commands::configure::resolver::{describe, rename_hint, TargetSource, PMCP_RUN};
+use crate::commands::configure::settings::TargetSettings;
 use crate::commands::GlobalFlags;
+use crate::deployment::targets::pmcp_run::session::LoginState;
 
 /// Arguments for `cargo pmcp configure use`.
 #[derive(Debug, Args)]
 pub struct UseArgs {
-    /// Name of the target to activate (must exist in ~/.pmcp/config.toml).
+    /// Name of the target to activate (as shown by `configure list`).
     pub name: String,
 }
 
-/// Activate a named target by writing `<name>\n` to `<workspace_root>/.pmcp/active-target`.
+/// Activate a named target by writing `<name>\n` to `.pmcp/active-target`.
 ///
-/// Errors if the name is not defined in `~/.pmcp/config.toml`. Idempotent —
+/// Errors if the name is not defined in the settings file that applies here. Idempotent —
 /// running twice with the same name is a no-op (the file is rewritten with the
 /// same contents). When overwriting a different target, emits a stderr "switching"
 /// note unless `--quiet` (GEM-2 fix per 77-REVIEWS.md).
 pub fn execute(args: UseArgs, gf: &GlobalFlags) -> Result<()> {
     validate_target_name(&args.name)?;
 
-    let cfg_path = default_user_config_path();
-    let cfg = TargetConfigV1::read(&cfg_path)?;
-    if !cfg.targets.contains_key(&args.name) {
+    let settings = TargetSettings::load()?;
+    if !settings.config.targets.contains_key(&args.name) {
         bail!(
             "target '{}' not found in {} — run `cargo pmcp configure add {}`",
             args.name,
-            cfg_path.display(),
+            settings.origin,
             args.name
         );
     }
+    if is_target_type(&args.name) {
+        bail!(rename_hint(&args.name));
+    }
 
-    let workspace_root = find_workspace_root()?;
+    let workspace_root = settings
+        .marker_root
+        .clone()
+        .context("no project here: neither .pmcp/targets.toml nor Cargo.toml was found")?;
     let pmcp_dir = workspace_root.join(".pmcp");
     std::fs::create_dir_all(&pmcp_dir)
         .with_context(|| format!("failed to create {}", pmcp_dir.display()))?;
@@ -66,18 +73,27 @@ pub fn execute(args: UseArgs, gf: &GlobalFlags) -> Result<()> {
     std::fs::write(&marker, format!("{}\n", args.name))
         .with_context(|| format!("failed to write {}", marker.display()))?;
 
-    // A new/!changed target can point at a DIFFERENT deployment, and the discovery
-    // cache (~/.pmcp/pmcp-run-config.json) is keyed by api_url, so a stale entry for
-    // the previous target would otherwise survive until its 1-hour TTL. Best-effort:
-    // failing to clear a cache must not fail the command — the worst case is one
-    // stale lookup, which the retry in pmcp_run::graphql also covers.
-    let _ = crate::deployment::targets::pmcp_run::auth::clear_config_cache();
-
     eprintln!(
         "✓ active target for {} is now '{}'",
         workspace_root.display(),
         args.name
     );
+    note_missing_login(&args.name, &settings)?;
+    Ok(())
+}
+
+/// Say so when the chosen pmcp.run deployment has no usable login yet.
+fn note_missing_login(name: &str, settings: &TargetSettings) -> Result<()> {
+    let target = describe(name, TargetSource::WorkspaceMarker, settings, None)?;
+    if target.kind != PMCP_RUN {
+        return Ok(());
+    }
+    if let Ok(deployment) = target.deployment() {
+        let state = deployment.login_state();
+        if state != LoginState::LoggedIn {
+            eprintln!("  {state}; run `{}`", deployment.command("deploy login"));
+        }
+    }
     Ok(())
 }
 
@@ -107,7 +123,8 @@ pub fn read_active_marker(workspace_root: &std::path::Path) -> Result<Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::configure::config::{PmcpRunEntry, TargetEntry};
+    use crate::commands::configure::config::{PmcpRunEntry, TargetConfigV1, TargetEntry};
+    use crate::commands::configure::test_env::Sandbox;
     use serial_test::serial;
 
     /// Run `f` with HOME and CWD overridden to fresh tempdirs (with a Cargo.toml in CWD
@@ -173,6 +190,37 @@ mod tests {
             let body = std::fs::read_to_string(ws.join(".pmcp").join("active-target")).unwrap();
             assert_eq!(body, "dev\n");
         });
+    }
+
+    #[test]
+    #[serial]
+    fn use_writes_the_marker_beside_the_project_file() {
+        let sb = Sandbox::new();
+        sb.write_global(&[("global-only", "https://g.example.com")]);
+        sb.write_project(&[("dev", "https://dev.example.com")]);
+        let nested = sb.workspace().join("servers/one");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("Cargo.toml"), "").unwrap();
+        std::env::set_current_dir(&nested).unwrap();
+
+        let run = |name: &str| execute(UseArgs { name: name.into() }, &GlobalFlags::default());
+        run("dev").unwrap();
+        assert!(sb.workspace().join(".pmcp/active-target").exists());
+        assert!(!nested.join(".pmcp").exists());
+        let err = run("global-only").unwrap_err().to_string();
+        assert!(err.contains("targets.toml"), "got: {err}");
+    }
+
+    #[test]
+    #[serial]
+    fn use_refuses_a_reserved_name() {
+        let sb = Sandbox::new();
+        sb.write_global(&[("pmcp-run", "https://dev.example.com")]);
+        let args = UseArgs {
+            name: "pmcp-run".into(),
+        };
+        let err = execute(args, &GlobalFlags::default()).unwrap_err();
+        assert!(err.to_string().contains("reserved"), "got: {err}");
     }
 
     #[test]

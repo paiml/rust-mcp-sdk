@@ -17,18 +17,18 @@ pmcp.run provides:
 ### 1. Login (First Time Only)
 
 ```bash
-cargo pmcp deploy login --target pmcp-run
+cargo pmcp deploy login
 ```
 
 This will:
 1. Start a local callback server on port 8787
 2. Open your browser for OAuth authentication
-3. Save credentials to `~/.pmcp/credentials.toml`
+3. Save the login for this target under `~/.pmcp/sessions/`
 
 ### 2. Deploy Your Server
 
 ```bash
-cargo pmcp deploy --target pmcp-run
+cargo pmcp deploy --target-type pmcp-run
 ```
 
 Your MCP server will be deployed and you'll receive a public URL like:
@@ -43,7 +43,7 @@ https://your-server.pmcp.run
 The login command uses OAuth 2.0 with PKCE (Proof Key for Code Exchange) for secure authentication:
 
 ```bash
-cargo pmcp deploy login --target pmcp-run
+cargo pmcp deploy login
 ```
 
 **What happens:**
@@ -51,7 +51,7 @@ cargo pmcp deploy login --target pmcp-run
 2. Opens browser to AWS Cognito authorization page
 3. After you authenticate, redirects to `http://localhost:8787` with auth code
 4. Exchanges auth code for access token, refresh token, and ID token
-5. Saves credentials to `~/.pmcp/credentials.toml`
+5. Saves the login in this target's own file under `~/.pmcp/sessions/`
 
 **Credentials include:**
 - `access_token` - Used for API requests (expires in 1 hour)
@@ -66,7 +66,7 @@ Access tokens expire after 1 hour. The CLI automatically refreshes them using th
 If refresh fails, simply login again:
 
 ```bash
-cargo pmcp deploy login --target pmcp-run
+cargo pmcp deploy login
 ```
 
 ### Logout
@@ -74,52 +74,37 @@ cargo pmcp deploy login --target pmcp-run
 Remove stored credentials:
 
 ```bash
-cargo pmcp deploy logout --target pmcp-run
+cargo pmcp deploy logout
 ```
 
-This removes the `pmcp-run` section from `~/.pmcp/credentials.toml`.
+This removes only the selected target's login.
 
 ## Environment Variables
 
-All environment variables are **optional** - defaults are configured for production pmcp.run.
-
-### Authentication
-
-#### `PMCP_RUN_COGNITO_DOMAIN`
-- **Purpose**: AWS Cognito domain for OAuth authentication
-- **Default**: `4f40d547593aca2fc5dd.auth.us-west-2.amazoncognito.com`
-- **When to set**: Testing against staging/dev environment
+All are **optional**. To use an environment other than the public service, define a target instead:
 
 ```bash
-export PMCP_RUN_COGNITO_DOMAIN="your-cognito-domain.auth.region.amazoncognito.com"
+cargo pmcp configure add dev --type pmcp-run --api-url https://dev.example.com
+cargo pmcp deploy login --target dev
 ```
 
-#### `PMCP_RUN_COGNITO_CLIENT_ID`
-- **Purpose**: AWS Cognito client ID for OAuth
-- **Default**: `3nbmeos20h8o3vsj0demc191et`
-- **When to set**: Testing against staging/dev environment
+The CLI discovers the GraphQL endpoint and OAuth client from
+`<api_url>/.well-known/pmcp-config`. These variables override single values, and only when **no
+target is selected**; with a target selected, a different value is refused.
 
-```bash
-export PMCP_RUN_COGNITO_CLIENT_ID="your-client-id"
-```
-
-### GraphQL API
-
-#### `PMCP_RUN_GRAPHQL_URL`
-- **Purpose**: GraphQL API endpoint for deployment operations
-- **Default**: `https://noet4bfxcfdptmhw6tmirhtycm.appsync-api.us-west-2.amazonaws.com/graphql`
-- **When to set**: Testing against staging/dev environment
-
-```bash
-export PMCP_RUN_GRAPHQL_URL="https://your-api.appsync-api.region.amazonaws.com/graphql"
-```
+| Variable | Overrides |
+|----------|-----------|
+| `PMCP_API_URL` (or `PMCP_RUN_API_URL`) | Base URL |
+| `PMCP_RUN_GRAPHQL_URL` | GraphQL endpoint |
+| `PMCP_RUN_COGNITO_DOMAIN` | OAuth domain |
+| `PMCP_RUN_COGNITO_CLIENT_ID` | OAuth client ID |
 
 ## Deployment Commands
 
 ### Initialize Deployment Configuration
 
 ```bash
-cargo pmcp deploy init --target pmcp-run
+cargo pmcp deploy init --target-type pmcp-run
 ```
 
 Creates deployment configuration files in `deploy/` directory.
@@ -127,7 +112,7 @@ Creates deployment configuration files in `deploy/` directory.
 ### Deploy
 
 ```bash
-cargo pmcp deploy --target pmcp-run
+cargo pmcp deploy --target-type pmcp-run
 ```
 
 **What happens:**
@@ -139,7 +124,7 @@ cargo pmcp deploy --target pmcp-run
 ### View Deployment Outputs
 
 ```bash
-cargo pmcp deploy outputs --target pmcp-run
+cargo pmcp deploy outputs --target-type pmcp-run
 ```
 
 Shows:
@@ -151,7 +136,7 @@ Shows:
 ### Destroy Deployment
 
 ```bash
-cargo pmcp deploy destroy --target pmcp-run
+cargo pmcp deploy destroy --target-type pmcp-run
 ```
 
 Removes all AWS resources for your deployment.
@@ -159,7 +144,7 @@ Removes all AWS resources for your deployment.
 ### View Logs (Coming Soon)
 
 ```bash
-cargo pmcp deploy logs --target pmcp-run
+cargo pmcp deploy logs --target-type pmcp-run
 ```
 
 Currently redirects to https://pmcp.run/dashboard
@@ -197,7 +182,7 @@ pmcp.run deploys your MCP server using:
 
 **Solution**: Login first
 ```bash
-cargo pmcp deploy login --target pmcp-run
+cargo pmcp deploy login
 ```
 
 ### Token Refresh Failed
@@ -208,7 +193,7 @@ cargo pmcp deploy login --target pmcp-run
 
 **Solution**: Login again
 ```bash
-cargo pmcp deploy login --target pmcp-run
+cargo pmcp deploy login
 ```
 
 ### Port 8787 Already in Use
@@ -245,33 +230,17 @@ pmcp.run uses OAuth 2.0 Authorization Code flow with PKCE:
 - ✅ No client secret (public client)
 - ✅ PKCE prevents authorization code interception
 - ✅ Scopes: `openid`, `email`, `profile`
-- ✅ Tokens stored locally in `~/.pmcp/credentials.toml`
+- ✅ Tokens stored locally under `~/.pmcp/sessions/`, one file per target
 
 ### Credentials Storage
 
-Credentials are stored in:
-```
-~/.pmcp/credentials.toml
-```
-
-**Format:**
-```toml
-[pmcp-run]
-access_token = "..."
-refresh_token = "..."
-id_token = "..."
-expires_at = "2024-11-24T12:00:00+00:00"
-```
-
-**Permissions**:
-- File is created with user-only read/write permissions
-- Never commit credentials to git
-- Add `~/.pmcp/` to `.gitignore`
+Each target has its own file, `~/.pmcp/sessions/<host>-<hash>.toml`, readable by you only. It holds
+the target's `api_url`, its OAuth client and the tokens. Never commit or share it.
 
 ### GraphQL API
 
 All GraphQL requests include:
-- `Authorization: Bearer <access_token>` header
+- `Authorization: <access_token>` header
 - Cognito validates JWT signature and claims
 - API rejects expired or invalid tokens
 
@@ -280,7 +249,7 @@ All GraphQL requests include:
 ### Deploy with Custom Name
 
 ```bash
-cargo pmcp deploy --target pmcp-run
+cargo pmcp deploy --target-type pmcp-run
 ```
 
 By default, uses the server name from `Cargo.toml`.
@@ -288,7 +257,7 @@ By default, uses the server name from `Cargo.toml`.
 ### Check Prerequisites
 
 ```bash
-cargo pmcp deploy init --target pmcp-run
+cargo pmcp deploy init --target-type pmcp-run
 ```
 
 Verifies:
@@ -296,31 +265,20 @@ Verifies:
 - ✅ aws-cdk installed
 - ✅ pmcp.run authentication
 
-### View Current Credentials
+### See Which Targets Have a Login
 
 ```bash
-cat ~/.pmcp/credentials.toml
-```
-
-### Logout from All Targets
-
-```bash
-rm ~/.pmcp/credentials.toml
+cargo pmcp configure list
 ```
 
 ## Development
 
 ### Testing Against Staging
 
-Set environment variables to point to staging environment:
-
 ```bash
-export PMCP_RUN_COGNITO_DOMAIN="staging-cognito.auth.us-west-2.amazoncognito.com"
-export PMCP_RUN_COGNITO_CLIENT_ID="staging-client-id"
-export PMCP_RUN_GRAPHQL_URL="https://staging-api.appsync-api.us-west-2.amazonaws.com/graphql"
-
-cargo pmcp deploy login --target pmcp-run
-cargo pmcp deploy --target pmcp-run
+cargo pmcp configure add staging --type pmcp-run --api-url https://staging.example.com
+cargo pmcp deploy login --target staging
+cargo pmcp deploy --target staging
 ```
 
 ### Running Your Own Instance

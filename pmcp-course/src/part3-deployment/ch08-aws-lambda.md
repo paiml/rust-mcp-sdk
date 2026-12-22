@@ -102,7 +102,7 @@ The Lambda Web Adapter:
 
 ```bash
 # From your MCP server project directory
-cargo pmcp deploy init --target aws-lambda
+cargo pmcp deploy init --target-type aws-lambda
 ```
 
 This creates the `.pmcp/` deployment directory:
@@ -623,7 +623,7 @@ AWS Lambda deployment with PMCP provides:
 
 Key commands:
 ```bash
-cargo pmcp deploy init --target aws-lambda  # Initialize
+cargo pmcp deploy init --target-type aws-lambda  # Initialize
 cargo pmcp deploy                           # Deploy
 cargo pmcp deploy outputs                   # Get API URL
 cargo pmcp deploy logs --tail               # View logs

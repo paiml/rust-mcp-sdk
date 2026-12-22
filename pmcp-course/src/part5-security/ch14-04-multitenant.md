@@ -30,7 +30,7 @@ If you do need multi-tenancy, `cargo pmcp` provides configuration support:
 
 ```bash
 # Initialize with multi-tenant support
-cargo pmcp deploy init --target pmcp-run --oauth auth0 --multi-tenant
+cargo pmcp deploy init --target-type pmcp-run --oauth auth0 --multi-tenant
 
 # This creates/updates .pmcp/deploy.toml with:
 ```

@@ -5,7 +5,7 @@
 //! via the pmcp.run platform.
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::secrets::error::{SecretError, SecretResult};
 use crate::secrets::provider::{
@@ -14,7 +14,8 @@ use crate::secrets::provider::{
 };
 use crate::secrets::value::{SecretEntry, SecretMetadata, SecretValue};
 
-use crate::deployment::targets::pmcp_run::auth::{load_cached_config, DEFAULT_GRAPHQL_URL};
+use crate::deployment::targets::pmcp_run::graphql;
+use crate::deployment::targets::pmcp_run::session::{Deployment, Session};
 
 /// pmcp.run secret provider.
 ///
@@ -22,131 +23,80 @@ use crate::deployment::targets::pmcp_run::auth::{load_cached_config, DEFAULT_GRA
 /// Secrets are namespaced by server ID: `{server-id}/{SECRET_NAME}`.
 /// The organization is derived server-side from the server record.
 pub struct PmcpRunSecretProvider {
-    api_url: String,
+    deployment: Option<Deployment>,
+    session: tokio::sync::OnceCell<Session>,
 }
 
 impl PmcpRunSecretProvider {
-    /// Create a new pmcp.run secret provider.
-    ///
-    /// Note: Organization ID is not required - the backend derives it from the server ID.
-    pub fn new(api_url: Option<String>) -> Self {
+    /// Create a provider for `deployment`. Without one, every operation fails
+    /// before any request is made.
+    pub fn new(deployment: Option<Deployment>) -> Self {
         Self {
-            api_url: api_url.unwrap_or_else(|| {
-                // Priority: env var > discovery cache > default
-                std::env::var("PMCP_RUN_GRAPHQL_URL")
-                    .ok()
-                    .or_else(|| load_cached_config().and_then(|c| c.graphql_url))
-                    .unwrap_or_else(|| DEFAULT_GRAPHQL_URL.to_string())
-            }),
+            deployment,
+            session: tokio::sync::OnceCell::new(),
         }
     }
 
-    /// Get the access token for authentication.
-    async fn get_access_token(&self) -> SecretResult<String> {
-        // Try to get from environment first
-        if let Ok(token) = std::env::var("PMCP_ACCESS_TOKEN") {
-            return Ok(token);
-        }
-
-        // Try to load from stored credentials
-        use crate::deployment::targets::pmcp_run::auth;
-        let credentials =
-            auth::get_credentials()
-                .await
-                .map_err(|e| SecretError::AuthenticationFailed {
+    /// The session, authenticated on first use.
+    async fn session(&self) -> SecretResult<&Session> {
+        let deployment =
+            self.deployment
+                .as_ref()
+                .ok_or_else(|| SecretError::ProviderNotAvailable {
                     provider: "pmcp".to_string(),
-                    message: e.to_string(),
+                    reason: "no pmcp.run target is selected".to_string(),
                 })?;
-
-        Ok(credentials.access_token)
+        self.session
+            .get_or_try_init(|| deployment.session())
+            .await
+            .map_err(|e| SecretError::AuthenticationFailed {
+                provider: "pmcp".to_string(),
+                message: format!("{e:#}"),
+            })
     }
 
-    /// Execute a GraphQL query.
+    /// Execute a GraphQL query. Neither variables nor responses are logged or
+    /// quoted in errors, because both can hold secret values.
     async fn execute_graphql<T>(&self, query: &str, variables: serde_json::Value) -> SecretResult<T>
     where
         T: for<'de> Deserialize<'de>,
     {
-        let access_token = self.get_access_token().await?;
-        let client = reqwest::Client::new();
-
-        #[derive(Serialize)]
-        struct GraphQLRequest {
-            query: String,
-            variables: serde_json::Value,
+        let session = self.session().await?;
+        if std::env::var("PMCP_VERBOSE").is_ok() {
+            eprintln!("[VERBOSE] GraphQL request to: {}", session.graphql_url());
         }
-
-        #[derive(Deserialize)]
-        struct GraphQLResponse<D> {
-            data: Option<D>,
-            errors: Option<Vec<GraphQLError>>,
-        }
-
-        #[derive(Deserialize)]
-        struct GraphQLError {
-            message: String,
-        }
-
-        let request = GraphQLRequest {
-            query: query.to_string(),
-            variables,
+        let failed = |message: String| SecretError::ProviderError {
+            provider: "pmcp".to_string(),
+            message,
         };
-
-        // Verbose logging for debugging
-        if std::env::var("PMCP_VERBOSE").is_ok() {
-            eprintln!("[VERBOSE] GraphQL request to: {}", self.api_url);
-            eprintln!(
-                "[VERBOSE] GraphQL variables: {}",
-                serde_json::to_string(&request.variables).unwrap_or_default()
-            );
-        }
-
-        let response = client
-            .post(&self.api_url)
-            .header("Authorization", &access_token)
-            .header("Content-Type", "application/json")
-            .json(&request)
-            .send()
+        let secret = submitted_value(&variables).map(str::to_string);
+        let data: serde_json::Value = graphql::execute_graphql(session, query, variables)
             .await
-            .map_err(|e| SecretError::NetworkError(e.to_string()))?;
+            .map_err(|e| failed(without_value(&format!("{e:#}"), secret.as_deref())))?;
+        serde_json::from_value(data)
+            .map_err(|_| failed("the server sent an unexpected response".to_string()))
+    }
+}
 
-        if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(SecretError::ProviderError {
-                provider: "pmcp".to_string(),
-                message: format!("GraphQL request failed: {}", error_text),
-            });
-        }
+/// The secret value a request submits, if any.
+fn submitted_value(variables: &serde_json::Value) -> Option<&str> {
+    let object = variables.as_object()?;
+    object.iter().find_map(|(key, value)| match key.as_str() {
+        "value" | "secretValue" => value.as_str(),
+        _ => submitted_value(value),
+    })
+}
 
-        let response_text = response
-            .text()
-            .await
-            .map_err(|e| SecretError::NetworkError(e.to_string()))?;
-
-        // Verbose logging for debugging
-        if std::env::var("PMCP_VERBOSE").is_ok() {
-            eprintln!("[VERBOSE] GraphQL response: {}", response_text);
-        }
-
-        let graphql_response: GraphQLResponse<T> =
-            serde_json::from_str(&response_text).map_err(|e| SecretError::ProviderError {
-                provider: "pmcp".to_string(),
-                message: format!("Failed to parse response: {}. Raw: {}", e, response_text),
-            })?;
-
-        if let Some(errors) = graphql_response.errors {
-            let messages: Vec<String> = errors.iter().map(|e| e.message.clone()).collect();
-            return Err(SecretError::ProviderError {
-                provider: "pmcp".to_string(),
-                message: messages.join(", "),
-            });
-        }
-
-        graphql_response
-            .data
-            .ok_or_else(|| SecretError::ProviderError {
-                provider: "pmcp".to_string(),
-                message: "No data in GraphQL response".to_string(),
-            })
+/// `message` without the secret, in case the server quotes the request.
+fn without_value(message: &str, secret: Option<&str>) -> String {
+    match secret.filter(|s| !s.is_empty()) {
+        Some(secret) => {
+            let quoted = serde_json::Value::from(secret).to_string();
+            message
+                .replace(quoted.trim_matches('"'), "[REDACTED]")
+                .replace(secret, "[REDACTED]")
+        },
+        None => message.to_string(),
     }
 }
 
@@ -494,14 +444,9 @@ impl SecretProvider for PmcpRunSecretProvider {
     }
 
     async fn health_check(&self) -> SecretResult<ProviderHealth> {
-        // Try to get access token - that's all we need for pmcp.run
-        // Organization is derived server-side from the server ID
-        match self.get_access_token().await {
+        match self.session().await {
             Ok(_) => Ok(ProviderHealth::healthy("OAuth")),
-            Err(e) => Ok(ProviderHealth::unavailable(format!(
-                "Not authenticated: {}. Run: cargo pmcp login",
-                e
-            ))),
+            Err(e) => Ok(ProviderHealth::unavailable(e.to_string())),
         }
     }
 }
@@ -531,5 +476,19 @@ mod tests {
 
         // Empty parts
         assert!(provider.validate_name("/SECRET").is_err());
+    }
+
+    #[test]
+    fn an_echoed_secret_is_redacted() {
+        let variables = serde_json::json!({"input": {"name": "K", "secretValue": "s3\"cret"}});
+        let secret = submitted_value(&variables);
+        assert_eq!(secret, Some("s3\"cret"));
+        for echoed in [r#"bad input: s3"cret"#, r#"{"got":"s3\"cret"}"#] {
+            let shown = without_value(echoed, secret);
+            assert!(
+                shown.contains("[REDACTED]") && !shown.contains("cret"),
+                "{shown}"
+            );
+        }
     }
 }

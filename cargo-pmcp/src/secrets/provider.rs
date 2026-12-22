@@ -205,8 +205,8 @@ pub fn reject_billing_audience(provider: &str, audience: Audience) -> SecretResu
         Err(super::error::SecretError::ProviderError {
             provider: provider.to_string(),
             message: format!(
-                "--audience billing is only supported when --target=pmcp-run; \
-                 the {provider} target does not expose a subscription Lambda concept."
+                "--audience billing is only supported with --provider pmcp; \
+                 the {provider} provider does not expose a subscription Lambda concept."
             ),
         })
     } else {
@@ -307,7 +307,7 @@ mod tests {
             Err(super::super::error::SecretError::ProviderError { provider, message }) => {
                 assert_eq!(provider, "local");
                 assert!(message.contains("--audience billing"));
-                assert!(message.contains("pmcp-run"));
+                assert!(message.contains("--provider pmcp"));
             },
             other => panic!("expected ProviderError, got {other:?}"),
         }

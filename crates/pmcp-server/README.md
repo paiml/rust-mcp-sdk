@@ -138,8 +138,8 @@ cargo install cargo-lambda
 npm install -g aws-cdk
 
 # Initialize and deploy
-cargo pmcp deploy init --target aws-lambda --region us-east-1
-cargo pmcp deploy --target aws-lambda
+cargo pmcp deploy init --target-type aws-lambda --region us-east-1
+cargo pmcp deploy --target-type aws-lambda
 ```
 
 This compiles the server to `aarch64-unknown-linux-musl`, wraps it with a Lambda adapter that translates API Gateway events to HTTP, and provisions the stack via CloudFormation. The free tier includes 1M requests/month and 400K GB-seconds.
@@ -147,7 +147,7 @@ This compiles the server to `aarch64-unknown-linux-musl`, wraps it with a Lambda
 After deployment, get your endpoint:
 
 ```bash
-cargo pmcp deploy outputs --target aws-lambda
+cargo pmcp deploy outputs --target-type aws-lambda
 ```
 
 Then configure your AI client to use the deployed URL instead of `localhost`.
@@ -163,8 +163,8 @@ Deploy as a container to Google's managed serverless platform:
 gcloud auth login
 
 # Initialize and deploy
-cargo pmcp deploy init --target google-cloud-run
-cargo pmcp deploy --target google-cloud-run
+cargo pmcp deploy init --target-type google-cloud-run
+cargo pmcp deploy --target-type google-cloud-run
 ```
 
 This builds a Docker image with the server binary, pushes it to Google Container Registry, and deploys to Cloud Run. The free tier includes 2M requests/month and 360K GB-seconds.
@@ -173,13 +173,13 @@ This builds a Docker image with the server binary, pushes it to Google Container
 
 ```bash
 # View logs
-cargo pmcp deploy logs --target aws-lambda --tail
+cargo pmcp deploy logs --target-type aws-lambda --tail
 
 # Run health check
-cargo pmcp deploy test --target aws-lambda
+cargo pmcp deploy test --target-type aws-lambda
 
 # Tear down
-cargo pmcp deploy destroy --target aws-lambda --clean
+cargo pmcp deploy destroy --target-type aws-lambda --clean
 ```
 
 ## License

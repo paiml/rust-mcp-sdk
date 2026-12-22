@@ -141,7 +141,7 @@ pub enum OnFailure {
     /// CI/CD pipelines that interpret nonzero exit as "auto-rollback me" will
     /// misread this — the deploy DID succeed at the infrastructure level; only
     /// the post-deploy verification failed. To roll back, run
-    /// `cargo pmcp deploy rollback --target <target>` manually (note: rollback
+    /// `cargo pmcp deploy rollback` manually (note: rollback
     /// implementations across all 4 targets are currently stubs — see Phase 79
     /// deferred items).
     ///
@@ -516,14 +516,40 @@ where
     }
 }
 
+/// Where a deploy went. The name keeps a rollback hint on the environment that
+/// was deployed to when it is not the workspace's active one.
+#[derive(Debug, Clone, Copy)]
+pub struct DeployedTo<'a> {
+    /// Target type, such as `aws-lambda`.
+    pub kind: &'a str,
+    /// Named target, when one was used.
+    pub name: Option<&'a str>,
+}
+
+impl<'a> From<&'a str> for DeployedTo<'a> {
+    /// A deploy to `kind` without a named target.
+    fn from(kind: &'a str) -> Self {
+        Self { kind, name: None }
+    }
+}
+
+impl DeployedTo<'_> {
+    fn rollback_command(self) -> String {
+        match self.name {
+            Some(name) => format!("cargo pmcp deploy rollback --target {name}"),
+            None => "cargo pmcp deploy rollback".to_string(),
+        }
+    }
+}
+
 /// Format the LIVE-but-broken failure banner per CONTEXT.md "Specifics" lines
 /// 184-198.
 ///
 /// REVISION 3 HIGH-1: consumes typed `PostDeployReport`-sourced summary/recipes
 /// directly. Noun (`tests`/`widgets`) dispatched from the per-step
 /// [`JsonTestCommand`] (sourced from `PostDeployReport.command`). Cog ≤10.
-pub fn format_failure_banner_from_report(
-    target_id: &str,
+pub fn format_failure_banner_from_report<'a>(
+    target: impl Into<DeployedTo<'a>>,
     outcomes: &[(String, JsonTestCommand, TestOutcome, Option<u64>)],
 ) -> String {
     let mut out = String::new();
@@ -537,7 +563,8 @@ pub fn format_failure_banner_from_report(
     if any_failed {
         out.push_str("\n⚠ The deployed version IS LIVE and contains issues.\n");
         out.push_str(&format!(
-            "  To roll back: cargo pmcp deploy rollback --target {target_id}\n"
+            "  To roll back: {}\n",
+            target.into().rollback_command()
         ));
     }
     out
@@ -597,24 +624,25 @@ fn render_step_metric(outcome: &TestOutcome, dur: Option<u64>, noun: &'static st
 /// `::error::` annotation to stderr when running in CI. Auto-detects via
 /// `CI` env var (set by GitHub Actions, GitLab, CircleCI, Travis, etc.).
 /// AUGMENTS the loud banner — does NOT replace it. Cog ≤4.
-pub fn emit_ci_annotation(target_id: &str, exit_code: i32) {
+pub fn emit_ci_annotation<'a>(target: impl Into<DeployedTo<'a>>, exit_code: i32) {
     if std::env::var("CI").is_err() {
         return;
     }
     let mut sink = std::io::stderr();
-    let _ = write_ci_annotation(&mut sink, target_id, exit_code);
+    let _ = write_ci_annotation(&mut sink, target.into(), exit_code);
 }
 
 /// Internal writer-targeted CI annotation emitter (testable). Cog ≤2.
 fn write_ci_annotation<W: std::io::Write>(
     sink: &mut W,
-    target_id: &str,
+    target: DeployedTo<'_>,
     exit_code: i32,
 ) -> std::io::Result<()> {
     writeln!(
         sink,
         "::error::Deployment succeeded but post-deploy tests failed (exit code {exit_code}). \
-         Lambda revision is LIVE. To roll back: cargo pmcp deploy rollback --target {target_id}"
+         Lambda revision is LIVE. To roll back: {}",
+        target.rollback_command()
     )
 }
 
@@ -873,8 +901,14 @@ pub fn verdict_exit_code(outcomes: &[StepOutcome], on_failure: OnFailure) -> Opt
 /// failures it recognizes (a 403 behind a container target's ingress, a 404),
 /// and under `warn` a note that the deploy exits 0 anyway.
 #[must_use]
-pub fn failure_banner(target_id: &str, outcomes: &[StepOutcome], on_failure: OnFailure) -> String {
-    let mut banner = format_failure_banner_from_report(target_id, outcomes);
+pub fn failure_banner<'a>(
+    target: impl Into<DeployedTo<'a>>,
+    outcomes: &[StepOutcome],
+    on_failure: OnFailure,
+) -> String {
+    let target = target.into();
+    let target_id = target.kind;
+    let mut banner = format_failure_banner_from_report(target, outcomes);
     if any_status(outcomes, "403") && is_container_target(target_id) {
         banner.push_str(&origin_policy_hint(target_id));
     }
@@ -946,8 +980,8 @@ const MCP_PATH_HINT: &str =
 /// the SOLE failure-banner eprintln (F-6 mitigation). Cog ≤10.
 ///
 /// REVISION 3 HIGH-2: emits CI annotation alongside the banner.
-fn interpret_outcomes(
-    target_id: &str,
+fn interpret_outcomes<'a>(
+    target: impl Into<DeployedTo<'a>>,
     outcomes: &[StepOutcome],
     on_failure: OnFailure,
     quiet: bool,
@@ -959,7 +993,8 @@ fn interpret_outcomes(
         return Ok(());
     }
 
-    let banner = failure_banner(target_id, outcomes, on_failure);
+    let target = target.into();
+    let banner = failure_banner(target, outcomes, on_failure);
     if !quiet {
         eprintln!("{banner}");
     }
@@ -968,7 +1003,7 @@ fn interpret_outcomes(
         None => Ok(()),
         Some(exit_code) => {
             // REVISION 3 HIGH-2: CI annotation alongside the banner.
-            emit_ci_annotation(target_id, exit_code);
+            emit_ci_annotation(target, exit_code);
             Err(if exit_code == 3 {
                 OrchestrationFailure::BrokenButLive { exit_code, banner }
             } else {
@@ -1077,9 +1112,9 @@ fn announce<W: std::io::Write + ?Sized>(out: &mut W, report: &VerificationReport
 /// REVISION 3 HIGH-C2: no `auth_token` parameter. Subprocesses inherit env via
 /// Tokio Command default and self-resolve auth via the existing
 /// `AuthMethod::None` Phase 74 cache + refresh path.
-pub async fn run_post_deploy_tests(
+pub async fn run_post_deploy_tests<'a>(
     url: &str,
-    target_id: &str,
+    target: impl Into<DeployedTo<'a>>,
     widgets_present: bool,
     config: &PostDeployTestsConfig,
     quiet: bool,
@@ -1087,7 +1122,7 @@ pub async fn run_post_deploy_tests(
     run_post_deploy_tests_to(
         &mut std::io::stdout(),
         url,
-        target_id,
+        target,
         widgets_present,
         config,
         quiet,
@@ -1097,10 +1132,10 @@ pub async fn run_post_deploy_tests(
 
 /// [`run_post_deploy_tests`], writing the summary line to `out` instead of
 /// stdout (the failure banner still goes to stderr).
-pub async fn run_post_deploy_tests_to<W: std::io::Write + Send + ?Sized>(
+pub async fn run_post_deploy_tests_to<'a, W: std::io::Write + Send + ?Sized>(
     out: &mut W,
     url: &str,
-    target_id: &str,
+    target: impl Into<DeployedTo<'a>>,
     widgets_present: bool,
     config: &PostDeployTestsConfig,
     quiet: bool,
@@ -1126,7 +1161,7 @@ pub async fn run_post_deploy_tests_to<W: std::io::Write + Send + ?Sized>(
         outcomes.push((step.label, step.json_command, outcome, Some(dur)));
     }
 
-    interpret_outcomes(target_id, &outcomes, config.on_failure, quiet)?;
+    interpret_outcomes(target, &outcomes, config.on_failure, quiet)?;
     let report = verification_report(url, &outcomes);
     announce(out, &report, quiet);
     Ok(report)

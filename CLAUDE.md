@@ -793,6 +793,19 @@ Pushing a `v*` tag to upstream triggers `.github/workflows/release.yml`:
 - One tag per release — the Release workflow publishes ALL crates that have new versions
 - If a crate version already exists on crates.io, the publish step skips it gracefully
 
+## `cargo pmcp` target flags
+
+- `--target <name>` selects a named environment (`dev`, `prod`), from the project's
+  `.pmcp/targets.toml` or, without one, `~/.pmcp/config.toml`.
+- `--target-type <type>` selects a backend (`aws-lambda`, `azure-container-apps`,
+  `cloudflare-workers`, `google-cloud-run`, `pmcp-run`). `secret` uses `--provider`.
+- Never mix them, in code, printed hints or docs. A type name on `--target` is an error.
+- `main.rs` resolves the target once and passes it in `GlobalFlags`. Commands must not look up a
+  target, `PMCP_API_URL` or a default endpoint themselves. A lookup with its own fallback is how
+  `secret set` came to send secrets to the wrong deployment.
+- Printed commands that act on a deployment must carry the target name
+  (`Deployment::command`, `Session::command`).
+
 ## Contract-First Development
 
 All new features and bug fixes must follow provable-contract-first methodology:

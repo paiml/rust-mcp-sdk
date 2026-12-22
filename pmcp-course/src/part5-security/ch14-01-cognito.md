@@ -12,7 +12,7 @@ AWS Cognito is Amazon's identity service, providing user pools for authenticatio
 
 ```bash
 # Initialize deployment with Cognito OAuth
-cargo pmcp deploy init --target pmcp-run --oauth cognito
+cargo pmcp deploy init --target-type pmcp-run --oauth cognito
 
 # This creates/updates .pmcp/deploy.toml with:
 ```

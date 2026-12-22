@@ -410,13 +410,13 @@ cargo pmcp pentest http://localhost:3000 --fail-on medium
 
 ```bash
 # Initialize for AWS Lambda with OAuth
-cargo pmcp deploy init --target aws-lambda --oauth cognito
+cargo pmcp deploy init --target-type aws-lambda --oauth cognito
 
 # Deploy
-cargo pmcp deploy --target aws-lambda
+cargo pmcp deploy --target-type aws-lambda
 
 # Or deploy to Azure Container Apps (no local Docker — ACR cloud-build)
-cargo pmcp deploy init --target azure-container-apps
+cargo pmcp deploy init --target-type azure-container-apps
 az login
 cargo pmcp deploy --target-type azure-container-apps
 ```
@@ -427,6 +427,17 @@ For `--target-type pmcp-run`, where the platform proxy sets them, the wrapper
 keeps them and the server opts in with
 `Server::with_trusted_proxy_identity_headers`.
 The generated code needs pmcp 2.27 or later.
+
+Several environments? Name them once, log in once to each, and switch freely:
+
+```bash
+cargo pmcp configure add dev  --project --type pmcp-run --api-url https://dev.example.com
+cargo pmcp configure add prod --project --type pmcp-run --api-url https://prod.example.com
+cargo pmcp deploy login --target dev
+cargo pmcp deploy login --target prod
+cargo pmcp configure use dev
+cargo pmcp deploy --target prod
+```
 
 ### 8. Monitor
 
@@ -451,6 +462,7 @@ cargo pmcp deploy test --verbose
 | `workbook` | Preview (`explain`), lint, compile, and emit governed Excel-workbook bundles | [docs/commands/workbook.md](docs/commands/workbook.md) |
 | `schema` | Export, validate, and diff MCP server schemas | [docs/commands/schema.md](docs/commands/schema.md) |
 | `validate` | Validate workflows and server components | [docs/commands/validate.md](docs/commands/validate.md) |
+| `configure` | Define dev, prod and other target environments, and switch between them | [docs/commands/configure.md](docs/commands/configure.md) |
 | `deploy` | Deploy to AWS Lambda, Cloud Run, Azure Container Apps, Workers, pmcp.run | [docs/commands/deploy.md](docs/commands/deploy.md) |
 | `secret` | Manage secrets across local, pmcp.run, and AWS | [docs/commands/secret.md](docs/commands/secret.md) |
 | `app` | Scaffold MCP Apps projects with widgets | [docs/commands/app.md](docs/commands/app.md) |
@@ -575,7 +587,7 @@ Enable OAuth 2.0 for your MCP server with zero code changes. Supports AWS Cognit
 
 **Infrastructure setup:**
 ```bash
-cargo pmcp deploy init --target aws-lambda --oauth cognito
+cargo pmcp deploy init --target-type aws-lambda --oauth cognito
 ```
 
 **Server-side (provider-agnostic):**
@@ -661,7 +673,7 @@ The `require()` function returns an error message that includes the exact `cargo
 | Provider | Storage | Commands |
 |----------|---------|----------|
 | Local | File-based at `.pmcp/secrets/` | `cargo pmcp secret list`, `set`, `get` |
-| pmcp.run | Managed Secrets Manager | `cargo pmcp secret set --target pmcp` |
+| pmcp.run | Managed Secrets Manager | `cargo pmcp secret set --provider pmcp` |
 
 ## CI/CD Integration
 
@@ -698,7 +710,7 @@ findings fail the job, see `mcp-tester conformance --dual-run
 ```bash
 export PMCP_CLIENT_ID="your-client-id"
 export PMCP_CLIENT_SECRET="your-client-secret"
-cargo pmcp deploy --target pmcp-run
+cargo pmcp deploy --target-type pmcp-run
 ```
 
 ### GitHub Actions
@@ -720,13 +732,17 @@ jobs:
         env:
           PMCP_CLIENT_ID: ${{ secrets.PMCP_CLIENT_ID }}
           PMCP_CLIENT_SECRET: ${{ secrets.PMCP_CLIENT_SECRET }}
-        run: cargo pmcp deploy --target pmcp-run
+        run: cargo pmcp deploy --target-type pmcp-run
 ```
+
+To deploy to an environment other than the public service, commit a `.pmcp/targets.toml` and name
+the target: `cargo pmcp deploy --target prod`. See [configure](docs/commands/configure.md).
 
 ### Environment Variables
 
 | Variable | Description |
 |----------|-------------|
+| `PMCP_TARGET` | Target environment, same as `--target` |
 | `PMCP_CLIENT_ID` | Cognito App Client ID (for client_credentials flow) |
 | `PMCP_CLIENT_SECRET` | Cognito App Client Secret |
 | `PMCP_ACCESS_TOKEN` | Direct access token (alternative to client credentials) |

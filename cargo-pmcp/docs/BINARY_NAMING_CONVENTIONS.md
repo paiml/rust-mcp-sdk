@@ -316,7 +316,7 @@ cargo pmcp run lambda -- --help
 
 ```bash
 cargo pmcp deploy init \
-  --target aws-lambda \
+  --target-type aws-lambda \
   --location deployments/lambda \
   --auto-name
 
@@ -808,7 +808,7 @@ cargo pmcp list
 cargo pmcp run lambda
 
 # Initialize new deployment
-cargo pmcp deploy init --target aws-lambda --auto-name
+cargo pmcp deploy init --target-type aws-lambda --auto-name
 
 # Fix conflicts automatically
 cargo pmcp fix-conflicts --auto
