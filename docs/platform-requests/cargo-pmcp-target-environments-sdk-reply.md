@@ -1,8 +1,23 @@
-# SDK reply: `secret set` ignored the configured target, and what else changes in `cargo-pmcp` 0.32
+# `cargo-pmcp` 0.32: one login per environment, and new flags
 
 **To:** pmcp.run platform team
-**Answers:** `sdk-team-request-secret-set-ignores-target-2026-12-21.md`
-**Status:** in review; ships with `cargo-pmcp` 0.32.0
+**From:** PMCP SDK team, 2026-12-22
+**Version:** `cargo-pmcp` 0.32.0, in SDK release v2.27.1
+**Also answers:** `sdk-team-request-secret-set-ignores-target-2026-12-21.md`
+
+You can now stay logged in to every pmcp.run environment at once and switch between them without a
+new login. `secret` commands go to the environment you selected. Some commands change, and the old
+forms stop working, so please read "Commands to change" before you upgrade.
+
+## Upgrade
+
+```bash
+cargo install cargo-pmcp --version 0.32.0 --locked
+cargo pmcp configure list                    # your targets, and which have a login
+cargo pmcp deploy login --target <env>       # once per environment; 0.31 logins are not read
+cargo pmcp configure use <env>               # switch the default for this project
+cargo pmcp deploy --target <env>             # or name the environment for one command
+```
 
 ## Your report
 
@@ -38,21 +53,19 @@ reachable may have gone to the public service. Consider rotating any that you ca
 
 There is no transition period: the old forms fail with a message that shows the new one.
 
-**This reverses a rule in your instructions.** Your `CLAUDE.md` and the `deploy-built-in-server`
-skill say never to write `cargo pmcp deploy --target <env>`. From 0.32 that is the correct way to
-name an environment, before or after `deploy`. Up to 0.31 the rule still holds, so change the
-instructions together with the CLI version.
+**This reverses a rule in your instructions.** From 0.32, `cargo pmcp deploy --target <env>` is the
+correct way to name an environment, before or after `deploy`. Up to 0.31 it was wrong, so change
+these together with the CLI version:
+
+- `CLAUDE.md`, the rule "Never write `cargo pmcp deploy --target <env>`" (near line 339).
+- `.claude/skills/deploy-built-in-server/SKILL.md`, the same rule (near lines 93 and 119).
+- `AGENTS.md`, the built-in server commands (near line 441): drop `--target pmcp-run`, or replace it
+  with `--target <env>`.
+- The spike-findings skills that show `cargo pmcp deploy --target pmcp-run`.
 
 ## Logins
 
-Each environment has its own login, so switching needs no new one and sessions can run in parallel.
-Logins from 0.31 are not read. Once per environment:
-
-```bash
-cargo pmcp deploy login --target <env>
-```
-
-`cargo pmcp configure list` shows which targets have one.
+Each environment has its own login, so sessions can run in parallel, in separate terminals too.
 
 CI is unaffected: `PMCP_CLIENT_ID` with `PMCP_CLIENT_SECRET`, or `PMCP_ACCESS_TOKEN`, still take
 precedence and are never stored.
@@ -71,3 +84,9 @@ precedence and are never stored.
 `cargo pmcp configure add <env> --project …` writes `.pmcp/targets.toml`, to be committed. In a
 project with that file only its targets can be selected, so teams that share a machine cannot
 deploy to each other's environments. Keep `.pmcp/active-target` out of version control.
+
+## Known problem
+
+`landing deploy` takes the server ID and endpoint from the last server deploy, even if that went to
+another environment. Until this is fixed, deploy the server to an environment right before you deploy
+its landing page there. `--server` alone does not change the endpoint.

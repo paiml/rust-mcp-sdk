@@ -1,6 +1,6 @@
 [package]
 name = "pmcp-server"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2021"
 authors = ["PMCP SDK Contributors"]
 description = "PMCP SDK developer tools MCP server - protocol testing, scaffolding, schema export, and documentation"
