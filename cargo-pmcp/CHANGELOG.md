@@ -5,7 +5,7 @@ All notable changes to the `cargo-pmcp` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
-## [0.32.0] - 2026-12-21
+## [0.32.0] - 2026-12-22
 
 One way to say which environment a command uses, with a separate login for each.
 

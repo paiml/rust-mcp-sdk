@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [2.27.1] - 2026-12-22
+
+Ships `cargo-pmcp` **0.32.0** (#473): one way to say which environment a command
+uses, with a separate login for each. `pmcp` moves 2.27.0 -> 2.27.1 with no code
+change of its own, to mint the tag. `pmcp-server` 0.2.8 only corrects the commands
+in its README. The full notes are in `cargo-pmcp/CHANGELOG.md`.
+
+### Changed (cargo-pmcp, breaking)
+
+- `--target` always names an environment and `--target-type` always names a
+  backend. `deploy --target pmcp-run` is now `deploy --target-type pmcp-run`, or
+  `deploy --target <name>`. `secret --target pmcp` is now `secret --provider pmcp`.
+  The old forms fail with a message that shows the new one.
+- Log in again once per environment: `cargo pmcp deploy login --target <name>`.
+- When several targets fit and none is selected, commands stop and list them.
+- `PMCP_API_URL` and `PMCP_RUN_*` values that disagree with the selected target are
+  refused, and pmcp.run endpoints must use `https`.
+
+### Added (cargo-pmcp)
+
+- Each pmcp.run environment keeps its own login, so switching needs no new one and
+  terminals can use different environments in parallel.
+- `configure add --project` writes `.pmcp/targets.toml`. A project with that file
+  can only select its own targets.
+
+### Fixed (cargo-pmcp)
+
+- `secret` commands use the selected target. With an empty or expired discovery
+  cache they sent the secret to `https://api.pmcp.run` whatever the target.
+
+
 ## [2.27.0] - 2026-12-17
 
 A security release. Please read "Migration" before upgrading: three of the fixes
