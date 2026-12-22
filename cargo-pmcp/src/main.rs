@@ -531,6 +531,29 @@ impl Commands {
     }
 }
 
+/// Handle `--target` on a command that uses no target: a type name is still an
+/// error, anything else gets a note.
+fn check_unused_flag(flag: &str, quiet: bool) -> Result<()> {
+    if is_target_type(flag) {
+        resolver::check_flag(Some(flag), &TargetSettings::load()?)?;
+    }
+    if !quiet {
+        eprintln!("note: this command does not use a target; --target has no effect");
+    }
+    Ok(())
+}
+
+/// Say so when `PMCP_TARGET` replaced a different `--target`. Shown even with
+/// `--quiet`: the command goes elsewhere than it says.
+fn note_overridden_flag(named: Option<&str>, flag: Option<&str>) {
+    match (named, flag) {
+        (Some(name), Some(flag)) if name != flag.trim() => {
+            eprintln!("note: PMCP_TARGET={name} overrides --target {flag}");
+        },
+        _ => {},
+    }
+}
+
 /// Resolve the target for `command`: the only place this happens.
 fn resolve_command_target(
     command: &Commands,
@@ -540,12 +563,7 @@ fn resolve_command_target(
     let target_use = command.target_use();
     if matches!(target_use, TargetUse::No) {
         if let Some(flag) = flag {
-            if is_target_type(flag) {
-                resolver::check_flag(Some(flag), &TargetSettings::load()?)?;
-            }
-            if !quiet {
-                eprintln!("note: this command does not use a target; --target has no effect");
-            }
+            check_unused_flag(flag, quiet)?;
         }
         return Ok(None);
     }
@@ -556,12 +574,7 @@ fn resolve_command_target(
     };
     resolver::check_flag(flag, &settings)?;
     let named = resolver::explicit_for(flag, &settings)?.map(|(name, _)| name);
-    if let (Some(name), Some(flag)) = (&named, flag) {
-        // Shown even with --quiet: the command goes elsewhere than it says.
-        if name != flag.trim() {
-            eprintln!("note: PMCP_TARGET={name} overrides --target {flag}");
-        }
-    }
+    note_overridden_flag(named.as_deref(), flag);
     let (need, deploy_config) = match target_use {
         TargetUse::Deploy(deploy) => deploy.target_need(named.is_some())?,
         TargetUse::Secret(secret) => (secret.target_need(named.as_deref(), &settings)?, None),
@@ -647,11 +660,12 @@ fn init_wire_tracing(dump_wire: bool) {
         .try_init();
 }
 
-fn main() -> Result<()> {
+/// Parse the command line, invoked as `cargo pmcp` or as `cargo-pmcp`.
+fn parse_cli() -> Cli {
     // Handle cargo subcommand invocation
     // When called as `cargo pmcp`, cargo passes "pmcp" as the first argument
     let mut args = std::env::args();
-    let cli = if args.nth(1).as_deref() == Some("pmcp") {
+    if args.nth(1).as_deref() == Some("pmcp") {
         // Skip the "pmcp" argument when invoked as cargo subcommand
         let args_vec: Vec<String> = std::env::args()
             .enumerate()
@@ -661,7 +675,11 @@ fn main() -> Result<()> {
     } else {
         // Normal invocation as cargo-pmcp
         Cli::parse()
-    };
+    }
+}
+
+fn main() -> Result<()> {
+    let cli = parse_cli();
 
     // Set verbose mode as environment variable for global access
     if cli.verbose {
