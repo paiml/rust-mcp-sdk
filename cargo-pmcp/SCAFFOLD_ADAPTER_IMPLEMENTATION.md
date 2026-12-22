@@ -12,7 +12,7 @@ Implemented the Scaffold + Adapter pattern for Cloudflare Workers deployment, en
 
 ## What Was Implemented
 
-### 1. Improved `cargo pmcp deploy init --target cloudflare-workers`
+### 1. Improved `cargo pmcp deploy init --target-type cloudflare-workers`
 
 The init command now creates a complete adapter project structure:
 
@@ -87,8 +87,8 @@ async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
 
 User only needs:
 1. Generic MCP server with `pub fn create_server()`
-2. Run `cargo pmcp deploy init --target cloudflare-workers`
-3. Run `cargo pmcp deploy --target cloudflare-workers`
+2. Run `cargo pmcp deploy init --target-type cloudflare-workers`
+3. Run `cargo pmcp deploy --target-type cloudflare-workers`
 
 Example:
 ```rust
@@ -211,8 +211,8 @@ cargo-pmcp/src/deployment/targets/cloudflare/
 
 ### 2. Easy Multi-Target ✅
 ```bash
-cargo pmcp deploy init --target cloudflare-workers
-cargo pmcp deploy init --target aws-lambda
+cargo pmcp deploy init --target-type cloudflare-workers
+cargo pmcp deploy init --target-type aws-lambda
 # Now both targets exist simultaneously
 ```
 
@@ -224,7 +224,7 @@ cargo pmcp deploy init --target aws-lambda
 ### 4. Regenerable ✅
 ```bash
 # Update adapter as pmcp evolves
-cargo pmcp deploy init --target cloudflare-workers --regenerate
+cargo pmcp deploy init --target-type cloudflare-workers --regenerate
 ```
 
 ## Testing
@@ -236,7 +236,7 @@ cargo pmcp deploy init --target cloudflare-workers --regenerate
 
 ### Test Plan
 1. Create simple test MCP server with `create_server()`
-2. Run `cargo pmcp deploy init --target cloudflare-workers`
+2. Run `cargo pmcp deploy init --target-type cloudflare-workers`
 3. Verify generated files structure
 4. Build the adapter: `cd deploy/cloudflare && worker-build`
 5. Deploy: `wrangler deploy`
@@ -313,12 +313,12 @@ pub fn create_server() -> McpServer {
 
 **Step 3**: Initialize deployment
 ```bash
-cargo pmcp deploy init --target cloudflare-workers
+cargo pmcp deploy init --target-type cloudflare-workers
 ```
 
 **Step 4**: Deploy
 ```bash
-cargo pmcp deploy --target cloudflare-workers
+cargo pmcp deploy --target-type cloudflare-workers
 ```
 
 ## Documentation Updates Needed

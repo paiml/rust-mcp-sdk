@@ -5,7 +5,7 @@ use colored::Colorize;
 use std::path::PathBuf;
 
 use crate::commands::GlobalFlags;
-use crate::deployment::targets::pmcp_run::{auth, graphql};
+use crate::deployment::targets::pmcp_run::graphql;
 use cargo_pmcp::loadtest::config::LoadTestConfig;
 
 /// Upload a loadtest TOML config to pmcp.run for cloud execution.
@@ -16,20 +16,6 @@ pub async fn execute(
     description: Option<String>,
     global_flags: &GlobalFlags,
 ) -> Result<()> {
-    // Phase 77 banner — emit before any AWS/pmcp.run upload call. Idempotent (OnceLock-guarded).
-    let project_root =
-        crate::commands::configure::workspace::find_workspace_root().unwrap_or_else(|_| {
-            std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-        });
-    if let Ok(Some(resolved)) =
-        crate::commands::configure::resolver::resolve_target(None, None, &project_root, None)
-    {
-        let _ = crate::commands::configure::banner::emit_resolved_banner_once(
-            &resolved,
-            global_flags.quiet,
-        );
-    }
-
     if global_flags.should_output() {
         println!(
             "\n{}",
@@ -86,7 +72,7 @@ pub async fn execute(
     }
 
     // Step 4: Authenticate with pmcp.run
-    let credentials = auth::get_credentials().await?;
+    let session = global_flags.pmcp_session().await?;
 
     // Step 5: Upload via GraphQL
     if global_flags.should_output() {
@@ -94,7 +80,7 @@ pub async fn execute(
     }
 
     match graphql::upload_loadtest_scenario(
-        &credentials.access_token,
+        &session,
         &server_id,
         &config_name,
         description.as_deref(),
@@ -144,7 +130,10 @@ pub async fn execute(
                 eprintln!();
                 eprintln!("{}", "Troubleshooting:".bright_white().bold());
                 eprintln!("  - Verify the server ID is correct");
-                eprintln!("  - Check your pmcp.run authentication: cargo pmcp auth login");
+                eprintln!(
+                    "  - Check your pmcp.run authentication: {}",
+                    global_flags.command("deploy login")
+                );
                 eprintln!(
                     "  - Ensure the server exists: https://pmcp.run/servers/{}",
                     server_id

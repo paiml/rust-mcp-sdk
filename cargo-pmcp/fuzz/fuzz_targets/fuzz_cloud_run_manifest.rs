@@ -1,7 +1,7 @@
 //! Fuzz target for the Cloud Run absolute-path guard's manifest scan (debug
 //! session `cargo-pmcp-deploy-targets`, finding #9).
 //!
-//! `cargo pmcp deploy --target google-cloud-run` parses every `Cargo.toml`
+//! `cargo pmcp deploy --target-type google-cloud-run` parses every `Cargo.toml`
 //! the Docker build loads and refuses absolute `path` dependencies. The
 //! manifests are operator input, so the scan must be total: arbitrary bytes
 //! either fail to parse or yield a finding list, never a panic. On a

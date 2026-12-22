@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use crate::commands::flags::FormatValue;
 use crate::commands::GlobalFlags;
-use crate::deployment::targets::pmcp_run::{auth, graphql};
+use crate::deployment::targets::pmcp_run::graphql;
 
 /// Download test scenarios from pmcp.run
 pub async fn execute(
@@ -29,16 +29,15 @@ pub async fn execute(
     }
 
     // Get credentials
-    let credentials = auth::get_credentials().await?;
+    let session = global_flags.pmcp_session().await?;
 
     if global_flags.should_output() {
         println!("  {} Scenario ID: {}", "→".blue(), scenario_id);
     }
 
-    let result =
-        graphql::download_test_scenario(&credentials.access_token, &scenario_id, format.as_str())
-            .await
-            .context("Failed to download scenario")?;
+    let result = graphql::download_test_scenario(&session, &scenario_id, format.as_str())
+        .await
+        .context("Failed to download scenario")?;
 
     // Determine output path
     let output_path = if let Some(path) = output {
@@ -87,8 +86,11 @@ pub async fn execute(
             output_path.display()
         );
         println!(
-            "  - Upload changes: cargo pmcp test upload --server <id> {}",
-            output_path.display()
+            "  - Upload changes: {}",
+            global_flags.command(&format!(
+                "test upload --server <id> {}",
+                output_path.display()
+            ))
         );
     }
 

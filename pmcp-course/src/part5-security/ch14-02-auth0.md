@@ -12,7 +12,7 @@ Auth0 is a flexible identity platform known for developer-friendly APIs and exte
 
 ```bash
 # Initialize deployment with Auth0 OAuth
-cargo pmcp deploy init --target pmcp-run --oauth auth0
+cargo pmcp deploy init --target-type pmcp-run --oauth auth0
 
 # This creates/updates .pmcp/deploy.toml with:
 ```

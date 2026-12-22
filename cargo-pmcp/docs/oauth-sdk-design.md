@@ -118,7 +118,7 @@ cargo pmcp tester                # Interactive testing with mcp-tester
 cargo pmcp run                   # Run locally (no auth)
 
 # Deploy for internal testing (no OAuth)
-cargo pmcp deploy --target pmcp-run
+cargo pmcp deploy --target-type pmcp-run
 ```
 
 ### Phase 2: Add Auth-Aware Logic (Optional)
@@ -262,7 +262,7 @@ cargo pmcp oauth init --provider cognito
 # ✓ Updated deployment configuration
 #
 # Next steps:
-#   1. Deploy: cargo pmcp deploy --target pmcp-run
+#   1. Deploy: cargo pmcp deploy --target-type pmcp-run
 #   2. Configure your MCP client with the OAuth endpoints
 ```
 
@@ -299,7 +299,7 @@ name = "name"
 
 ```bash
 # Deploy with OAuth enabled
-cargo pmcp deploy --target pmcp-run --profile production
+cargo pmcp deploy --target-type pmcp-run --profile production
 ```
 
 ### Phase 4: Switch Providers
@@ -320,7 +320,7 @@ cargo pmcp oauth switch --provider entra
 # Note: Your MCP server code doesn't change!
 
 # Re-deploy with new provider
-cargo pmcp deploy --target pmcp-run --profile production
+cargo pmcp deploy --target-type pmcp-run --profile production
 ```
 
 ```toml
@@ -884,11 +884,11 @@ cargo pmcp oauth clients
 # ============================================================================
 
 # Deploy with specific profile
-cargo pmcp deploy --target pmcp-run --profile production
-cargo pmcp deploy --target aws-lambda --profile staging
+cargo pmcp deploy --target-type pmcp-run --profile production
+cargo pmcp deploy --target-type aws-lambda --profile staging
 
 # Deploy with OAuth enabled
-cargo pmcp deploy --target pmcp-run --oauth
+cargo pmcp deploy --target-type pmcp-run --oauth
 
 # View deployment OAuth info
 cargo pmcp deploy info --show-oauth
@@ -942,7 +942,7 @@ Profile: production
 
 Next steps:
   1. Review configuration: cargo pmcp oauth status
-  2. Deploy: cargo pmcp deploy --target pmcp-run --profile production
+  2. Deploy: cargo pmcp deploy --target-type pmcp-run --profile production
   3. Test: cargo pmcp oauth test --token "<your-token>"
 ```
 

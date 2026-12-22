@@ -653,10 +653,10 @@ export async function createDeploymentFromS3WithOAuth(
 
 ```bash
 # 1. Initialize with OAuth
-cargo pmcp deploy init --oauth cognito --target pmcp-run
+cargo pmcp deploy init --oauth cognito --target-type pmcp-run
 
 # 2. Deploy (only uploads MCP Server Lambda)
-cargo pmcp deploy --target pmcp-run
+cargo pmcp deploy --target-type pmcp-run
 
 # Output:
 # 🎉 Deployment successful!

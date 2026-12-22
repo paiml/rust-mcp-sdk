@@ -4,23 +4,23 @@
 //! In a monorepo with sibling servers, this returns the **innermost** server
 //! directory — exactly the per-server-marker semantic D-01 promises.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
 /// Walks up from `current_dir()` until a directory containing `Cargo.toml` is found.
 /// Returns the directory path. Errors when the walk reaches the filesystem root.
 pub fn find_workspace_root() -> Result<PathBuf> {
-    let current_dir = std::env::current_dir().context("Failed to get current directory")?;
-    let mut dir = current_dir.as_path();
-    loop {
-        if dir.join("Cargo.toml").exists() {
-            return Ok(dir.to_path_buf());
-        }
-        dir = dir
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("Could not find Cargo.toml in any parent directory"))?;
-    }
+    find_workspace_root_from(&std::env::current_dir().context("Failed to get current directory")?)
+}
+
+/// [`find_workspace_root`] starting from `start` instead of the current directory.
+pub fn find_workspace_root_from(start: &Path) -> Result<PathBuf> {
+    start
+        .ancestors()
+        .find(|dir| dir.join("Cargo.toml").exists())
+        .map(Path::to_path_buf)
+        .context("Could not find Cargo.toml in any parent directory")
 }
 
 /// Walks up from `current_dir()` (inclusive of the current directory itself)

@@ -1,4 +1,4 @@
-//! Where `cargo pmcp deploy --target google-cloud-run` pushes the image
+//! Where `cargo pmcp deploy --target-type google-cloud-run` pushes the image
 //! (debug session `cargo-pmcp-deploy-targets`, finding #7).
 //!
 //! The image used to go to `gcr.io/<project>/<service>` unconditionally.

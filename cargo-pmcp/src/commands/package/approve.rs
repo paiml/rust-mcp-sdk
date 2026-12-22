@@ -11,7 +11,7 @@ use clap::Args;
 use colored::Colorize;
 
 use crate::commands::GlobalFlags;
-use crate::deployment::targets::pmcp_run::{auth, graphql};
+use crate::deployment::targets::pmcp_run::graphql;
 
 use super::parse_reference;
 
@@ -42,12 +42,10 @@ pub struct ApproveArgs {
 pub async fn execute(args: ApproveArgs, global_flags: &GlobalFlags) -> Result<()> {
     let (name, version) = parse_reference(&args.reference)?;
 
-    let credentials = auth::get_credentials()
-        .await
-        .context("Not authenticated. Run: cargo pmcp login")?;
+    let session = global_flags.pmcp_session().await?;
 
     let approval = graphql::approve_package(
-        &credentials.access_token,
+        &session,
         &args.organization_id,
         name,
         version,

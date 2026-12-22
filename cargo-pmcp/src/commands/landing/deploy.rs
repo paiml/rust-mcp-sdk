@@ -4,38 +4,26 @@ use anyhow::{Context, Result};
 use std::fs::File;
 use std::path::PathBuf;
 
-use crate::deployment::targets::pmcp_run::auth;
+use crate::commands::GlobalFlags;
+use crate::deployment::targets::pmcp_run::session::Session;
 use crate::landing::config::LandingConfig;
 
 /// Deploy landing page
 pub async fn deploy_landing_page(
     project_root: PathBuf,
     dir: PathBuf,
-    target: String,
+    target_type: String,
     server_id: Option<String>,
+    global_flags: &GlobalFlags,
 ) -> Result<()> {
     let not_quiet = std::env::var("PMCP_QUIET").is_err();
-
-    // Phase 77 banner — emit before any pmcp.run upload / OAuth call. Idempotent
-    // (OnceLock-guarded) so the three internal entry points (lines 215/334/etc per
-    // RESEARCH §7) coalesce to a single emission per process invocation.
-    let banner_root =
-        crate::commands::configure::workspace::find_workspace_root().unwrap_or_else(|_| {
-            std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-        });
-    if let Ok(Some(resolved)) =
-        crate::commands::configure::resolver::resolve_target(None, None, &banner_root, None)
-    {
-        let _ =
-            crate::commands::configure::banner::emit_resolved_banner_once(&resolved, !not_quiet);
-    }
 
     if not_quiet {
         println!("Deploying landing page...");
         println!();
     }
 
-    validate_landing_target(&target)?;
+    validate_landing_target(&target_type)?;
     validate_landing_dir(&dir)?;
 
     let config_path = dir.join("pmcp-landing.toml");
@@ -45,49 +33,44 @@ pub async fn deploy_landing_page(
     let deployment_info = crate::landing::config::load_deployment_info(&project_root);
 
     let server_id = resolve_landing_server_id(server_id, deployment_info.as_ref(), &config)?;
-    let endpoint = resolve_landing_endpoint(deployment_info.as_ref(), &config, &server_id);
+    let endpoint = resolve_landing_endpoint(
+        deployment_info.as_ref(),
+        &config,
+        &server_id,
+        global_flags.deployment()?.is_public(),
+    )?;
 
-    print_landing_config_summary(&config, &server_id, &endpoint, &target, not_quiet);
+    print_landing_config_summary(&config, &server_id, &endpoint, &target_type, not_quiet);
 
-    let credentials = authenticate_for_landing(not_quiet).await?;
+    let session = authenticate_for_landing(global_flags, not_quiet).await?;
     run_npm_build_pipeline(&dir, &endpoint, &config, not_quiet)?;
 
     let out_dir = dir.join("out");
     verify_build_outputs(&out_dir)?;
 
-    let (landing_id, landing_url) = package_and_upload_landing(
-        &out_dir,
-        &server_id,
-        &config,
-        &credentials.access_token,
-        not_quiet,
-    )
-    .await?;
+    let (landing_id, landing_url) =
+        package_and_upload_landing(&out_dir, &server_id, &config, &session, not_quiet).await?;
 
     if not_quiet {
         println!("Building landing page...");
     }
-    poll_landing_status(&landing_id, &credentials.access_token).await?;
+    poll_landing_status(&landing_id, &session).await?;
     print_landing_success(&landing_url, not_quiet);
 
     Ok(())
 }
 
 /// Authenticate with pmcp.run and log the result.
-async fn authenticate_for_landing(
-    not_quiet: bool,
-) -> Result<crate::deployment::targets::pmcp_run::auth::Credentials> {
+async fn authenticate_for_landing(global_flags: &GlobalFlags, not_quiet: bool) -> Result<Session> {
     if not_quiet {
         println!("Authenticating with pmcp.run...");
     }
-    let credentials = auth::get_credentials().await.context(
-        "Failed to get pmcp.run credentials. Run: cargo pmcp deploy login --target pmcp-run",
-    )?;
+    let session = global_flags.pmcp_session().await?;
     if not_quiet {
         println!("   Authenticated");
         println!();
     }
-    Ok(credentials)
+    Ok(session)
 }
 
 /// Run the npm install + npm build pipeline with output framing.
@@ -134,7 +117,7 @@ async fn package_and_upload_landing(
     out_dir: &std::path::Path,
     server_id: &str,
     config: &LandingConfig,
-    access_token: &str,
+    session: &Session,
     not_quiet: bool,
 ) -> Result<(String, String)> {
     if not_quiet {
@@ -149,7 +132,7 @@ async fn package_and_upload_landing(
     }
 
     let (landing_id, landing_url) =
-        upload_landing_via_graphql(&zip_path, server_id, config, access_token).await?;
+        upload_landing_via_graphql(&zip_path, server_id, config, session).await?;
 
     if not_quiet {
         println!("   Uploaded (ID: {})", landing_id);
@@ -227,10 +210,10 @@ fn resolve_landing_server_id(
                  💡 Solutions:\n\
                  \n\
                  1. Deploy your MCP server first (recommended):\n\
-                    cargo pmcp deploy --target pmcp-run\n\
+                    cargo pmcp deploy --target-type pmcp-run\n\
                  \n\
                  2. Or manually specify server ID:\n\
-                    cargo pmcp landing deploy --target pmcp-run --server YOUR_SERVER_ID\n\
+                    cargo pmcp landing deploy --server YOUR_SERVER_ID\n\
                  \n\
                  3. Or add to pmcp-landing.toml:\n\
                     [deployment]\n\
@@ -242,16 +225,25 @@ fn resolve_landing_server_id(
 }
 
 /// Determine the MCP endpoint: prefer deployment.toml (current), then
-/// landing.toml config, then default-constructed from server_id.
+/// landing.toml config, then, on the public service only, one built from server_id.
 fn resolve_landing_endpoint(
     deployment_info: Option<&(String, String)>,
     config: &LandingConfig,
     server_id: &str,
-) -> String {
-    deployment_info
+    public_service: bool,
+) -> Result<String> {
+    let known = deployment_info
         .map(|(_, ep)| ep.clone())
-        .or_else(|| config.deployment.endpoint.clone())
-        .unwrap_or_else(|| format!("https://pmcp.run/{}", server_id))
+        .or_else(|| config.deployment.endpoint.clone());
+    match known {
+        Some(endpoint) => Ok(endpoint),
+        // The public address would link the page to another deployment's server.
+        None if !public_service => anyhow::bail!(
+            "The MCP endpoint of '{server_id}' is not known. Deploy the server first, or set \
+             `endpoint` under [deployment] in pmcp-landing.toml"
+        ),
+        None => Ok(format!("https://pmcp.run/{server_id}")),
+    }
 }
 
 /// Print the config summary block (Server / Server ID / Endpoint / Target).
@@ -331,7 +323,7 @@ async fn upload_landing_via_graphql(
     zip_path: &PathBuf,
     server_id: &str,
     config: &LandingConfig,
-    access_token: &str,
+    session: &Session,
 ) -> Result<(String, String)> {
     use crate::deployment::targets::pmcp_run::graphql;
 
@@ -348,7 +340,7 @@ async fn upload_landing_via_graphql(
     if not_quiet {
         println!("   Getting upload URL from pmcp.run...");
     }
-    let upload_info = graphql::get_landing_upload_url(access_token, server_id, zip_size)
+    let upload_info = graphql::get_landing_upload_url(session, server_id, zip_size)
         .await
         .context("Failed to get upload URL")?;
 
@@ -375,7 +367,7 @@ async fn upload_landing_via_graphql(
     }
     let config_json = serde_json::to_string(config)?;
     let landing_info = graphql::deploy_landing_page(
-        access_token,
+        session,
         &upload_info.s3_key,
         server_id,
         &config.landing.server_name,
@@ -389,7 +381,7 @@ async fn upload_landing_via_graphql(
 }
 
 /// Poll landing deployment status until complete (using GraphQL)
-async fn poll_landing_status(landing_id: &str, access_token: &str) -> Result<String> {
+async fn poll_landing_status(landing_id: &str, session: &Session) -> Result<String> {
     use crate::deployment::targets::pmcp_run::graphql;
     use std::io::Write;
 
@@ -397,7 +389,7 @@ async fn poll_landing_status(landing_id: &str, access_token: &str) -> Result<Str
 
     // Poll every 5 seconds for up to 5 minutes
     loop {
-        let status = graphql::get_landing_status(access_token, landing_id).await?;
+        let status = graphql::get_landing_status(session, landing_id).await?;
 
         match status.status.as_str() {
             "pending" | "uploading" | "building" => {

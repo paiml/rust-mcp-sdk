@@ -87,10 +87,10 @@ The easiest way to add OAuth—this generates the boilerplate configuration and 
 
 ```bash
 # Initialize OAuth with Cognito
-cargo pmcp deploy init --target pmcp-run --oauth cognito
+cargo pmcp deploy init --target-type pmcp-run --oauth cognito
 
 # Or with Auth0
-cargo pmcp deploy init --target pmcp-run --oauth auth0
+cargo pmcp deploy init --target-type pmcp-run --oauth auth0
 ```
 
 This generates the necessary configuration and middleware.

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::r#trait::DeploymentTarget;
+use super::targets::pmcp_run::session::Deployment;
 
 /// Registry for managing deployment targets
 pub struct TargetRegistry {
@@ -10,8 +11,14 @@ pub struct TargetRegistry {
 }
 
 impl TargetRegistry {
-    /// Create a new registry with all available targets
+    /// Create a new registry with all available targets, none of them bound to a
+    /// pmcp.run deployment
     pub fn new() -> Self {
+        Self::for_deployment(None)
+    }
+
+    /// Create a registry whose pmcp.run target talks to `deployment`
+    pub fn for_deployment(deployment: Option<Deployment>) -> Self {
         let mut registry = Self {
             targets: HashMap::new(),
         };
@@ -21,7 +28,7 @@ impl TargetRegistry {
         registry.register(Arc::new(super::targets::AzureContainerAppsTarget::new()));
         registry.register(Arc::new(super::targets::CloudflareTarget::new()));
         registry.register(Arc::new(super::targets::GoogleCloudRunTarget::new()));
-        registry.register(Arc::new(super::targets::PmcpRunTarget::new()));
+        registry.register(Arc::new(super::targets::PmcpRunTarget::new(deployment)));
 
         registry
     }

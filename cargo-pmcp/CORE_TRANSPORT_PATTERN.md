@@ -176,7 +176,7 @@ async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
 
 ### Auto-Detection Strategy
 
-When running `cargo pmcp deploy init --target <target>`, the tool should:
+When running `cargo pmcp deploy init --target-type <type>`, the tool should:
 
 1. **Search for core package** (priority order):
    - Look for packages with `-core` suffix: `mcp-*-core`, `*-core`
@@ -314,7 +314,7 @@ async fn main() -> Result<(), lambda_runtime::Error> {
 }
 
 // Now also works with Cloudflare!
-// cargo pmcp deploy init --target cloudflare-workers
+// cargo pmcp deploy init --target-type cloudflare-workers
 ```
 
 ---

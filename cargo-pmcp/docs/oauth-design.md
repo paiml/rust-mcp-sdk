@@ -234,7 +234,7 @@ Flow:
 ### Initialize with OAuth
 
 ```bash
-$ cargo pmcp deploy init --target aws-lambda
+$ cargo pmcp deploy init --target-type aws-lambda
 
 ? Enable OAuth authentication? (Y/n) Y
 

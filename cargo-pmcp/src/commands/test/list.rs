@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use colored::Colorize;
 
 use crate::commands::GlobalFlags;
-use crate::deployment::targets::pmcp_run::{auth, graphql};
+use crate::deployment::targets::pmcp_run::graphql;
 use crate::pentest::schema_utils::truncate_for_evidence;
 
 /// List test scenarios for an MCP server on pmcp.run
@@ -14,13 +14,13 @@ pub async fn execute(server_id: String, show_all: bool, global_flags: &GlobalFla
         println!("{}", "─────────────────────────────────────".bright_cyan());
     }
 
-    let credentials = auth::get_credentials().await?;
+    let session = global_flags.pmcp_session().await?;
 
     if global_flags.should_output() {
         println!("  {} Server ID: {}", "→".blue(), server_id);
     }
 
-    let result = graphql::list_test_scenarios(&credentials.access_token, &server_id)
+    let result = graphql::list_test_scenarios(&session, &server_id)
         .await
         .context("Failed to list scenarios")?;
 
@@ -67,8 +67,8 @@ fn print_empty_scenarios_hint(server_id: &str, global_flags: &GlobalFlags) {
         println!();
         println!("  2. Upload to pmcp.run:");
         println!(
-            "     cargo pmcp test upload --server {} scenarios/",
-            server_id
+            "     {}",
+            global_flags.command(&format!("test upload --server {server_id} scenarios/"))
         );
     }
 }
@@ -162,10 +162,13 @@ fn print_list_footer(
     );
     println!();
     println!("{}", "Commands:".bright_white().bold());
-    println!("  Download a scenario:  cargo pmcp test download --scenario-id <id>");
     println!(
-        "  Upload scenarios:     cargo pmcp test upload --server {} <path>",
-        server_id
+        "  Download a scenario:  {}",
+        global_flags.command("test download --scenario-id <id>")
+    );
+    println!(
+        "  Upload scenarios:     {}",
+        global_flags.command(&format!("test upload --server {server_id} <path>"))
     );
 
     if disabled_count > 0 && !show_all {

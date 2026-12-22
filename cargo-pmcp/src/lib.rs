@@ -103,10 +103,18 @@ pub mod test_support_cache;
 #[path = "commands/configure/config.rs"]
 pub mod test_support_configure;
 
+// The pmcp.run deployment identity (URL normalisation and state-file key): a
+// leaf over `anyhow` + `sha2` + `url`, reached by `tests/target_environments.rs`
+// and the `fuzz_target_settings` fuzz target.
+#[doc(hidden)]
+#[path = "deployment/targets/pmcp_run/endpoint_key.rs"]
+pub mod test_support_endpoint_key;
+
 #[doc(hidden)]
 pub mod test_support {
     pub use crate::test_support_cache as cache;
     pub use crate::test_support_configure as configure_config;
+    pub use crate::test_support_endpoint_key as endpoint_key;
 }
 
 // WBCL-05: expose ONLY the `workbook-server` scaffold emitter to the lib target

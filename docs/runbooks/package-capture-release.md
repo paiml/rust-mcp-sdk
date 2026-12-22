@@ -18,7 +18,7 @@ All four verbs — `capture`, `show`, `import`, `approve` — live on one branch
 
 - [ ] `/opt/homebrew/bin/git status` on `feat/package-remote-capture-show` is clean (no uncommitted work).
 - [ ] Confirm PR [#303](https://github.com/paiml/rust-mcp-sdk/pull/303) (`ci(release): publish pmcp-package/agent/team-servers before cargo-pmcp`) is **merged**. It fixes a `release.yml` crate-ordering bug where `cargo-pmcp` published before its `pmcp-agent` / `pmcp-package` dependencies. As of this writing it is **still open** — do not tag a release relying on the automated publish order until it merges; if it's still open when you get here, either land it first or manually verify/adjust the publish order in `release.yml`.
-- [ ] You have either interactive pmcp.run credentials (for `cargo pmcp login`) or M2M env credentials for the dev environment, for the E2E phase.
+- [ ] You have either interactive pmcp.run credentials (for `cargo pmcp deploy login`) or M2M env credentials for the dev environment, for the E2E phase.
 - [ ] You know which AgentTeam **slug id** (not UUID) you'll capture against for the E2E run (e.g. `day-trip-planner-team`).
 - [ ] **`import` E2E is green before you tag.** The release ships `capture`/`show`/`import`/`approve` together, but `import`'s happy path (`completed_dry_run` → the rendered pre-flight disposition table) had **never** run live as of 2026-07-21 — it was blocked server-side by the per-component pull-by-payload-digest bug (pmcp.run Phase-171 handoff `171-HANDOFF-import-component-pull-digest.md`; FIX #1 is platform-only, in their import Lambda `pull.rs`, no SDK change). The CLI verb is a correct thin client, but do not tag a release shipping a verb whose success path is unproven. Once the platform deploys their fix, run `cargo pmcp package import day-trip-planner-team@1.0.0` and confirm it returns `completed_dry_run` with all-`reuse` dispositions and a clean report. (`capture`/`approve` are already verified; this gate is `import`-specific.)
 - [ ] Use the **absolute git binary** (`/opt/homebrew/bin/git`) for every rebase/diff/status command in this runbook. The `rtk` shell proxy in this environment corrupts `git diff` / `git status` / `gh` output — a prior session lost time to this before identifying it. Prefer `/opt/homebrew/bin/gh` for the same reason if `gh` output looks garbled.
@@ -86,12 +86,12 @@ re-run produced the **identical** digest, confirming the platform capture is
 deterministic (same team + version → byte-identical manifest). Re-run this
 before each release to confirm the deployed platform still answers.
 
-**Endpoints (from the discovered `~/.pmcp/pmcp-run-config.json`).** Two
+**Endpoints (discovered from the target's base URL).** Two
 different URLs — do not conflate them:
 
 - **Environment / discovery base** (`source_api_url` / `mcp_url`) —
   `https://6vlog1csj4.execute-api.us-east-1.amazonaws.com`. This is what
-  `PMCP_API_URL` wants (see Auth below); it is the API-Gateway base, **not** the
+  the target's `api_url` wants (see Auth below); it is the API-Gateway base, **not** the
   GraphQL URL.
 - **GraphQL endpoint** the capture ops POST to (`graphql_url`) — **the CLI
   resolves this dynamically from your discovery cache; do not hardcode it.** In
@@ -103,18 +103,9 @@ different URLs — do not conflate them:
   on discovery: **no `PMCP_RUN_GRAPHQL_URL` override is needed**, and don't paste
   a specific merged-API id anywhere as if it were stable.
 
-**Auth — the `PMCP_API_URL` token-refresh gotcha (real snag).** A fresh
-`cargo pmcp login` works, but when the cached **access token expires**, the
-refresh path runs discovery against the prod default
-`https://api.pmcp.run/.well-known/pmcp-config` (which does not resolve for dev)
-**unless** you point it at the environment base. It does not reuse the cached
-config's endpoint for refresh. So for any dev run, set:
-
-```bash
-export PMCP_API_URL="https://6vlog1csj4.execute-api.us-east-1.amazonaws.com"
-```
-
-or persist it once so plain `cargo pmcp package capture …` just works:
+**Auth.** Name the environment once as a target. Discovery, login and token
+refresh all use it (`cargo-pmcp` 0.32 and later; earlier versions could refresh
+against the public default instead):
 
 ```bash
 cargo pmcp configure add dev --type pmcp-run \
@@ -125,7 +116,7 @@ cargo pmcp configure use dev
 Then authenticate (only needed if you have no valid refresh token):
 
 ```bash
-cargo pmcp login          # interactive PKCE flow
+cargo pmcp deploy login          # interactive PKCE flow
 # — or —
 # set M2M env credentials per the CLI's documented env vars, no interactive step
 ```
@@ -254,8 +245,8 @@ if one is pending) before continuing; do not weaken or skip the test.
 
 1. Rebase (`/opt/homebrew/bin/git rebase origin/main`) — expect low-conflict,
    badge-line-only; escalate anything else.
-2. E2E against dev — set `PMCP_API_URL=https://6vlog1csj4.execute-api.us-east-1.amazonaws.com`
-   (token-refresh base; the GraphQL URL resolves from discovery), run capture to
+2. E2E against dev — select the `dev` target (`cargo pmcp configure use dev`; the
+   GraphQL URL resolves from discovery), run capture to
    `completed` + a real manifest digest; use a slug id, not a UUID.
 3. Offline contract test green (`cargo test -p cargo-pmcp --test
    package_capture_contract`, 3 tests) — no SDL regeneration needed, that's

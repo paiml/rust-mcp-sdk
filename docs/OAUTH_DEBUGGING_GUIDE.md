@@ -202,7 +202,7 @@ curl -H "Authorization: Bearer $TOKEN" https://api.pmcp.run/chess/mcp
 | `Failed to bind to localhost:8080` | Port in use | Use `--oauth-redirect-port 3000` |
 | `redirect_uri_mismatch` | Callback not registered | Add `http://localhost:8080/callback` to Cognito App Client |
 | `invalid_client` | Wrong client ID | Check Client ID in Cognito console |
-| `OAuth discovery failed` | Server not OAuth-enabled | Run `cargo pmcp oauth enable <server-id>` |
+| `OAuth discovery failed` | Server not OAuth-enabled | Run `cargo pmcp deploy oauth enable --server <server-id>` |
 
 ## Output Formats
 
@@ -233,7 +233,7 @@ After deploying with OAuth, the client ID is stored in the deployment outputs:
 
 ```bash
 # From deployment output
-cargo pmcp deploy --target pmcp-run --oauth
+cargo pmcp deploy outputs
 
 # Or check the Cognito console:
 # AWS Console > Cognito > User Pools > [Your Pool] > App clients

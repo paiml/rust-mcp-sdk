@@ -106,8 +106,8 @@ Once pmcp.run service is updated:
 ```bash
 cd ~/Development/mcp/pmcp/test-chess/chess
 rm -rf .pmcp deploy
-cargo pmcp deploy init --oauth cognito --target pmcp-run
-cargo pmcp deploy --target pmcp-run
+cargo pmcp deploy init --oauth cognito --target-type pmcp-run
+cargo pmcp deploy --target-type pmcp-run
 ```
 
 Expected output:

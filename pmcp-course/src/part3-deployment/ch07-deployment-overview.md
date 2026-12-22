@@ -102,7 +102,7 @@ PMCP supports three primary deployment targets, each optimized for different use
 **Best for**: Most production deployments, pay-per-use, AWS-native environments
 
 ```bash
-cargo pmcp deploy init --target aws-lambda
+cargo pmcp deploy init --target-type aws-lambda
 cargo pmcp deploy
 ```
 
@@ -139,8 +139,8 @@ Rust's compiled binaries start almost instantly and use minimal memory. This tra
 **Best for**: Global distribution, sub-millisecond latency, WASM-compatible workloads
 
 ```bash
-cargo pmcp deploy init --target cloudflare-workers
-cargo pmcp deploy --target cloudflare-workers
+cargo pmcp deploy init --target-type cloudflare-workers
+cargo pmcp deploy --target-type cloudflare-workers
 ```
 
 Cloudflare Workers runs your server as WebAssembly on Cloudflare's global edge network.
@@ -194,8 +194,8 @@ Rust compiles to highly optimized WASM that runs at near-native speed on the edg
 **Best for**: Docker-based workflows, GCP-native environments, long-running requests
 
 ```bash
-cargo pmcp deploy init --target google-cloud-run
-cargo pmcp deploy --target google-cloud-run
+cargo pmcp deploy init --target-type google-cloud-run
+cargo pmcp deploy --target-type google-cloud-run
 ```
 
 Cloud Run runs your server as a container, with automatic scaling and HTTPS.
@@ -233,10 +233,10 @@ PMCP provides a unified CLI for all deployment targets:
 
 ```bash
 # Initialize deployment configuration
-cargo pmcp deploy init --target <aws-lambda|cloudflare-workers|google-cloud-run>
+cargo pmcp deploy init --target-type <aws-lambda|cloudflare-workers|google-cloud-run>
 
 # Deploy to the cloud
-cargo pmcp deploy [--target <target>]
+cargo pmcp deploy [--target-type <type>]
 
 # View deployment outputs (URL, etc.)
 cargo pmcp deploy outputs
@@ -254,7 +254,7 @@ cargo pmcp deploy destroy [--clean]
 
 ### Target Selection
 
-The `--target` flag specifies which platform to deploy to. If not specified, PMCP reads from `.pmcp/deploy.toml`:
+The `--target-type` flag specifies which platform to deploy to. If not specified, PMCP reads from `.pmcp/deploy.toml`:
 
 ```toml
 # .pmcp/deploy.toml
@@ -268,13 +268,28 @@ name = "my-mcp-server"
 region = "us-east-1"
 ```
 
+### Environments
+
+The type says *which platform*. A **target** says *which environment* on it, such as dev or prod:
+
+```bash
+cargo pmcp configure add dev  --project --type pmcp-run --api-url https://dev.example.com
+cargo pmcp configure add prod --project --type pmcp-run --api-url https://prod.example.com
+
+cargo pmcp configure use dev       # default for this workspace
+cargo pmcp deploy --target prod    # prod, this command only
+```
+
+Targets live in the project's `.pmcp/targets.toml`, which you commit, or in
+`~/.pmcp/config.toml`. Each keeps its own login.
+
 ### Deployment Workflow
 
 A typical deployment follows this pattern:
 
 ```bash
 # 1. Initialize (one-time setup)
-cargo pmcp deploy init --target aws-lambda
+cargo pmcp deploy init --target-type aws-lambda
 
 # 2. Build and deploy
 cargo pmcp deploy
@@ -340,7 +355,7 @@ For teams that want the benefits of remote deployment without managing cloud inf
 Deploy your MCP server with a single command:
 
 ```bash
-cargo pmcp deploy --target pmcp-run
+cargo pmcp deploy --target-type pmcp-run
 ```
 
 Your server gets a public URL like `https://api.pmcp.run/your-server/mcp` that anyone can connect to (with proper authentication).
@@ -369,13 +384,13 @@ The pmcp.run service is currently in development. The deployment target is avail
 
 ```bash
 # Login to pmcp.run
-cargo pmcp deploy login --target pmcp-run
+cargo pmcp deploy login
 
 # Deploy
-cargo pmcp deploy --target pmcp-run
+cargo pmcp deploy --target-type pmcp-run
 
 # View your servers
-cargo pmcp deploy outputs --target pmcp-run
+cargo pmcp deploy outputs --target-type pmcp-run
 ```
 
 ## Summary

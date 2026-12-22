@@ -108,7 +108,7 @@ impl DeploymentTarget for CloudflareTarget {
         if !adapter_dir.exists() {
             bail!(
                 "Cloudflare deployment not initialized.\n\
-                 Run: cargo pmcp deploy init --target cloudflare-workers"
+                 Run: cargo pmcp deploy init --target-type cloudflare-workers"
             );
         }
 

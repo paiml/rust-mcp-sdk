@@ -51,7 +51,7 @@ PMCP supports OAuth 2.0 authentication via AWS Cognito:
 
 ```bash
 # Initialize with OAuth support
-cargo pmcp deploy init --target aws-lambda --oauth-provider cognito
+cargo pmcp deploy init --target-type aws-lambda --oauth cognito
 
 # This creates:
 # - Cognito User Pool for user management

@@ -745,7 +745,7 @@ jobs:
     secrets: inherit
 
   # Shape A pure-config connector binaries (CFN-renderer extraction, Task 10):
-  # `cargo pmcp deploy --target aws-lambda` on a `[metadata].server_type`
+  # `cargo pmcp deploy --target-type aws-lambda` on a `[metadata].server_type`
   # project (ServerShape::BuiltIn — see
   # cargo-pmcp/src/deployment/targets/aws_lambda/artifact.rs) fetches one of
   # these three as a bare `<name>-<target-triple>` GitHub Release asset (same

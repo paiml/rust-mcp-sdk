@@ -2,9 +2,30 @@
 
 `cargo pmcp deploy` ships several first-class deployment targets — AWS Lambda, Google
 Cloud Run, **Azure Container Apps**, Cloudflare Workers, and pmcp.run. Every target follows
-the same CLI-first loop: scaffold a server, run `deploy init --target <name>`, authenticate
+the same CLI-first loop: scaffold a server, run `deploy init --target-type <type>`, authenticate
 with the platform CLI, then `deploy`. This chapter leads with Azure Container Apps because
 it best illustrates the container path with the least ceremony.
+
+## Environments: dev, prod and customers
+
+`--target-type` picks the backend. `--target` picks one named environment on it:
+
+```bash
+cargo pmcp configure add dev  --project --type pmcp-run --api-url https://dev.example.com
+cargo pmcp configure add prod --project --type pmcp-run --api-url https://prod.example.com
+
+cargo pmcp deploy login --target dev     # once per environment
+cargo pmcp deploy login --target prod
+
+cargo pmcp configure use dev             # default for this workspace
+cargo pmcp deploy                        # dev
+cargo pmcp deploy --target prod          # prod, this command only
+```
+
+`--project` writes `.pmcp/targets.toml`, which you commit. From then on only the targets in that
+file can be selected in the project, so teams sharing a machine cannot deploy to each other's
+environments. Without a project file, targets come from `~/.pmcp/config.toml`. Every command that
+uses a target prints its name and where it is defined before it starts.
 
 ## Azure Container Apps
 
@@ -22,7 +43,7 @@ cd my-mcp-server
 cargo pmcp add server calculator --template complete
 
 # 2. Generate the Azure deploy artifacts (Dockerfile + .dockerignore + deploy.toml stub)
-cargo pmcp deploy init --target azure-container-apps
+cargo pmcp deploy init --target-type azure-container-apps
 
 # 3. Authenticate (management-plane calls need a fresh interactive token)
 az login
@@ -101,7 +122,7 @@ the explicit next step.
 ## Other targets
 
 - **AWS Lambda** — serverless, OAuth/Cognito built in, CDK-generated infra.
-  `cargo pmcp deploy init --target aws-lambda --oauth cognito`.
+  `cargo pmcp deploy init --target-type aws-lambda --oauth cognito`.
 - **Google Cloud Run** — container target with local `docker buildx` → `gcloud run deploy`.
 - **Cloudflare Workers** — WASM build for edge/global low-latency deployments.
 - **pmcp.run** — managed hosting for quick sharing.

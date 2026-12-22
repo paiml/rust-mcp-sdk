@@ -294,7 +294,7 @@ Each platform handles concurrent requests differently:
 
 ```bash
 # Ideal Lambda use case: Internal business tool
-cargo pmcp deploy init --target aws-lambda
+cargo pmcp deploy init --target-type aws-lambda
 cargo pmcp deploy
 
 # Result: HTTPS endpoint with automatic scaling
@@ -311,8 +311,8 @@ cargo pmcp deploy
 
 ```bash
 # Ideal Cloud Run use case: Data processing with large queries
-cargo pmcp deploy init --target google-cloud-run
-cargo pmcp deploy --target google-cloud-run
+cargo pmcp deploy init --target-type google-cloud-run
+cargo pmcp deploy --target-type google-cloud-run
 
 # Result: Container-based deployment with persistent connections
 # Cost: ~$0.00002400/vCPU-second + memory
@@ -327,8 +327,8 @@ cargo pmcp deploy --target google-cloud-run
 
 ```bash
 # Ideal Workers use case: Global API with caching
-cargo pmcp deploy init --target cloudflare-workers
-cargo pmcp deploy --target cloudflare-workers
+cargo pmcp deploy init --target-type cloudflare-workers
+cargo pmcp deploy --target-type cloudflare-workers
 
 # Result: Edge deployment to 300+ locations
 # Cost: $0.50 per million requests (free tier: 100K/day)
@@ -383,11 +383,11 @@ When to migrate:
 
 ```bash
 # Migration path
-cargo pmcp deploy init --target google-cloud-run
+cargo pmcp deploy init --target-type google-cloud-run
 # Update environment variables
-cargo pmcp deploy --target google-cloud-run
+cargo pmcp deploy --target-type google-cloud-run
 # Verify, then destroy Lambda
-cargo pmcp deploy destroy --target aws-lambda --clean
+cargo pmcp deploy destroy --target-type aws-lambda --clean
 ```
 
 ### Lambda → Workers

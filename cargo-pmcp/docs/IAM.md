@@ -55,7 +55,7 @@ All three are optional; an omitted section = no permissions of that kind.
 ### 1. Scaffold the deploy project (one-time)
 
 ```bash
-cargo pmcp deploy init --target aws-lambda
+cargo pmcp deploy init --target-type aws-lambda
 ```
 
 Creates `.pmcp/deploy.toml` and the `deploy/` CDK project. The initial config has **no `[iam]` section** — the Lambda gets the platform-composition permissions only (DynamoDB `McpServer` table read, cross-Lambda invoke).

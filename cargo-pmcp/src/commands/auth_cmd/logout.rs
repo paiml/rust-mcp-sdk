@@ -90,6 +90,7 @@ mod tests {
             verbose: false,
             no_color: true,
             quiet: true,
+            ..Default::default()
         }
     }
 

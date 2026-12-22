@@ -524,7 +524,7 @@ with your deployment as an asset.
 ### Step 1: Initialize deployment
 
 ```bash
-cargo pmcp deploy init --target pmcp-run
+cargo pmcp deploy init --target-type pmcp-run
 ```
 
 ### Step 2: Configure assets

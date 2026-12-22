@@ -85,6 +85,7 @@ pub fn print_secret_report(
     resolution: &SecretResolution,
     server_id: &str,
     target: &str,
+    target_name: Option<&str>,
     quiet: bool,
 ) {
     if quiet {
@@ -122,9 +123,12 @@ pub fn print_secret_report(
                 },
                 "pmcp-run" => {
                     println!("     {} {}{}", "✗".yellow(), env_name, required_marker);
+                    let target = target_name
+                        .map(|name| format!(" --target {name}"))
+                        .unwrap_or_default();
                     println!(
-                        "       Run: cargo pmcp secret set --server {} {} --target pmcp-run --prompt",
-                        server_id, env_name,
+                        "       Run: cargo pmcp secret set --server {server_id} {env_name} \
+                         --provider pmcp{target} --prompt"
                     );
                 },
                 _ => {
@@ -264,7 +268,7 @@ mod tests {
             missing: vec![req("MISSING_KEY", None, true)],
         };
         // Should not panic
-        print_secret_report(&resolution, "test-server", "aws-lambda", false);
+        print_secret_report(&resolution, "test-server", "aws-lambda", None, false);
     }
 
     #[test]
@@ -276,7 +280,7 @@ mod tests {
             missing: vec![req("MY_SECRET", Some("MY_SECRET_ENV"), true)],
         };
         // Should not panic; the output should contain guidance per D-07
-        print_secret_report(&resolution, "chess", "pmcp-run", false);
+        print_secret_report(&resolution, "chess", "pmcp-run", Some("dev"), false);
     }
 
     #[test]
@@ -286,7 +290,7 @@ mod tests {
             missing: vec![req("MISS", None, true)],
         };
         // Should produce no output and not panic
-        print_secret_report(&resolution, "server", "aws-lambda", true);
+        print_secret_report(&resolution, "server", "aws-lambda", None, true);
     }
 
     #[test]
@@ -296,6 +300,6 @@ mod tests {
             missing: vec![],
         };
         // Should print "No secrets required" and not panic
-        print_secret_report(&resolution, "server", "aws-lambda", false);
+        print_secret_report(&resolution, "server", "aws-lambda", None, false);
     }
 }

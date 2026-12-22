@@ -40,11 +40,11 @@ follow-up ticket).
 
 | Family | Fixture | Stack name | Date | Result |
 |---|---|---|---|---|
-| (a) Plain Lambda | `plain-lambda` shape — `cargo pmcp deploy init --target aws-lambda` (no `--oauth`, no `[[widgets]]`); or the `pmcp-run` sibling shape via `--target pmcp-run` | | | |
-| (b) HTTP API (aws-lambda) | `http-api` golden's shape — `cargo pmcp deploy init --target aws-lambda` (HttpApi/Integration/Route/Stage on top of plain Lambda) | | | |
-| (c) OAuth/Cognito+DCR (aws-lambda) | `oauth-cognito-dcr` golden's shape — `cargo pmcp deploy init --target aws-lambda --oauth cognito` (UserPool + JWT authorizer + DCR ClientsTable) | | | |
-| (d) Built-in server WITH Web Adapter | `[metadata].server_type = "sql-server"` (or `openapi-server`/`workbook-server`) project on `--target aws-lambda` — exercises `ServerShape::BuiltIn` fetch + the `LambdaAdapterLayerArm64:28` Lambda Web Adapter wiring. **Blocked until §2's release-asset gap closes** — the connector binaries (`pmcp-sql-server`/`pmcp-workbook-server`/`pmcp-openapi-server`) must be publishing via `release-binary.yml` first, or `acquire_artifact` 404s. | | | |
-| (e) Widget-carrying | A project with a `[[widgets]]` block (`cargo-pmcp/src/deployment/widgets.rs`) on `--target aws-lambda` — exercises post-deploy widget upload running alongside the renderer + CFN engine, not just the render/apply path alone | | | |
+| (a) Plain Lambda | `plain-lambda` shape — `cargo pmcp deploy init --target-type aws-lambda` (no `--oauth`, no `[[widgets]]`); or the `pmcp-run` sibling shape via `--target-type pmcp-run` | | | |
+| (b) HTTP API (aws-lambda) | `http-api` golden's shape — `cargo pmcp deploy init --target-type aws-lambda` (HttpApi/Integration/Route/Stage on top of plain Lambda) | | | |
+| (c) OAuth/Cognito+DCR (aws-lambda) | `oauth-cognito-dcr` golden's shape — `cargo pmcp deploy init --target-type aws-lambda --oauth cognito` (UserPool + JWT authorizer + DCR ClientsTable) | | | |
+| (d) Built-in server WITH Web Adapter | `[metadata].server_type = "sql-server"` (or `openapi-server`/`workbook-server`) project on `--target-type aws-lambda` — exercises `ServerShape::BuiltIn` fetch + the `LambdaAdapterLayerArm64:28` Lambda Web Adapter wiring. **Blocked until §2's release-asset gap closes** — the connector binaries (`pmcp-sql-server`/`pmcp-workbook-server`/`pmcp-openapi-server`) must be publishing via `release-binary.yml` first, or `acquire_artifact` 404s. | | | |
+| (e) Widget-carrying | A project with a `[[widgets]]` block (`cargo-pmcp/src/deployment/widgets.rs`) on `--target-type aws-lambda` — exercises post-deploy widget upload running alongside the renderer + CFN engine, not just the render/apply path alone | | | |
 
 Notes for whoever runs this:
 

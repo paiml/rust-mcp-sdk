@@ -57,7 +57,7 @@ Before deployment, establish context:
 hint_progression = [
     { trigger = "stuck_on_aws_cli", response = "Run 'aws sts get-caller-identity' to verify credentials. If it fails, run 'aws configure' and enter your access key." },
     { trigger = "stuck_on_cargo_lambda", response = "Install with: cargo install cargo-lambda. It handles cross-compilation for Lambda's ARM64 Linux environment." },
-    { trigger = "stuck_on_deploy_init", response = "From your project directory: cargo pmcp deploy init --target aws-lambda. This creates .pmcp/ with CDK configuration." },
+    { trigger = "stuck_on_deploy_init", response = "From your project directory: cargo pmcp deploy init --target-type aws-lambda. This creates .pmcp/ with CDK configuration." },
     { trigger = "stuck_on_timeout", response = "Database connections take time. In deploy.toml, increase timeout_seconds to 30 or 60. For cold starts, use lazy initialization." },
     { trigger = "stuck_on_binary_size", response = "Add to Cargo.toml: [profile.release] opt-level = 'z', lto = true, strip = true. Smaller binaries = faster cold starts." },
     { trigger = "stuck_on_curl_test", response = "Use the endpoint from 'cargo pmcp deploy outputs'. Test with: curl -X POST https://your-endpoint/mcp -H 'Content-Type: application/json' -d '{...initialize...}'" },

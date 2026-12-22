@@ -1511,20 +1511,20 @@ cargo build --release --target aarch64-unknown-linux-musl --bin bootstrap
 cargo lambda build --release --bin bootstrap
 
 # Or use cargo-pmcp
-cargo pmcp deploy --target aws-lambda
+cargo pmcp deploy --target-type aws-lambda
 ```
 
 ## Deployment
 
 ```bash
 # Deploy to AWS Lambda
-cargo pmcp deploy --target aws-lambda
+cargo pmcp deploy --target-type aws-lambda
 
 # View outputs
-cargo pmcp outputs --target aws-lambda
+cargo pmcp deploy outputs
 
 # View logs
-cargo pmcp logs --target aws-lambda --tail
+cargo pmcp deploy logs --tail
 ```
 
 ## Environment Variables
@@ -1551,8 +1551,7 @@ This architecture allows:
 If you need to deploy to multiple platforms:
 
 - **AWS Lambda**: This package (`bootstrap` binary)
-- **Google Cloud Run**: Use `cargo pmcp deploy init --target google-cloud-run`
-- **Kubernetes**: Use `cargo pmcp deploy init --target kubernetes`
+- **Google Cloud Run**: Use `cargo pmcp deploy init --target-type google-cloud-run`
 - **Standalone**: Run `{server_name}-server` directly
 
 Each deployment target uses a unique binary name to avoid conflicts.
@@ -2666,7 +2665,7 @@ mod phase98_metadata_render_tests {
 
 #[cfg(test)]
 mod azure_container_init_tests {
-    //! Phase 80 Wave 2 Task 2: `deploy init --target azure-container-apps`
+    //! Phase 80 Wave 2 Task 2: `deploy init --target-type azure-container-apps`
     //! dispatches at the top of `execute()`, writes the container artifacts via
     //! the target's own `init()`, and skips the entire AWS-Lambda/CDK path.
     //!

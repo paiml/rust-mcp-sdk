@@ -22,6 +22,8 @@ pub mod test;
 pub mod validate;
 pub mod workbook;
 
+use crate::deployment::targets::pmcp_run::session::{Deployment, Session};
+
 /// Global CLI flags shared across all commands.
 ///
 /// Constructed in `main()` from top-level CLI args and passed to every
@@ -46,11 +48,44 @@ pub struct GlobalFlags {
     /// and explicitly requested output (schema export, test results, secret values) are shown.
     /// All informational, decorative, success, warning, and progress output is suppressed.
     pub quiet: bool,
+    /// The target `main` resolved for this command, if it uses one. Commands
+    /// read it from here and never look a target or endpoint up themselves.
+    pub target: Option<std::sync::Arc<configure::resolver::ResolvedTarget>>,
 }
 
 impl GlobalFlags {
     /// Returns true if decorative output should be shown (i.e. not in quiet mode).
     pub fn should_output(&self) -> bool {
         !self.quiet
+    }
+
+    /// `subcommand` spelled so that it selects the same target again.
+    pub fn command(&self, subcommand: &str) -> String {
+        let name = self.target.as_ref().and_then(|t| t.name.as_deref());
+        name.map_or_else(
+            || format!("cargo pmcp {subcommand}"),
+            |name| format!("cargo pmcp {subcommand} --target {name}"),
+        )
+    }
+
+    /// The pmcp.run deployment selected for this command.
+    ///
+    /// # Errors
+    ///
+    /// When no target was resolved, or it is not a pmcp.run target.
+    pub fn deployment(&self) -> anyhow::Result<Deployment> {
+        self.target
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("no pmcp.run target was resolved for this command"))?
+            .deployment()
+    }
+
+    /// An authenticated session on the selected pmcp.run deployment.
+    ///
+    /// # Errors
+    ///
+    /// When there is no deployment, or no usable login for it.
+    pub async fn pmcp_session(&self) -> anyhow::Result<Session> {
+        self.deployment()?.session().await
     }
 }

@@ -56,9 +56,8 @@ impl TargetConfigV1 {
     pub fn read(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(s) => {
-                let v: Self = toml::from_str(&s).with_context(|| {
-                    format!("config file corrupt — delete {} to reset", path.display())
-                })?;
+                let v: Self = toml::from_str(&s)
+                    .with_context(|| format!("{} is not a valid targets file", path.display()))?;
                 if v.schema_version != Self::CURRENT_VERSION {
                     anyhow::bail!(
                         "config schema_version {} unsupported (expected {}); upgrade cargo-pmcp",
@@ -81,6 +80,18 @@ impl TargetConfigV1 {
     /// Cross-platform atomic on modern Linux + Windows per tempfile docs.
     /// Concurrent writers are last-writer-wins (see module rustdoc).
     pub fn write_atomic(&self, path: &Path) -> Result<()> {
+        self.write(path, true)
+    }
+
+    /// Atomic write of a project's `.pmcp/targets.toml`.
+    ///
+    /// The file is meant to be committed and holds no secrets, so it gets
+    /// ordinary permissions and the project's `.pmcp` directory keeps its own.
+    pub fn write_project_file(&self, path: &Path) -> Result<()> {
+        self.write(path, false)
+    }
+
+    fn write(&self, path: &Path, owner_only: bool) -> Result<()> {
         let parent = path
             .parent()
             .ok_or_else(|| anyhow::anyhow!("config path has no parent: {}", path.display()))?;
@@ -88,7 +99,7 @@ impl TargetConfigV1 {
             .with_context(|| format!("failed to create config dir {}", parent.display()))?;
 
         #[cfg(unix)]
-        {
+        if owner_only {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
@@ -101,9 +112,12 @@ impl TargetConfigV1 {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let mode = if owner_only { 0o600 } else { 0o644 };
             tmp.as_file()
-                .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                .set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
+        #[cfg(not(unix))]
+        let _ = owner_only;
 
         tmp.persist(path)
             .map_err(|e| anyhow::anyhow!("atomic rename failed: {e}"))?;

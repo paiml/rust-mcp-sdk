@@ -165,8 +165,8 @@ fn find_core_package(project_root: &std::path::Path) -> Result<Option<(String, s
 ### Step 6: Test WASM Compilation
 
 ```bash
-cargo pmcp deploy init --target cloudflare-workers
-cargo pmcp deploy --target cloudflare-workers
+cargo pmcp deploy init --target-type cloudflare-workers
+cargo pmcp deploy --target-type cloudflare-workers
 ```
 
 ---
@@ -295,7 +295,7 @@ getrandom = { version = "0.3", features = ["js"] }
 6. **Regenerate Cloudflare adapter**:
    ```bash
    rm -rf deploy/cloudflare
-   cargo pmcp deploy init --target cloudflare-workers
+   cargo pmcp deploy init --target-type cloudflare-workers
    ```
 
 ### For New Projects

@@ -5,6 +5,55 @@ All notable changes to the `cargo-pmcp` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.0] - 2026-12-21
+
+One way to say which environment a command uses, with a separate login for each.
+
+### Changed (breaking)
+
+- **`--target` always means a named target, `--target-type` always means a
+  backend.** A type name on `--target` is an error that shows the right flag.
+  - `deploy --target pmcp-run` is now `deploy --target-type pmcp-run`, or
+    `deploy --target <name>`.
+  - `landing deploy --target pmcp-run` is now the default; the flag is
+    `--target-type`.
+  - `secret --target pmcp` is now `secret --provider pmcp`. In
+    `.pmcp/config.toml` the key `target` is now `provider`, and `api_url` in
+    `[providers.pmcp]` is refused: the endpoint comes from the selected target.
+- **Log in again once per environment.** Logins from earlier versions, in
+  `~/.pmcp/credentials.toml`, are not read. The file is left in place.
+- A command that needs a target stops when several fit and none is selected,
+  instead of using a default. A selected target of the wrong type is an error.
+- `PMCP_API_URL` and the `PMCP_RUN_*` overrides apply only when no target is
+  selected. With one selected, a different value is refused.
+- A target cannot be named after a target type. An existing one is listed but
+  cannot be selected until it is renamed.
+- `secret` no longer guesses a store when several targets are defined and none
+  is selected. Use `--target <name>` or `--provider`.
+- A pmcp.run endpoint must use `https`; `http` works for the local machine only.
+
+### Added
+
+- **Several logins at once.** Each pmcp.run deployment keeps its own login and
+  discovery cache, so switching from dev to prod needs no new login and
+  terminals can use different environments in parallel.
+- **Project targets.** `configure add --project` writes `.pmcp/targets.toml`,
+  to be committed. When a project has that file, only its targets can be
+  selected there.
+- `--target` works before and after any subcommand.
+- `configure list` and `configure show` tell where a target is defined and
+  whether it has a login.
+
+### Fixed
+
+- **`secret` commands use the selected target.** With an empty or expired
+  discovery cache they sent the secret to `https://api.pmcp.run` whatever the
+  target. Token refresh had the same defect.
+- The rollback hint after a failed post-deploy check, and other printed
+  follow-up commands, name the environment that was used.
+- `secret` does not log or print secret values from requests or responses, and
+  pmcp.run requests are not redirected to other hosts.
+
 ## [0.31.1] - 2026-12-16
 
 ### Changed

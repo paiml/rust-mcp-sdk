@@ -654,6 +654,7 @@ mod tests {
             verbose: false,
             no_color: true,
             quiet: true,
+            ..Default::default()
         };
         let err = execute(args, &gf).expect_err("accept without effective-date must bail");
         assert!(

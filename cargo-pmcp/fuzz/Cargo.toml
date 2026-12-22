@@ -108,3 +108,12 @@ path = "fuzz_targets/fuzz_mcp_path.rs"
 doc = false
 test = false
 bench = false
+
+# `.pmcp/targets.toml` / `~/.pmcp/config.toml` parsing plus the URL-to-file-name
+# key of per-deployment state, reached through `test_support`.
+[[bin]]
+name = "fuzz_target_settings"
+path = "fuzz_targets/fuzz_target_settings.rs"
+doc = false
+test = false
+bench = false

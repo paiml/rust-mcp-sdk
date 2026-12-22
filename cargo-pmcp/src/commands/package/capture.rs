@@ -11,7 +11,7 @@ use clap::Args;
 use colored::Colorize;
 
 use crate::commands::GlobalFlags;
-use crate::deployment::targets::pmcp_run::{auth, graphql};
+use crate::deployment::targets::pmcp_run::{graphql, session::Session};
 
 /// `rootComponentType` — v1 only supports capturing a team's workflow graph.
 const ROOT_COMPONENT_TYPE_TEAM: &str = "team";
@@ -71,16 +71,13 @@ pub struct CaptureArgs {
 /// `--bump` interactively over a TTY (or failing loud non-interactively).
 pub async fn execute(args: CaptureArgs, global_flags: &GlobalFlags) -> Result<()> {
     let output = global_flags.should_output();
-    let credentials = auth::get_credentials()
-        .await
-        .context("Not authenticated. Run: cargo pmcp login")?;
-    let access_token = credentials.access_token;
+    let session = global_flags.pmcp_session().await?;
 
     let mut bump = args.bump.clone();
 
     loop {
-        let submitted = submit(&access_token, &args, bump.as_deref(), output).await?;
-        let status = poll_capture_status(&access_token, &submitted.capture_id, output).await?;
+        let submitted = submit(&session, &args, bump.as_deref(), output).await?;
+        let status = poll_capture_status(&session, &submitted.capture_id, output).await?;
 
         match status.status.as_str() {
             "completed" => {
@@ -99,7 +96,7 @@ pub async fn execute(args: CaptureArgs, global_flags: &GlobalFlags) -> Result<()
 /// Submit the capture job, printing a short status line when output is
 /// enabled.
 async fn submit(
-    access_token: &str,
+    session: &Session,
     args: &CaptureArgs,
     bump: Option<&str>,
     output: bool,
@@ -114,7 +111,7 @@ async fn submit(
     }
 
     graphql::submit_package_capture(
-        access_token,
+        session,
         ROOT_COMPONENT_TYPE_TEAM,
         &args.team_id,
         &args.version,
@@ -197,12 +194,12 @@ fn prompt_bump_level(divergent: &[String]) -> Result<String> {
 /// [`POLL_INTERVAL`]), or `Err` once [`MAX_TRANSIENT_RETRIES`] is exceeded.
 /// Extracted from [`poll_capture_status`] to keep it within the complexity gate.
 async fn fetch_capture_status_once(
-    access_token: &str,
+    session: &Session,
     capture_id: &str,
     transient_failures: &mut u32,
     output: bool,
 ) -> Result<Option<graphql::CaptureStatus>> {
-    match graphql::get_package_capture_status(access_token, capture_id).await {
+    match graphql::get_package_capture_status(session, capture_id).await {
         Ok(status) => {
             *transient_failures = 0;
             Ok(Some(status))
@@ -286,7 +283,7 @@ fn classify_capture_status(
 /// `failed`), bounded by [`MAX_POLL_WAIT`] and tolerating up to
 /// [`MAX_TRANSIENT_RETRIES`] consecutive transport-level failures.
 async fn poll_capture_status(
-    access_token: &str,
+    session: &Session,
     capture_id: &str,
     output: bool,
 ) -> Result<graphql::CaptureStatus> {
@@ -310,8 +307,7 @@ async fn poll_capture_status(
         }
 
         let Some(status) =
-            fetch_capture_status_once(access_token, capture_id, &mut transient_failures, output)
-                .await?
+            fetch_capture_status_once(session, capture_id, &mut transient_failures, output).await?
         else {
             continue;
         };

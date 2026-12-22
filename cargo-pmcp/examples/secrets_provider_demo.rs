@@ -50,9 +50,9 @@ fn main() {
     println!("=== Target Selection ===\n");
 
     println!("Explicit target selection:");
-    println!("  cargo pmcp secret list --target local");
-    println!("  cargo pmcp secret list --target pmcp");
-    println!("  cargo pmcp secret list --target aws\n");
+    println!("  cargo pmcp secret list --provider local");
+    println!("  cargo pmcp secret list --provider pmcp");
+    println!("  cargo pmcp secret list --provider aws\n");
 
     println!("Auto-detection (when --target omitted):");
     println!("  1. Check for pmcp.run authentication");
@@ -63,17 +63,17 @@ fn main() {
     println!("=== pmcp.run Production Workflow ===\n");
 
     println!("1. Authenticate with pmcp.run:");
-    println!("   cargo pmcp login\n");
+    println!("   cargo pmcp deploy login\n");
 
     println!("2. Set organization-level secrets:");
-    println!("   cargo pmcp secret set chess/ANTHROPIC_API_KEY --target pmcp --prompt\n");
+    println!("   cargo pmcp secret set chess/ANTHROPIC_API_KEY --provider pmcp --prompt\n");
 
     println!("3. Secrets are stored at organization level:");
     println!("   - Path: pmcp/orgs/{{org_id}}/credentials");
     println!("   - Structure: {{\"server-id\": {{\"KEY\": \"value\"}}}}\n");
 
     println!("4. Deploy with secrets:");
-    println!("   cargo pmcp deploy --target pmcp-run");
+    println!("   cargo pmcp deploy --target-type pmcp-run");
     println!("   # Secrets are automatically available to your MCP server\n");
 
     // AWS workflow (when implemented)
@@ -91,7 +91,7 @@ fn main() {
     println!("  export AWS_PROFILE=my-profile\n");
 
     println!("Set secrets in AWS:");
-    println!("  cargo pmcp secret set chess/ANTHROPIC_API_KEY --target aws --prompt\n");
+    println!("  cargo pmcp secret set chess/ANTHROPIC_API_KEY --provider aws --prompt\n");
 
     // Check provider status
     println!("=== Check Provider Status ===\n");

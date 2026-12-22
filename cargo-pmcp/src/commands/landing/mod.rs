@@ -11,6 +11,8 @@ use anyhow::Result;
 use clap::Subcommand;
 use std::path::PathBuf;
 
+use crate::commands::configure::name_validation::parse_target_type;
+
 #[derive(Debug, Subcommand)]
 pub enum LandingCommand {
     /// Initialize a new landing page for your MCP server
@@ -60,9 +62,9 @@ pub enum LandingCommand {
         #[arg(long, default_value = "./landing")]
         dir: PathBuf,
 
-        /// Deployment target
-        #[arg(long, default_value = "pmcp-run")]
-        target: String,
+        /// Deployment target type
+        #[arg(long, default_value = "pmcp-run", value_parser = parse_target_type)]
+        target_type: String,
 
         /// MCP server to link to (optional - auto-detected from deployment)
         #[arg(long)]
@@ -76,7 +78,6 @@ impl LandingCommand {
         project_root: PathBuf,
         global_flags: &crate::commands::GlobalFlags,
     ) -> Result<()> {
-        let _ = global_flags; // quiet handled via PMCP_QUIET in sub-modules
         match self {
             LandingCommand::Init {
                 template,
@@ -99,9 +100,12 @@ impl LandingCommand {
 
             LandingCommand::Deploy {
                 dir,
-                target,
+                target_type,
                 server,
-            } => deploy::deploy_landing_page(project_root, dir, target, server).await,
+            } => {
+                deploy::deploy_landing_page(project_root, dir, target_type, server, global_flags)
+                    .await
+            },
         }
     }
 }

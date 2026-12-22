@@ -36,7 +36,7 @@ Before starting, verify you have:
 
 ```bash
 # From your project directory
-cargo pmcp deploy init --target aws-lambda
+cargo pmcp deploy init --target-type aws-lambda
 
 # This creates .pmcp/ with CDK configuration
 ```

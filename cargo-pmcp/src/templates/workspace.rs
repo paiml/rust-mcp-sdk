@@ -126,7 +126,7 @@ dev:
 
 deploy:
 	@echo "Deploying to production..."
-	@echo "Use: cargo pmcp deploy --server <name> --target lambda"
+	@echo "Use: cargo pmcp deploy --target-type aws-lambda"
 
 clean:
 	cargo clean

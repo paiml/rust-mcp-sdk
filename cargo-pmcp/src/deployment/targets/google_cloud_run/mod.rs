@@ -98,7 +98,7 @@
 //! ```bash
 //! gcloud auth login
 //! gcloud config set project my-gcp-project
-//! cargo pmcp deploy --target google-cloud-run
+//! cargo pmcp deploy --target-type google-cloud-run
 //! ```
 //!
 //! All `gcloud run deploy` flags (`--memory`, `--cpu`,

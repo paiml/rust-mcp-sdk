@@ -2,8 +2,13 @@ use anyhow::{bail, Context, Result};
 use clap::Parser;
 use std::path::{Path, PathBuf};
 
+use crate::commands::configure::name_validation::parse_target_type;
+use crate::commands::configure::resolver::{Need, TypeNeed, PMCP_RUN};
 use crate::commands::configure::workspace::find_deploy_root;
 use crate::commands::flags::FormatValue;
+use crate::commands::GlobalFlags;
+use crate::deployment::targets::pmcp_run::session::Session;
+use crate::deployment::DeployConfig;
 
 /// Detect server name from Cargo.toml in the project root or core workspace
 fn detect_server_name(project_root: &Path) -> Result<String> {
@@ -327,43 +332,14 @@ pub mod init;
 
 use init::InitCommand;
 
-/// Phase 77: resolve target and emit D-13 banner. Idempotent (OnceLock-guarded).
-///
-/// Safe to call from every AWS-touching code path; the OnceLock prevents duplicate output.
-/// Errors are logged but not propagated (banner is informational, not load-bearing).
-///
-/// `project_root` is the workspace root (typically `find_workspace_root()`); `deploy_config`
-/// is the loaded `DeployConfig` (when available — pass `None` for early-init paths that don't
-/// yet have one). The resolver re-runs precedence resolution; the OnceLock guard makes
-/// duplicate emissions across the dispatch tree no-ops.
-fn emit_target_banner_if_resolved(
-    global_flags: &crate::commands::GlobalFlags,
-    project_root: &std::path::Path,
-    deploy_config: Option<&crate::deployment::config::DeployConfig>,
-) {
-    match crate::commands::configure::resolver::resolve_target(
-        None,
-        None,
-        project_root,
-        deploy_config,
-    ) {
-        Ok(Some(resolved)) => {
-            let _ = crate::commands::configure::banner::emit_resolved_banner_once(
-                &resolved,
-                global_flags.quiet,
-            );
-        },
-        Ok(None) => { /* D-11 zero-touch: no banner */ },
-        Err(_) => { /* swallow — error already surfaced at dispatch time in main.rs */ },
-    }
-}
-
 #[derive(Debug, Parser)]
 pub struct DeployCommand {
-    /// Deployment target TYPE (aws-lambda, cloudflare-workers, pmcp-run, google-cloud-run).
-    /// Selects which deployment backend to use. NOT to be confused with the global `--target`
-    /// flag which selects a NAMED target from `~/.pmcp/config.toml` (Phase 77).
-    #[arg(long = "target-type", alias = "target", global = true)]
+    /// Deployment target type: aws-lambda, azure-container-apps, cloudflare-workers,
+    /// google-cloud-run or pmcp-run.
+    ///
+    /// Only needed when no target is selected and `.pmcp/deploy.toml` does not say.
+    /// To choose an environment such as dev or prod, use `--target <name>`.
+    #[arg(long = "target-type", global = true, value_parser = parse_target_type)]
     target_type: Option<String>,
 
     /// Use shared OAuth pool for SSO (pmcp-run only).
@@ -441,7 +417,7 @@ pub struct DeployCommand {
     /// auto-rollback will misread this — the deploy DID succeed at the
     /// infrastructure level. Exit code 3 is unique-per-failure-mode for
     /// CI/CD detection (REVISION 3 HIGH-2). To roll back manually, run:
-    ///     cargo pmcp deploy rollback --target <target>
+    ///     cargo pmcp deploy rollback
     #[arg(long, value_name = "MODE", value_parser = parse_on_test_failure_flag)]
     on_test_failure: Option<crate::deployment::post_deploy_tests::OnFailure>,
 
@@ -830,6 +806,19 @@ impl DeployCommand {
     }
 
     async fn execute_async(&self, global_flags: &crate::commands::GlobalFlags) -> Result<()> {
+        // Login state belongs to the deployment, not to a project, so these work
+        // from any directory.
+        if let Some(action) = &self.action {
+            match action {
+                DeployAction::Login => return global_flags.deployment()?.login().await,
+                DeployAction::Logout => return global_flags.deployment()?.logout().await,
+                DeployAction::Oauth { action } => {
+                    return handle_oauth_action(action, &global_flags.pmcp_session().await?).await
+                },
+                _ => {},
+            }
+        }
+
         // Anchor project_root on `.pmcp/deploy.toml` (or an explicit
         // --manifest-path), NOT on the first ancestor Cargo.toml. init falls
         // back to current_dir(); reads error "Deployment not initialized".
@@ -841,10 +830,13 @@ impl DeployCommand {
         }
 
         // Get target from flag or config
-        let target_id = self.get_target_id(&project_root)?;
+        let target_id = self.target_type_id(&project_root, global_flags)?;
 
         // Get target registry and resolve target
-        let registry = crate::deployment::TargetRegistry::new();
+        let deployment = (target_id == PMCP_RUN)
+            .then(|| global_flags.deployment())
+            .transpose()?;
+        let registry = crate::deployment::TargetRegistry::for_deployment(deployment);
         let target = registry.get(&target_id)?;
 
         match &self.action {
@@ -870,7 +862,6 @@ impl DeployCommand {
                         // the container arm writes a deploy.toml stub + invokes
                         // the target's init() (Dockerfile) and skips AWS creds + CDK.
                         if target_id == "aws-lambda" || target_id == "azure-container-apps" {
-                            emit_target_banner_if_resolved(global_flags, &project_root, None);
                             let mut cmd = InitCommand::new(project_root)
                                 .with_region(&init_region)
                                 .with_credentials_check(!skip_credentials_check)
@@ -962,22 +953,15 @@ impl DeployCommand {
                                 }
                             }
 
-                            emit_target_banner_if_resolved(
-                                global_flags,
-                                &project_root,
-                                Some(&config),
-                            );
                             target.init(&config).await
                         }
                     },
                     DeployAction::Logs { tail, lines } => {
                         let config = crate::deployment::DeployConfig::load(&project_root)?;
-                        emit_target_banner_if_resolved(global_flags, &project_root, Some(&config));
                         target.logs(&config, *tail, *lines).await
                     },
                     DeployAction::Metrics { period } => {
                         let config = crate::deployment::DeployConfig::load(&project_root)?;
-                        emit_target_banner_if_resolved(global_flags, &project_root, Some(&config));
                         let metrics = target.metrics(&config, period).await?;
                         // Requested data -- always show
                         println!("Metrics for {}: {}", target.name(), metrics.period);
@@ -985,7 +969,6 @@ impl DeployCommand {
                     },
                     DeployAction::Test {} => {
                         let config = crate::deployment::DeployConfig::load(&project_root)?;
-                        emit_target_banner_if_resolved(global_flags, &project_root, Some(&config));
                         let results = target.test(&config, global_flags.verbose).await?;
                         // Test results are requested output
                         if results.success {
@@ -1003,7 +986,6 @@ impl DeployCommand {
                     },
                     DeployAction::Rollback { version, yes: _ } => {
                         let config = crate::deployment::DeployConfig::load(&project_root)?;
-                        emit_target_banner_if_resolved(global_flags, &project_root, Some(&config));
                         target.rollback(&config, version.as_deref()).await
                     },
                     DeployAction::Destroy {
@@ -1012,7 +994,6 @@ impl DeployCommand {
                         no_wait,
                     } => {
                         let config = crate::deployment::DeployConfig::load(&project_root)?;
-                        emit_target_banner_if_resolved(global_flags, &project_root, Some(&config));
 
                         if !yes {
                             println!("WARNING: This will destroy deployment on {}", target.name());
@@ -1038,7 +1019,8 @@ impl DeployCommand {
                                     println!("{}", op.message);
                                     println!();
                                     println!("Destruction initiated. Use the following to check progress:");
-                                    println!("   cargo pmcp deploy status {}", op.operation_id);
+                                    let status = format!("deploy status {}", op.operation_id);
+                                    println!("   {}", global_flags.command(&status));
                                 }
                             } else if global_flags.should_output() {
                                 println!("{}", result.message);
@@ -1051,7 +1033,6 @@ impl DeployCommand {
                     },
                     DeployAction::Secrets { action } => {
                         let config = crate::deployment::DeployConfig::load(&project_root)?;
-                        emit_target_banner_if_resolved(global_flags, &project_root, Some(&config));
                         let secrets_action = match action {
                             SecretsAction::Set { key, from_env } => {
                                 crate::deployment::SecretsAction::Set {
@@ -1072,7 +1053,6 @@ impl DeployCommand {
                     DeployAction::Outputs { format } => {
                         let config = crate::deployment::DeployConfig::load(&project_root)?;
                         validate_endpoint_settings(&config)?;
-                        emit_target_banner_if_resolved(global_flags, &project_root, Some(&config));
                         let outputs =
                             with_mcp_endpoint(&target_id, &config, target.outputs(&config).await?);
 
@@ -1086,35 +1066,8 @@ impl DeployCommand {
                         }
                         Ok(())
                     },
-                    DeployAction::Login => {
-                        // Login is target-specific
-                        match target_id.as_str() {
-                            "pmcp-run" => {
-                                emit_target_banner_if_resolved(global_flags, &project_root, None);
-                                crate::deployment::targets::pmcp_run::login().await
-                            },
-                            _ => {
-                                bail!("Login is not supported for target: {}", target_id);
-                            },
-                        }
-                    },
-                    DeployAction::Logout => {
-                        // Logout is target-specific (local-only — no AWS/pmcp.run call,
-                        // banner intentionally NOT emitted per RESEARCH §7).
-                        match target_id.as_str() {
-                            "pmcp-run" => crate::deployment::targets::pmcp_run::logout(),
-                            _ => {
-                                bail!("Logout is not supported for target: {}", target_id);
-                            },
-                        }
-                    },
-                    DeployAction::Oauth { action } => {
-                        // OAuth is only supported for pmcp-run target
-                        if target_id != "pmcp-run" {
-                            bail!("OAuth management is only supported for pmcp-run target");
-                        }
-                        emit_target_banner_if_resolved(global_flags, &project_root, None);
-                        handle_oauth_action(action).await
+                    DeployAction::Login | DeployAction::Logout | DeployAction::Oauth { .. } => {
+                        unreachable!("handled before the project root is resolved")
                     },
                     DeployAction::Status { operation_id } => {
                         // Status is only supported for targets with async operations
@@ -1130,7 +1083,6 @@ impl DeployCommand {
                             println!();
                         }
 
-                        emit_target_banner_if_resolved(global_flags, &project_root, None);
                         let status = target.get_operation_status(operation_id).await?;
 
                         // Status output is requested data
@@ -1177,6 +1129,7 @@ impl DeployCommand {
                     &resolution,
                     &metadata.server_id,
                     &target_id,
+                    global_flags.target.as_ref().and_then(|t| t.name.as_deref()),
                     !global_flags.should_output(),
                 );
 
@@ -1205,8 +1158,6 @@ impl DeployCommand {
                         "   Note: pmcp.run injects secrets server-side from its managed Secrets Manager."
                     );
                 }
-
-                emit_target_banner_if_resolved(global_flags, &project_root, Some(&config));
 
                 // Step 2.5: Widget pre-build (Phase 79 — Failure Mode A + B mitigation).
                 //
@@ -1280,13 +1231,16 @@ impl DeployCommand {
                     let pdt_config = self.materialize_post_deploy_config(&config);
                     let widgets_present = !detected_widgets.is_empty();
                     let url = outputs.url.as_deref().unwrap_or("");
-                    let target_id_str = target.id();
+                    let deployed_to = crate::deployment::post_deploy_tests::DeployedTo {
+                        kind: target.id(),
+                        name: global_flags.target.as_ref().and_then(|t| t.name.as_deref()),
+                    };
                     let quiet = !global_flags.should_output();
 
                     if let Err(failure) =
                         crate::deployment::post_deploy_tests::run_post_deploy_tests(
                             url,
-                            target_id_str,
+                            deployed_to,
                             widgets_present,
                             &pdt_config,
                             quiet,
@@ -1346,7 +1300,8 @@ impl DeployCommand {
                             shared_pool: Some(pool_name.clone()),
                         };
 
-                        handle_oauth_action(&oauth_action).await?;
+                        handle_oauth_action(&oauth_action, &global_flags.pmcp_session().await?)
+                            .await?;
                     } else if !self.no_oauth && global_flags.should_output() {
                         // Check if OAuth is already enabled (from backend query)
                         let oauth_already_enabled = outputs
@@ -1362,13 +1317,13 @@ impl DeployCommand {
                             if let Some(server_id) =
                                 outputs.custom.get("server_id").and_then(|v| v.as_str())
                             {
-                                println!(
-                                    "   cargo pmcp deploy oauth enable --server {}",
-                                    server_id
-                                );
-                                println!("   cargo pmcp deploy oauth enable --server {} --shared-pool <name>", server_id);
+                                let enable = format!("deploy oauth enable --server {server_id}");
+                                println!("   {}", global_flags.command(&enable));
+                                let shared = format!("{enable} --shared-pool <name>");
+                                println!("   {}", global_flags.command(&shared));
                             } else {
-                                println!("   cargo pmcp deploy oauth enable --server <server_id>");
+                                let enable = "deploy oauth enable --server <server_id>";
+                                println!("   {}", global_flags.command(enable));
                             }
                         }
                     }
@@ -1379,31 +1334,74 @@ impl DeployCommand {
         }
     }
 
-    fn get_target_id(&self, project_root: &PathBuf) -> Result<String> {
-        // Priority: --target-type/--target flag > config file > default.
-        //
-        // The flag value is resolved against BOTH the known backend types
-        // (aws-lambda, cloudflare-workers, google-cloud-run, pmcp-run) AND the
-        // operator's configured named targets, so `--target prod` (a named
-        // target) and `--target pmcp-run` (a backend type) both work. An
-        // unknown value hard-errors here with a helpful message BEFORE
-        // `registry.get` would emit its bare "Unknown deployment target".
-        if let Some(value) = &self.target_type {
-            let registry = crate::deployment::TargetRegistry::new();
-            let valid_owned: Vec<String> =
-                registry.list().iter().map(|t| t.id().to_string()).collect();
-            let valid_types: Vec<&str> = valid_owned.iter().map(String::as_str).collect();
-            let named = read_named_target_kinds();
-            return resolve_target_flag(value, &valid_types, &named);
+    /// The type to deploy to: the resolved target's, else `--target-type`, else
+    /// `.pmcp/deploy.toml`, else aws-lambda.
+    fn target_type_id(&self, project_root: &Path, global_flags: &GlobalFlags) -> Result<String> {
+        if let Some(target) = &global_flags.target {
+            return Ok(target.kind.clone());
         }
-
-        // Try to read from config
-        if let Ok(config) = crate::deployment::DeployConfig::load(project_root) {
-            return Ok(config.target.target_type.clone());
+        if let Some(kind) = &self.target_type {
+            return Ok(kind.clone());
         }
+        Ok(Self::load_config_if_present(project_root)?
+            .map_or_else(|| "aws-lambda".to_string(), |c| c.target.target_type))
+    }
 
-        // Default to AWS Lambda
-        Ok("aws-lambda".to_string())
+    /// `.pmcp/deploy.toml`, or `None` when there is none. A file that does not
+    /// parse is an error, not an absence.
+    fn load_config_if_present(project_root: &Path) -> Result<Option<DeployConfig>> {
+        if !project_root.join(".pmcp/deploy.toml").exists() {
+            return Ok(None);
+        }
+        DeployConfig::load(project_root).map(Some)
+    }
+
+    /// Directory whose target settings apply: the `--manifest-path` project,
+    /// else the current directory.
+    pub fn settings_dir(&self) -> Result<PathBuf> {
+        match &self.manifest_path {
+            Some(path) => Self::resolve_manifest_override(path),
+            None => std::env::current_dir().context("Failed to get current directory"),
+        }
+    }
+
+    /// What this command needs from target selection, and the deploy.toml that
+    /// fills in fields the target leaves out. `named` says whether the user
+    /// named a target (variable, flag or marker).
+    pub fn target_need(&self, named: bool) -> Result<(Need, Option<DeployConfig>)> {
+        match &self.action {
+            Some(DeployAction::Login | DeployAction::Logout | DeployAction::Oauth { .. }) => {
+                if let Some(kind) = self.target_type.as_deref().filter(|k| *k != PMCP_RUN) {
+                    bail!("deploy login, logout and oauth are for {PMCP_RUN} targets, not {kind}");
+                }
+                Ok((Need::pmcp_run("this command"), None))
+            },
+            Some(DeployAction::Init { .. }) => {
+                let root = self.resolve_project_root(true)?;
+                let config = Self::load_config_if_present(&root)?;
+                let need = init_need(
+                    self.target_type.as_deref(),
+                    config.as_ref().map(|c| c.target.target_type.as_str()),
+                    named,
+                );
+                Ok((need, config))
+            },
+            _ => {
+                let root = self.resolve_project_root(false)?;
+                let config = DeployConfig::load(&root)?;
+                let file_type = config.target.target_type.as_str();
+                let need = match self.target_type.as_deref() {
+                    Some(flag) => Need::Type(TypeNeed {
+                        kind: flag.to_string(),
+                        because: "--target-type".to_string(),
+                        also: Some((file_type.to_string(), ".pmcp/deploy.toml".to_string())),
+                        ignore_other_marker: false,
+                    }),
+                    None => Need::of_type(file_type, ".pmcp/deploy.toml"),
+                };
+                Ok((need, Some(config)))
+            },
+        }
     }
 
     /// Resolve a project root from an explicit `--manifest-path` override.
@@ -1523,136 +1521,24 @@ endpoint = "{}"
     }
 }
 
-/// Read the operator's configured named targets from the user config and map
-/// each name to the backend type it deploys to (its `type_tag()`).
-///
-/// A missing or unreadable user config is treated as "no named targets" (an
-/// empty map) — never an error, because most operators have no named targets
-/// and `--target <backend-type>` must keep working regardless.
-fn read_named_target_kinds() -> std::collections::BTreeMap<String, String> {
-    use crate::commands::configure::config::{default_user_config_path, TargetConfigV1};
-    let path = default_user_config_path();
-    TargetConfigV1::read(&path).map_or_else(
-        |_| std::collections::BTreeMap::new(),
-        |cfg| {
-            cfg.targets
-                .into_iter()
-                .map(|(name, entry)| (name, entry.type_tag().to_string()))
-                .collect()
-        },
-    )
-}
-
-/// Resolve a `--target` / `--target-type` flag value into a backend type id.
-///
-/// Resolution order:
-/// 1. `value` is a known backend type (`valid_types`) → returns it unchanged.
-/// 2. `value` is a configured named target (`named` maps name → backend type)
-///    → returns the backend type that named target deploys to.
-/// 3. Otherwise → hard-errors with a message listing the valid backend types,
-///    the configured named-target names, and (when `value` is a near-miss of a
-///    known type) a `--target-type` hint.
-///
-/// This is the single unified path for both `--target` and its
-/// `--target-type` synonym; both flow through here so they behave identically.
-///
-/// # Errors
-///
-/// Returns an error when `value` is neither a known backend type nor a
-/// configured named target.
-fn resolve_target_flag(
-    value: &str,
-    valid_types: &[&str],
-    named: &std::collections::BTreeMap<String, String>,
-) -> Result<String> {
-    if valid_types.contains(&value) {
-        return Ok(value.to_string());
+/// What `deploy init` needs. It may set the type, so `--target-type` overrides
+/// an existing deploy.toml and a marker for another type.
+fn init_need(flag: Option<&str>, file: Option<&str>, named: bool) -> Need {
+    match (flag, file) {
+        (Some(kind), _) => Need::Type(TypeNeed {
+            kind: kind.to_string(),
+            because: "--target-type".to_string(),
+            also: None,
+            ignore_other_marker: true,
+        }),
+        (None, Some(kind)) => Need::of_type(kind, ".pmcp/deploy.toml"),
+        (None, None) if named => Need::Named,
+        (None, None) => Need::of_type("aws-lambda", "deploy init"),
     }
-    if let Some(backend) = named.get(value) {
-        return Ok(backend.clone());
-    }
-    bail!("{}", unknown_target_message(value, valid_types, named));
-}
-
-/// Build the helpful hard-error message for an unknown `--target` value.
-///
-/// Lists the valid backend types and the configured named-target names, and
-/// appends a `--target-type <type>` hint when `value` looks like a near-miss
-/// of a known backend type (a prefix of, or within edit-distance 1 of, a known
-/// type).
-fn unknown_target_message(
-    value: &str,
-    valid_types: &[&str],
-    named: &std::collections::BTreeMap<String, String>,
-) -> String {
-    let types_list = valid_types.join(", ");
-    let named_list = if named.is_empty() {
-        "(none configured)".to_string()
-    } else {
-        named.keys().cloned().collect::<Vec<_>>().join(", ")
-    };
-
-    let mut msg = format!(
-        "Unknown --target value '{value}'.\n  \
-         Valid backend types: {types_list}\n  \
-         Configured named targets: {named_list}"
-    );
-
-    if let Some(suggestion) = near_miss_hint(value, valid_types) {
-        msg.push_str(&format!("\n  Did you mean `--target-type {suggestion}`?"));
-    }
-
-    msg
-}
-
-/// Return the first known backend type that `value` is a near-miss of: either
-/// `value` is a prefix of the type, or the two are within Levenshtein
-/// edit-distance 1. Returns `None` when nothing is close.
-fn near_miss_hint(value: &str, valid_types: &[&str]) -> Option<String> {
-    valid_types
-        .iter()
-        .find(|t| t.starts_with(value) || levenshtein_within_one(value, t))
-        .map(|t| (*t).to_string())
-}
-
-/// Returns `true` when `a` and `b` are within Levenshtein edit-distance 1
-/// (equal, or differ by a single insertion, deletion, or substitution).
-fn levenshtein_within_one(a: &str, b: &str) -> bool {
-    let (a, b): (&[u8], &[u8]) = (a.as_bytes(), b.as_bytes());
-    let (la, lb) = (a.len(), b.len());
-    if la.abs_diff(lb) > 1 {
-        return false;
-    }
-    if la == lb {
-        // At most one substitution.
-        return a.iter().zip(b).filter(|(x, y)| x != y).count() <= 1;
-    }
-    // Lengths differ by exactly 1: the longer must contain the shorter with a
-    // single character skipped.
-    let (short, long) = if la < lb { (a, b) } else { (b, a) };
-    let (mut i, mut j, mut skipped) = (0usize, 0usize, false);
-    while i < short.len() && j < long.len() {
-        if short[i] == long[j] {
-            i += 1;
-            j += 1;
-        } else if skipped {
-            return false;
-        } else {
-            skipped = true;
-            j += 1;
-        }
-    }
-    true
 }
 
 /// Handle OAuth subcommands for pmcp.run
-async fn handle_oauth_action(action: &OAuthAction) -> Result<()> {
-    use crate::deployment::targets::pmcp_run::auth;
-
-    // Get credentials once; individual handlers consume access_token.
-    let credentials = auth::get_credentials().await?;
-    let access_token = &credentials.access_token;
-
+async fn handle_oauth_action(action: &OAuthAction, session: &Session) -> Result<()> {
     match action {
         OAuthAction::Enable {
             server,
@@ -1663,7 +1549,7 @@ async fn handle_oauth_action(action: &OAuthAction) -> Result<()> {
             shared_pool,
         } => {
             handle_oauth_enable(
-                access_token,
+                session,
                 server,
                 copy_from.as_deref(),
                 scopes.clone(),
@@ -1673,8 +1559,8 @@ async fn handle_oauth_action(action: &OAuthAction) -> Result<()> {
             )
             .await
         },
-        OAuthAction::Disable { server } => handle_oauth_disable(access_token, server).await,
-        OAuthAction::Status { server } => handle_oauth_status(access_token, server).await,
+        OAuthAction::Disable { server } => handle_oauth_disable(session, server).await,
+        OAuthAction::Status { server } => handle_oauth_status(session, server).await,
     }
 }
 
@@ -1688,7 +1574,7 @@ fn oauth_not_quiet() -> bool {
 /// endpoint + SSO details.
 #[allow(clippy::too_many_arguments)]
 async fn handle_oauth_enable(
-    access_token: &str,
+    session: &Session,
     server: &str,
     copy_from: Option<&str>,
     scopes: Option<Vec<String>>,
@@ -1706,7 +1592,7 @@ async fn handle_oauth_enable(
     // Resolve final configuration values
     // Priority: explicit params > copied values > defaults
     let (final_scopes, final_dcr, final_public_clients, final_shared_pool) = resolve_oauth_config(
-        access_token,
+        session,
         copy_from,
         scopes,
         dcr,
@@ -1726,7 +1612,7 @@ async fn handle_oauth_enable(
     }
 
     let oauth_config = graphql::configure_server_oauth(
-        access_token,
+        session,
         server,
         true,
         Some(final_scopes),
@@ -1754,7 +1640,7 @@ async fn handle_oauth_enable(
 }
 
 /// Implement `OAuthAction::Disable`.
-async fn handle_oauth_disable(access_token: &str, server: &str) -> Result<()> {
+async fn handle_oauth_disable(session: &Session, server: &str) -> Result<()> {
     use crate::deployment::targets::pmcp_run::graphql;
 
     let not_quiet = oauth_not_quiet();
@@ -1763,7 +1649,7 @@ async fn handle_oauth_disable(access_token: &str, server: &str) -> Result<()> {
         println!();
     }
 
-    graphql::disable_server_oauth(access_token, server)
+    graphql::disable_server_oauth(session, server)
         .await
         .context("Failed to disable OAuth")?;
 
@@ -1772,23 +1658,24 @@ async fn handle_oauth_disable(access_token: &str, server: &str) -> Result<()> {
         println!();
         println!("Note: The Cognito User Pool was NOT deleted.");
         println!("   You can re-enable OAuth at any time with:");
-        println!("   cargo pmcp deploy oauth enable --server {}", server);
+        let enable = format!("deploy oauth enable --server {server}");
+        println!("   {}", session.command(&enable));
     }
 
     Ok(())
 }
 
 /// Implement `OAuthAction::Status`.
-async fn handle_oauth_status(access_token: &str, server: &str) -> Result<()> {
+async fn handle_oauth_status(session: &Session, server: &str) -> Result<()> {
     use crate::deployment::targets::pmcp_run::graphql;
 
     println!("OAuth Status for server: {}", server);
     println!();
 
-    match graphql::fetch_server_oauth_endpoints(access_token, server).await {
+    match graphql::fetch_server_oauth_endpoints(session, server).await {
         Ok(endpoints) if endpoints.oauth_enabled => print_enabled_status(&endpoints),
-        Ok(_) => print_inactive_status(server, "Disabled"),
-        Err(_) => print_inactive_status(server, "Not configured"),
+        Ok(_) => print_inactive_status(session, server, "Disabled"),
+        Err(_) => print_inactive_status(session, server, "Not configured"),
     }
 
     Ok(())
@@ -1882,12 +1769,13 @@ fn print_enabled_status(endpoints: &crate::deployment::targets::pmcp_run::graphq
 }
 
 /// Print status block when OAuth is inactive (disabled or not configured).
-fn print_inactive_status(server: &str, status_label: &str) {
+fn print_inactive_status(session: &Session, server: &str, status_label: &str) {
     println!("   Status: {}", status_label);
     if oauth_not_quiet() {
         println!();
         println!("Enable OAuth with:");
-        println!("   cargo pmcp deploy oauth enable --server {}", server);
+        let enable = format!("deploy oauth enable --server {server}");
+        println!("   {}", session.command(&enable));
     }
 }
 
@@ -1906,7 +1794,7 @@ type CopiedOAuthConfig = (
 /// 2. Use explicit parameters to override copied values
 /// 3. Apply sensible defaults for any remaining unspecified values
 async fn resolve_oauth_config(
-    access_token: &str,
+    session: &Session,
     copy_from: Option<&str>,
     explicit_scopes: Option<Vec<String>>,
     explicit_dcr: bool,
@@ -1920,7 +1808,7 @@ async fn resolve_oauth_config(
         .collect();
 
     let (copied_scopes, copied_dcr, copied_public_clients, copied_pool) = match copy_from {
-        Some(source_server) => fetch_copied_oauth_config(access_token, source_server).await?,
+        Some(source_server) => fetch_copied_oauth_config(session, source_server).await?,
         None => (None, None, None, None),
     };
 
@@ -1946,7 +1834,7 @@ async fn resolve_oauth_config(
 /// copied-config tuple expected by `resolve_oauth_config`. Bails if the source
 /// server has no OAuth enabled or no User Pool ID.
 async fn fetch_copied_oauth_config(
-    access_token: &str,
+    session: &Session,
     source_server: &str,
 ) -> Result<CopiedOAuthConfig> {
     use crate::deployment::targets::pmcp_run::graphql;
@@ -1955,16 +1843,16 @@ async fn fetch_copied_oauth_config(
         println!("Copying OAuth configuration from: {}", source_server);
     }
 
-    let endpoints = graphql::fetch_server_oauth_endpoints(access_token, source_server)
+    let endpoints = graphql::fetch_server_oauth_endpoints(session, source_server)
         .await
         .map_err(|e| {
             anyhow::anyhow!(
                 "Failed to fetch OAuth configuration from '{}': {}\n\
                  Make sure the server exists and has OAuth enabled.\n\
-                 You can check with: cargo pmcp deploy oauth status --server {}",
+                 You can check with: {}",
                 source_server,
                 e,
-                source_server
+                session.command(&format!("deploy oauth status --server {source_server}"))
             )
         })?;
 
@@ -2028,38 +1916,6 @@ fn resolve_public_clients(
         Some(default_public_clients)
     } else {
         None
-    }
-}
-
-#[cfg(test)]
-mod phase_77_banner_smoke_tests {
-    use super::*;
-
-    /// Phase 77 helper smoke: when no `~/.pmcp/config.toml` exists and no PMCP_TARGET is set,
-    /// `emit_target_banner_if_resolved` must be a silent no-op (D-11 zero-touch). Establishing
-    /// this for free preserves Phase 76 behavior for users who never ran `cargo pmcp configure`.
-    #[test]
-    #[serial_test::serial]
-    fn helper_does_not_panic_when_no_config() {
-        let home_tmp = tempfile::tempdir().unwrap();
-        let saved_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", home_tmp.path());
-        let saved_target = std::env::var_os("PMCP_TARGET");
-        std::env::remove_var("PMCP_TARGET");
-
-        let gf = crate::commands::GlobalFlags::default();
-        let project_root = std::env::temp_dir();
-        // Helper must NOT panic and MUST NOT print a banner when no config exists.
-        emit_target_banner_if_resolved(&gf, &project_root, None);
-
-        match saved_home {
-            Some(v) => std::env::set_var("HOME", v),
-            None => std::env::remove_var("HOME"),
-        }
-        match saved_target {
-            Some(v) => std::env::set_var("PMCP_TARGET", v),
-            None => std::env::remove_var("PMCP_TARGET"),
-        }
     }
 }
 
@@ -2275,113 +2131,6 @@ mod default_config_for_target_tests {
         );
         assert!(cfg.aws.is_some());
         assert!(cfg.gcp.is_none());
-    }
-}
-
-#[cfg(test)]
-mod target_resolution_tests {
-    //! Unit tests for the unified `--target` / `--target-type` resolver.
-    //!
-    //! Hermetic: they call the pure `resolve_target_flag` with injected
-    //! type-set + named-target-set, so they never read the operator's real
-    //! `~/.pmcp/config.toml`.
-    use super::{near_miss_hint, resolve_target_flag};
-    use std::collections::BTreeMap;
-
-    const VALID: &[&str] = &[
-        "aws-lambda",
-        "cloudflare-workers",
-        "google-cloud-run",
-        "pmcp-run",
-    ];
-
-    fn no_named() -> BTreeMap<String, String> {
-        BTreeMap::new()
-    }
-
-    #[test]
-    fn known_backend_types_resolve_to_themselves() {
-        for ty in VALID {
-            let got = resolve_target_flag(ty, VALID, &no_named())
-                .unwrap_or_else(|e| panic!("{ty} must resolve: {e}"));
-            assert_eq!(&got, ty);
-        }
-    }
-
-    #[test]
-    fn pmcp_run_still_works() {
-        // The everyday flow must never regress.
-        let got = resolve_target_flag("pmcp-run", VALID, &no_named()).expect("pmcp-run resolves");
-        assert_eq!(got, "pmcp-run");
-    }
-
-    #[test]
-    fn configured_named_target_resolves_to_its_backend_type() {
-        let mut named = BTreeMap::new();
-        named.insert("prod".to_string(), "aws-lambda".to_string());
-        let got = resolve_target_flag("prod", VALID, &named).expect("named target resolves");
-        assert_eq!(got, "aws-lambda");
-    }
-
-    #[test]
-    fn unknown_value_hard_errors_with_helpful_message() {
-        let mut named = BTreeMap::new();
-        named.insert("prod".to_string(), "aws-lambda".to_string());
-        let err = resolve_target_flag("totally-bogus", VALID, &named)
-            .expect_err("unknown value must error");
-        let msg = err.to_string();
-        // (a) lists the valid backend types
-        assert!(msg.contains("aws-lambda"), "must list valid types: {msg}");
-        assert!(
-            msg.contains("google-cloud-run"),
-            "must list valid types: {msg}"
-        );
-        assert!(msg.contains("pmcp-run"), "must list valid types: {msg}");
-        // (b) lists the configured named-target names
-        assert!(
-            msg.contains("prod"),
-            "must list configured named targets: {msg}"
-        );
-        // never a bare "Unknown deployment target" / "<unset>"
-        assert!(
-            !msg.contains("<unset>"),
-            "must not fall through to <unset>: {msg}"
-        );
-    }
-
-    #[test]
-    fn near_miss_of_known_type_hints_target_type() {
-        // "aws-lamda" (one deletion) and "google" (prefix) are near-misses.
-        let err =
-            resolve_target_flag("aws-lamda", VALID, &no_named()).expect_err("typo must error");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("--target-type aws-lambda"),
-            "edit-distance-1 typo must hint --target-type: {msg}"
-        );
-
-        let err2 =
-            resolve_target_flag("google", VALID, &no_named()).expect_err("prefix must error");
-        assert!(
-            err2.to_string().contains("--target-type google-cloud-run"),
-            "prefix near-miss must hint --target-type: {err2}"
-        );
-    }
-
-    #[test]
-    fn target_type_synonym_passes_a_real_type() {
-        // --target-type is the explicit type-only synonym; a real type passes
-        // through the same resolver unchanged.
-        let got =
-            resolve_target_flag("cloudflare-workers", VALID, &no_named()).expect("type resolves");
-        assert_eq!(got, "cloudflare-workers");
-    }
-
-    #[test]
-    fn near_miss_hint_returns_none_for_unrelated_input() {
-        // A wholly-unrelated value yields no hint (so the message has no
-        // misleading suggestion).
-        assert!(near_miss_hint("totally-bogus", VALID).is_none());
     }
 }
 
