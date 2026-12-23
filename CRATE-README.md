@@ -163,8 +163,9 @@ outbound HTTP calls from handlers.
 When a server has an `AuthProvider` (`ServerBuilder::auth_provider`), the
 streamable HTTP server authenticates every request: `POST`, `GET` and
 `DELETE`. A request without credentials gets `401` unless the provider's
-`is_required()` returns `false`. Tool calls follow the same rule on every
-transport, stdio included. A `ToolAuthorizer` (`ServerBuilder::tool_authorizer`)
+`is_required()` returns `false`. Every other transport follows the same rule for
+every request. Stdio carries no credential: `ServerBuilder::trust_local` lets in
+whoever started the process. A `ToolAuthorizer` (`ServerBuilder::tool_authorizer`)
 decides each tool call from a caller with an identity. While one is set, a
 caller without an identity is refused every tool.
 

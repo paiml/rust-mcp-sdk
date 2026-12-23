@@ -226,7 +226,7 @@ impl JwtValidator {
     /// ```
     #[cfg(all(not(target_arch = "wasm32"), feature = "jwt-auth"))]
     pub async fn validate(&self, token: &str, config: &ValidationConfig) -> Result<AuthContext> {
-        use super::jwt_verify::{require_audience, verify};
+        use super::jwt_verify::{ends_at, require_audience, verify};
 
         // Before any network fetch: without an audience every token the issuer
         // ever signed, for any application, would be accepted.
@@ -301,7 +301,7 @@ impl JwtValidator {
             .and_then(|v| v.as_str())
             .map(String::from);
 
-        let expires_at = token_claims.get("exp").and_then(|v| v.as_u64());
+        let expires_at = ends_at(&token_claims);
 
         // 9. Build AuthContext
         Ok(AuthContext {

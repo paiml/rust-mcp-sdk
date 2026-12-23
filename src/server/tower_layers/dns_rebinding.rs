@@ -5,10 +5,8 @@
 //! with HTTP 403, protecting against DNS rebinding attacks (CVE-2025-66414).
 
 use axum::body::Body;
-use http::{header, HeaderMap, HeaderValue, Request, Response, StatusCode};
-use std::collections::HashSet;
+use http::{header, HeaderValue, Request, Response, StatusCode};
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tower::Layer;
@@ -16,201 +14,22 @@ use tower::Service;
 use tower_http::cors::AllowOrigin;
 use tracing::warn;
 
-/// Allowed origins configuration for Host and Origin header validation.
-///
-/// Single source of truth for which hostnames and origins are permitted.
-/// Constructed from the server's bind address (auto-detecting localhost aliases)
-/// or from an explicit list of origins.
-#[derive(Debug, Clone)]
-pub struct AllowedOrigins {
-    /// Full origin strings (e.g., `http://localhost:8080`).
-    origins: Vec<String>,
-    /// Extracted hostnames for Host header validation (e.g., `localhost`).
-    hostnames: HashSet<String>,
-}
+pub use crate::server::allowed_origins::AllowedOrigins;
 
 impl AllowedOrigins {
-    /// Create allowed origins from a bind address.
-    ///
-    /// If the address is loopback or unspecified (0.0.0.0), automatically
-    /// includes `localhost`, `127.0.0.1`, and `[::1]` as allowed hostnames.
-    /// Otherwise, only the bound IP address is allowed.
-    pub fn from_bind_addr(addr: SocketAddr) -> Self {
-        let ip = addr.ip();
-        let port = addr.port();
-
-        if ip.is_loopback() || ip.is_unspecified() {
-            let localhost_hosts = ["localhost", "127.0.0.1", "[::1]"];
-            let hostnames: HashSet<String> =
-                localhost_hosts.iter().map(|h| (*h).to_string()).collect();
-            let origins: Vec<String> = localhost_hosts
-                .iter()
-                .flat_map(|h| {
-                    vec![
-                        format!("http://{}:{}", h, port),
-                        format!("https://{}:{}", h, port),
-                    ]
-                })
-                .collect();
-            Self { origins, hostnames }
-        } else {
-            let ip_str = match ip {
-                IpAddr::V6(v6) => format!("[{}]", v6),
-                IpAddr::V4(v4) => v4.to_string(),
-            };
-            let hostnames: HashSet<String> = std::iter::once(ip_str.clone()).collect();
-            let origins = vec![
-                format!("http://{}:{}", ip_str, port),
-                format!("https://{}:{}", ip_str, port),
-            ];
-            Self { origins, hostnames }
-        }
-    }
-
-    /// Create allowed origins from an explicit list of origin URLs.
-    ///
-    /// Parses each origin to extract the hostname for Host header validation.
-    /// Origins should include the scheme (e.g., `https://myapp.com`).
-    pub fn explicit(origins: Vec<String>) -> Self {
-        let mut hostnames = HashSet::new();
-        for origin in &origins {
-            if let Some(hostname) = extract_hostname(origin) {
-                hostnames.insert(hostname);
-            }
-        }
-        Self { origins, hostnames }
-    }
-
-    /// Convenience constructor for localhost development.
-    ///
-    /// Equivalent to `from_bind_addr(127.0.0.1:0)` -- includes all
-    /// localhost aliases with port 0 (matching any port in Host checks).
-    pub fn localhost() -> Self {
-        Self::from_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
-    }
-
-    /// Allow all origins — disables Host and Origin validation.
-    ///
-    /// Use this for servers behind a reverse proxy that handles CORS at
-    /// the edge (e.g., API Gateway + Lambda, `CloudFront`, nginx). In these
-    /// deployments, DNS rebinding protection adds no security value because
-    /// the MCP server is only reachable via loopback within the sandbox.
-    ///
-    /// `StreamableHttpServerConfig::stateless()` uses this by default.
-    ///
-    /// # Security Note
-    ///
-    /// Only use this when the server is behind a proxy that enforces its
-    /// own origin policy. Do NOT use for servers directly exposed to the
-    /// internet or accessible from a browser.
-    pub fn any() -> Self {
-        Self {
-            origins: Vec::new(),
-            hostnames: HashSet::new(),
-        }
-    }
-
-    /// Returns `true` if this is an `any()` configuration (all origins allowed).
-    pub fn is_any(&self) -> bool {
-        self.origins.is_empty() && self.hostnames.is_empty()
-    }
-
-    /// Check if the Host header value is in the allowed set.
-    ///
-    /// Strips the port from the Host value before checking.
-    /// Returns `false` for missing or non-ASCII Host headers.
-    /// Always returns `true` for [`AllowedOrigins::any()`].
-    pub fn is_allowed_host(&self, headers: &HeaderMap) -> bool {
-        if self.is_any() {
-            return true;
-        }
-        let Some(host_value) = headers.get(header::HOST) else {
-            return false;
-        };
-        let Ok(host_str) = host_value.to_str() else {
-            return false;
-        };
-        let hostname = strip_port(host_str);
-        self.hostnames.contains(hostname)
-    }
-
-    /// Check if an Origin header value is in the allowed set.
-    ///
-    /// Checks the full origin string first, then falls back to hostname
-    /// extraction for port mismatch tolerance.
-    /// Always returns `true` for [`AllowedOrigins::any()`].
-    pub fn is_allowed_origin(&self, origin: &HeaderValue) -> bool {
-        if self.is_any() {
-            return true;
-        }
-        let Ok(origin_str) = origin.to_str() else {
-            return false;
-        };
-        // Check full origin match first (no allocation — compare &str directly).
-        if self.origins.iter().any(|o| o.as_str() == origin_str) {
-            return true;
-        }
-        // Fallback: extract hostname and check against allowed hostnames.
-        if let Some(hostname) = extract_hostname(origin_str) {
-            return self.hostnames.contains(&hostname);
-        }
-        false
-    }
-
     /// Convert to a `tower_http` CORS `AllowOrigin` for use with `CorsLayer`.
     ///
     /// For [`AllowedOrigins::any()`], returns `AllowOrigin::any()` (wildcard `*`).
-    /// Otherwise, uses a predicate that delegates to [`is_allowed_origin`](Self::is_allowed_origin),
-    /// which includes hostname-fallback matching. This handles port mismatches
-    /// (e.g., `AllowedOrigins::localhost()` with port 0 still accepts
-    /// `Origin: http://localhost:8080`).
+    /// Otherwise, uses a predicate that judges an `Origin` as
+    /// [`DnsRebindingLayer`] does.
     pub fn to_cors_allow_origin(&self) -> AllowOrigin {
         if self.is_any() {
             return AllowOrigin::any();
         }
         let this = self.clone();
-        AllowOrigin::predicate(move |origin: &HeaderValue, _parts: &http::request::Parts| {
-            this.is_allowed_origin(origin)
+        AllowOrigin::predicate(move |origin: &HeaderValue, parts: &http::request::Parts| {
+            this.lets_in_on(origin, &parts.headers)
         })
-    }
-
-    /// Get the list of allowed origin URLs.
-    pub fn origins(&self) -> &[String] {
-        &self.origins
-    }
-
-    /// Access the set of allowed hostnames (for testing and diagnostics).
-    #[cfg(test)]
-    pub(crate) fn hostnames(&self) -> &HashSet<String> {
-        &self.hostnames
-    }
-}
-
-/// Extract hostname from an origin URL string.
-///
-/// Strips the scheme (`http://`, `https://`) and port (`:NNNN`), returning
-/// only the hostname component.
-fn extract_hostname(origin: &str) -> Option<String> {
-    let without_scheme = origin
-        .strip_prefix("https://")
-        .or_else(|| origin.strip_prefix("http://"))?;
-    // Strip path if present.
-    let without_path = without_scheme.split('/').next().unwrap_or(without_scheme);
-    // Strip port.
-    Some(strip_port(without_path).to_string())
-}
-
-/// Strip the port suffix from a `host:port` string.
-///
-/// For IPv6 bracket notation (`[::1]:8080`), strips after the closing bracket.
-fn strip_port(host: &str) -> &str {
-    // IPv6 bracket notation: [::1]:8080
-    if let Some(bracket_end) = host.rfind(']') {
-        // Return everything up to and including the bracket.
-        &host[..=bracket_end]
-    } else {
-        // IPv4 / hostname: split on last colon.
-        host.rsplit_once(':').map_or(host, |(h, _)| h)
     }
 }
 
@@ -279,11 +98,10 @@ where
     fn call(&mut self, req: Request<ReqBody>) -> Self::Future {
         // Check Host header.
         if !self.allowed_origins.is_allowed_host(req.headers()) {
-            let host_val = req
-                .headers()
-                .get(header::HOST)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("<missing>");
+            let host_val = self
+                .allowed_origins
+                .refused_host(req.headers())
+                .map_or("<missing>", |v| v.to_str().unwrap_or("<non-ascii>"));
             warn!(
                 host = %host_val,
                 "DNS rebinding protection: rejected request with disallowed Host header"
@@ -299,22 +117,21 @@ where
             });
         }
 
-        // Check Origin header (only when present -- non-browser clients omit it).
-        if let Some(origin) = req.headers().get(header::ORIGIN) {
-            if !self.allowed_origins.is_allowed_origin(origin) {
-                let origin_val = origin.to_str().unwrap_or("<non-ascii>");
-                warn!(
-                    origin = %origin_val,
-                    "DNS rebinding protection: rejected request with disallowed Origin header"
-                );
-                return Box::pin(async {
-                    Ok(Response::builder()
-                        .status(StatusCode::FORBIDDEN)
-                        .header("content-type", "text/plain")
-                        .body(Body::from("Forbidden: Origin not in allowed origins\n"))
-                        .expect("static response"))
-                });
-            }
+        // Check every Origin header (non-browser clients send none).
+        let mut origins = req.headers().get_all(header::ORIGIN).iter();
+        if let Some(origin) = origins.find(|o| !self.allowed_origins.lets_in_on(o, req.headers())) {
+            let origin_val = origin.to_str().unwrap_or("<non-ascii>");
+            warn!(
+                origin = %origin_val,
+                "DNS rebinding protection: rejected request with disallowed Origin header"
+            );
+            return Box::pin(async {
+                Ok(Response::builder()
+                    .status(StatusCode::FORBIDDEN)
+                    .header("content-type", "text/plain")
+                    .body(Body::from("Forbidden: Origin not in allowed origins\n"))
+                    .expect("static response"))
+            });
         }
 
         // Both checks passed -- forward to inner service.
@@ -328,6 +145,7 @@ where
 mod tests {
     use super::super::test_util::ok_service;
     use super::*;
+    use http::HeaderMap;
     use tower::ServiceExt;
 
     // -- AllowedOrigins unit tests --
@@ -519,5 +337,46 @@ mod tests {
 
         let resp = svc.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn every_origin_and_host_value_has_to_be_allowed() {
+        let two_origins = Request::builder()
+            .header(header::HOST, "localhost")
+            .header(header::ORIGIN, "http://localhost:8080")
+            .header(header::ORIGIN, "https://app.example.com")
+            .body(Body::empty())
+            .unwrap();
+        let two_hosts = Request::builder()
+            .header(header::HOST, "localhost")
+            .header(header::HOST, "app.example.com")
+            .body(Body::empty())
+            .unwrap();
+        for req in [two_origins, two_hosts] {
+            let svc = DnsRebindingLayer::new(AllowedOrigins::localhost()).layer(ok_service());
+            let resp = svc.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        }
+    }
+
+    #[tokio::test]
+    async fn cors_names_only_an_origin_that_is_let_in() {
+        let rule = AllowedOrigins::explicit(vec!["https://app.example.com".to_string()]);
+        let cors = super::super::build_mcp_cors_layer(&rule);
+        for (origin, named) in [
+            ("https://app.example.com", true),
+            ("https://app.example.com:8443", false),
+            ("http://app.example.com", false),
+        ] {
+            let req = Request::builder()
+                .method(http::Method::OPTIONS)
+                .header(header::ORIGIN, origin)
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                .body(Body::empty())
+                .unwrap();
+            let resp = cors.layer(ok_service()).oneshot(req).await.unwrap();
+            let allowed = resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN);
+            assert_eq!(allowed.is_some(), named, "{origin}");
+        }
     }
 }

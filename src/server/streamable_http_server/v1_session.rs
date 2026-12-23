@@ -71,7 +71,9 @@
 // `src/shared/http_body_cap.rs`. The twin carries the identical allow.
 #![allow(clippy::redundant_pub_crate)]
 
-use super::{create_error_response, EventStore, ServerState, StreamableHttpServerConfig};
+use super::{
+    create_error_response, EventStore, InMemoryEventStore, ServerState, StreamableHttpServerConfig,
+};
 use crate::server::auth::AuthContext;
 use crate::shared::http_constants::{LAST_EVENT_ID, MCP_SESSION_ID};
 use crate::shared::TransportMessage;
@@ -84,7 +86,7 @@ use parking_lot::RwLock;
 use serde_json::json;
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use uuid::Uuid;
@@ -379,6 +381,27 @@ fn remove_session(state: &V1State, session_id: &str) {
     state.sessions.write().remove(session_id);
 }
 
+/// Drop the answers kept for a closed session: nobody can ask for them any more.
+fn forget_answers(store: &InMemoryEventStore, session_id: &str) {
+    let closed = store.events.write().remove(session_id);
+    let mut event_to_stream = store.event_to_stream.write();
+    for (event_id, _) in closed.unwrap_or_default() {
+        event_to_stream.remove(&event_id);
+    }
+}
+
+/// Undo keeping an answer that was ready or sent only after its session was
+/// closed. Asked after it was kept: a session closed later than that forgets it.
+fn forget_if_closed(
+    sessions: &RwLock<HashMap<String, SessionInfo>>,
+    store: Option<&InMemoryEventStore>,
+    session_id: &str,
+) {
+    if let Some(store) = store.filter(|_| !sessions.read().contains_key(session_id)) {
+        forget_answers(store, session_id);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // v1 SSE stream operations.
 // ---------------------------------------------------------------------------
@@ -400,6 +423,27 @@ fn register_sse_stream(
 /// Close the SSE stream for a session, if one is open.
 fn remove_sse_stream(state: &V1State, session_id: &str) {
     state.sse_streams.write().remove(session_id);
+}
+
+/// Take this stream off its session, unless another has taken its place.
+///
+/// Waiting for this must not keep the map alive: it holds the sender whose drop
+/// ends the stream when the server is gone.
+fn forget_sse_stream(
+    streams: &Weak<RwLock<SseStreamMap>>,
+    session_id: &str,
+    stream: &mpsc::WeakUnboundedSender<TransportMessage>,
+) {
+    let (Some(streams), Some(stream)) = (streams.upgrade(), stream.upgrade()) else {
+        return;
+    };
+    let mut streams = streams.write();
+    if streams
+        .get(session_id)
+        .is_some_and(|current| current.same_channel(&stream))
+    {
+        streams.remove(session_id);
+    }
 }
 
 /// Try to hand a response to a session's live SSE stream.
@@ -835,6 +879,8 @@ pub(crate) async fn store_response_event(
         if let Some(sid) = response_session_id {
             let event_id = Uuid::new_v4().to_string();
             let _ = event_store.store_event(sid, &event_id, response_msg).await;
+            let own_store = state.config.event_store.as_deref();
+            forget_if_closed(&state.v1.sessions, own_store, sid);
         }
     }
 }
@@ -958,6 +1004,8 @@ fn sse_event_for_message(
     msg: &TransportMessage,
     session_id: &str,
     event_store: Option<&EventStoreHandle>,
+    sessions: &Arc<RwLock<HashMap<String, SessionInfo>>>,
+    own_store: Option<&Arc<InMemoryEventStore>>,
 ) -> Event {
     let event_id = Uuid::new_v4().to_string();
     if let Some(store) = event_store {
@@ -965,8 +1013,10 @@ fn sse_event_for_message(
         let msg_clone = msg.clone();
         let store = store.clone();
         let event_id_clone = event_id.clone();
+        let (sessions, own_store) = (sessions.clone(), own_store.cloned());
         tokio::spawn(async move {
             let _ = store.store_event(&sid, &event_id_clone, &msg_clone).await;
+            forget_if_closed(&sessions, own_store.as_deref(), &sid);
         });
     }
     let data = crate::shared::transport::serialize_message(msg)
@@ -1098,15 +1148,30 @@ pub(crate) async fn handle_get_sse_body(
 
     replay_sse_events_from_header(headers, &session_id, &tx, resumability.as_ref()).await;
 
-    let stream = UnboundedReceiverStream::new(rx).take_until(session_streams_closed(state));
+    // When the login ends the stream takes nothing more. The answers already waiting
+    // in it are still the caller's: a resumed stream would not bring them back.
+    let login_ends = caller.and_then(|caller| caller.expires_at);
+    let streams = Arc::downgrade(&state.v1.sse_streams);
+    let (id, own) = (session_id.clone(), tx.downgrade());
+    let logged_out = super::at_login_end(login_ends, move || {
+        forget_sse_stream(&streams, &id, &own);
+    });
+    let closed = session_streams_closed(state);
+    let stream = UnboundedReceiverStream::new(rx).take_until(closed);
     let session_id_for_stream = session_id.clone();
     let event_store = resumability;
+    let sessions = state.v1.sessions.clone();
+    let own_store = state.config.event_store.clone();
 
     let sse = Sse::new(stream.map(move |msg| {
+        // Kept as long as the stream: dropping it ends the wait for the login's end.
+        let _ = &logged_out;
         Ok::<_, Infallible>(sse_event_for_message(
             &msg,
             &session_id_for_stream,
             event_store.as_ref(),
+            &sessions,
+            own_store.as_ref(),
         ))
     }));
 
@@ -1154,6 +1219,9 @@ pub(crate) fn handle_delete_body(
 
         // Remove session from tracking
         remove_session(&state.v1, &sid);
+        if let Some(store) = &state.config.event_store {
+            forget_answers(store, &sid);
+        }
 
         // Notify callback
         if let Some(callback) = &state.config.on_session_closed {

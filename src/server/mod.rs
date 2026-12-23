@@ -261,6 +261,11 @@ pub mod cancellation {
     #[derive(Debug, Clone, Default)]
     pub struct RequestHandlerExtra;
 }
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "streamable-http", feature = "websocket")
+))]
+pub(crate) mod allowed_origins;
 /// Axum Router convenience function for secure MCP server hosting.
 #[cfg(feature = "streamable-http")]
 pub mod axum_router;
@@ -576,6 +581,8 @@ pub struct Server {
     /// Trust `X-PMCP-*` identity headers; see
     /// [`ServerBuilder::trust_proxy_identity_headers`].
     trust_proxy_identity_headers: bool,
+    /// See [`ServerBuilder::trust_local`].
+    trust_local: bool,
     /// Tool middleware chain for cross-cutting concerns in tool execution
     #[cfg(not(target_arch = "wasm32"))]
     tool_middleware_chain: Arc<RwLock<tool_middleware::ToolMiddlewareChain>>,
@@ -988,10 +995,10 @@ impl Server {
     ///
     /// Call this from a shutdown handler: each stream receives its
     /// [`SubscriptionsListenResult`](crate::types::subscriptions::SubscriptionsListenResult)
-    /// as the JSON-RPC response and is then ended. This is the ONLY one of the
-    /// three closure triggers that can send a terminal result — a client
-    /// disconnect cannot (the peer is gone) and the buffer-overflow policy cannot
-    /// (the buffer is full); both simply end the stream.
+    /// as the JSON-RPC response and is then ended. This is the ONLY closure
+    /// trigger that sends a terminal result: a client disconnect (the peer is
+    /// gone), the buffer-overflow policy (the buffer is full) and the end of the
+    /// caller's login simply end the stream.
     ///
     /// # Examples
     ///
@@ -1013,9 +1020,10 @@ impl Server {
 
     /// End every `GET` SSE session stream, so a graceful shutdown can finish.
     ///
-    /// Axum's graceful shutdown waits for open responses, and a session stream
-    /// stays open for as long as its client listens. Call this when shutdown
-    /// starts. It is permanent: a session stream opened afterwards ends at once.
+    /// Axum's graceful shutdown waits for open responses, and a session stream can
+    /// stay open for as long as its client listens (one opened with a login that
+    /// expires ends then). Call this when shutdown starts. It is permanent: a
+    /// session stream opened afterwards ends at once.
     /// Messages still queued on a stream may not be delivered.
     ///
     /// This covers the MCP 2025-11-25 streams of the streamable HTTP transport.
@@ -1267,6 +1275,22 @@ impl Server {
     /// the like) own every task under the single `"local"` owner — no per-user
     /// isolation. Use an authenticating HTTP transport for multi-tenant task servers.
     ///
+    /// # Security: login
+    ///
+    /// With an [`auth_provider`](ServerBuilder::auth_provider), the credential the
+    /// transport carries ([`Transport::credential`](crate::shared::Transport::credential))
+    /// is checked when the connection opens and again for each request. The
+    /// connection closes when the login it was opened with expires, and with the
+    /// first request that is refused because the provider does not accept the
+    /// credential. One that was not accepted when the connection opened, or that
+    /// the provider had no answer for within 10 seconds, is not asked about again:
+    /// the first request is refused.
+    ///
+    /// A peer that shows no credential stays connected. If the provider requires
+    /// login and does not let it in without one, each request is refused and the
+    /// peer is sent nothing else. Stdio carries no credential either;
+    /// [`ServerBuilder::trust_local`] lets in whoever started the process.
+    ///
     /// # Errors
     ///
     /// Returns an error if:
@@ -1274,6 +1298,22 @@ impl Server {
     /// - Communication with the client fails
     /// - The server encounters an unrecoverable error
     pub async fn run<T: crate::shared::Transport + 'static>(mut self, transport: T) -> Result<()> {
+        // Who is on the other end is settled before anything flows either way.
+        let over_stdio =
+            std::any::TypeId::of::<T>() == std::any::TypeId::of::<crate::shared::StdioTransport>();
+        let (far_end, login_ends) = if over_stdio && self.trust_local {
+            (auth::ingress::Peer::Owner, None)
+        } else {
+            auth::ingress::Peer::open(self.auth_provider.clone(), transport.credential()).await
+        };
+        if over_stdio && far_end.is_refused().await {
+            tracing::warn!(
+                "this server requires login and stdio carries no credential, so a request is \
+                 refused unless the provider knows who sends it without one; \
+                 ServerBuilder::trust_local() lets the person who started it in"
+            );
+        }
+
         let (notification_tx, notification_rx) = mpsc::channel(100);
         self.notification_tx = Some(notification_tx);
 
@@ -1317,14 +1357,24 @@ impl Server {
         let (send_tx, send_rx) = mpsc::unbounded_channel::<TransportMessage>();
         let (request_tx, request_rx) = mpsc::unbounded_channel::<(RequestId, Request)>();
 
+        let far_end = Arc::new(far_end);
         Self::spawn_notification_handler(send_tx.clone(), notification_rx);
         server_request_dispatcher::spawn_server_request_drain(send_tx.clone(), outbound_rx);
-        Self::spawn_request_worker(server.clone(), request_rx, send_tx.clone());
+        let (refused_tx, refused_rx) = mpsc::channel(1);
+        Self::spawn_request_worker(
+            server.clone(),
+            far_end.clone(),
+            request_rx,
+            send_tx.clone(),
+            refused_tx,
+        );
         let actor = tokio::spawn(Self::run_transport_actor(
             server.clone(),
             transport,
             send_rx,
             request_tx,
+            far_end,
+            Self::connection_over(login_ends, refused_rx),
         ));
 
         // Return once the actor task ends (transport closed / all senders gone).
@@ -1529,18 +1579,123 @@ impl Server {
     /// client response can be read and routed while the handler is parked.
     fn spawn_request_worker(
         server: Arc<Self>,
+        far_end: Arc<auth::ingress::Peer>,
         mut request_rx: mpsc::UnboundedReceiver<(RequestId, Request)>,
         send_tx: mpsc::UnboundedSender<TransportMessage>,
+        refused_later: mpsc::Sender<TransportMessage>,
     ) {
         tokio::spawn(async move {
+            let ends_on_refusal = far_end.ends_on_refusal();
             while let Some((id, request)) = request_rx.recv().await {
-                let response = server.handle_request(id, request, None).await;
+                let identity = tokio::select! {
+                    biased;
+                    identity = far_end.identity() => identity,
+                    // Nobody is left to answer.
+                    () = send_tx.closed() => break,
+                };
+                let response = match identity {
+                    Ok(caller) => server.handle_request(id, request, caller).await,
+                    Err(reason) => {
+                        let refusal = crate::server::task_dispatch::error_response(
+                            id,
+                            crate::types::protocol::error_codes::AUTHENTICATION_REQUIRED,
+                            reason,
+                        );
+                        if ends_on_refusal {
+                            // The actor sends this one answer and closes; nothing
+                            // queued behind it is served.
+                            let last = TransportMessage::Response(refusal);
+                            let _ = refused_later.send(last).await;
+                            refused_later.closed().await;
+                            break;
+                        }
+                        refusal
+                    },
+                };
                 if send_tx.send(TransportMessage::Response(response)).is_err() {
                     // Actor gone — stop draining.
                     break;
                 }
             }
         });
+    }
+
+    /// Resolves when the connection must end: with `None` when the login ended,
+    /// with the answer still owed when a refusal ends it.
+    async fn connection_over(
+        login_ends: Option<u64>,
+        mut refused_later: mpsc::Receiver<TransportMessage>,
+    ) -> Option<TransportMessage> {
+        tokio::select! {
+            biased;
+            () = auth::ingress::login_over(login_ends) => None,
+            Some(answer) = refused_later.recv() => Some(answer),
+        }
+    }
+
+    /// `frame`, unless it is kept from a peer that is turned away. Such a peer is
+    /// sent answers only, refusals among them.
+    ///
+    /// The peer is asked about here, where the frames leave one by one, so a
+    /// provider that takes its time changes neither their order nor their number.
+    async fn let_out(
+        server: &Self,
+        far_end: &auth::ingress::Peer,
+        frame: TransportMessage,
+    ) -> Option<TransportMessage> {
+        if matches!(frame, TransportMessage::Response(_)) || !far_end.is_refused().await {
+            return Some(frame);
+        }
+        if let TransportMessage::Request { id, .. } = &frame {
+            Self::give_up(server, id).await;
+        }
+        None
+    }
+
+    /// End the wait for the answer to `question`: none can come from a peer that is
+    /// turned away, and the requests behind the call that asked wait as well.
+    async fn give_up(server: &Self, question: &RequestId) {
+        if let Some(dispatcher) = &server.server_request_dispatcher {
+            let question = question.to_string();
+            let why = "the client is turned away";
+            dispatcher.fail_pending(&question, why).await;
+        }
+    }
+
+    /// How long a caller that is turned away has to take what it is owed, and how
+    /// long closing the transport may take after that.
+    const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Close the connection. A caller that is turned away first gets the answers
+    /// already queued for it and then the refusal, all of it before `by`.
+    ///
+    /// Without `whole`, a frame was left unfinished, and anything sent behind it
+    /// would be read as part of it.
+    async fn end_connection<T: crate::shared::Transport>(
+        transport: &mut T,
+        queued: &mut mpsc::UnboundedReceiver<TransportMessage>,
+        last_answer: Option<TransportMessage>,
+        whole: bool,
+        by: tokio::time::Instant,
+    ) {
+        if let Some(answer) = last_answer {
+            Self::log_warning("The caller is not let in; closing the connection").await;
+            // A far end that does not read must not delay the close.
+            let last_words = async {
+                while let Ok(frame) = queued.try_recv() {
+                    if matches!(frame, TransportMessage::Response(_)) {
+                        transport.send(frame).await?;
+                    }
+                }
+                transport.send(answer).await
+            };
+            if whole {
+                let _ = tokio::time::timeout_at(by, last_words).await;
+            }
+        } else {
+            Self::log_warning("The caller's login ended; closing the connection").await;
+        }
+        let _ = tokio::time::timeout(Self::LAST_WORDS, transport.close()).await;
     }
 
     /// Own the transport and interleave receive + send from a single task.
@@ -1563,11 +1718,19 @@ impl Server {
         mut transport: T,
         mut send_rx: mpsc::UnboundedReceiver<TransportMessage>,
         request_tx: mpsc::UnboundedSender<(RequestId, Request)>,
+        far_end: Arc<auth::ingress::Peer>,
+        over: impl std::future::Future<Output = Option<TransportMessage>> + Send,
     ) {
+        tokio::pin!(over);
         loop {
             let mut outbound: Option<TransportMessage> = None;
             tokio::select! {
                 biased;
+                last_answer = &mut over => {
+                    let by = tokio::time::Instant::now() + Self::LAST_WORDS;
+                    Self::end_connection(&mut transport, &mut send_rx, last_answer, true, by).await;
+                    break;
+                },
                 maybe_frame = send_rx.recv() => {
                     match maybe_frame {
                         Some(frame) => outbound = Some(frame),
@@ -1578,6 +1741,16 @@ impl Server {
                 received = transport.receive() => {
                     match received {
                         Ok(message) => {
+                            // A refused peer's requests are answered with the
+                            // refusal; nothing else it sends is acted on.
+                            if !matches!(message, TransportMessage::Request { .. })
+                                && far_end.is_refused().await
+                            {
+                                if let TransportMessage::Response(answer) = &message {
+                                    Self::give_up(&server, &answer.id).await;
+                                }
+                                continue;
+                            }
                             if Self::route_inbound_message(&server, &request_tx, message)
                                 .await
                                 .is_break()
@@ -1592,11 +1765,40 @@ impl Server {
                     }
                 },
             }
-            if let Some(frame) = outbound {
-                if let Err(e) = transport.send(frame).await {
+            let Some(frame) = outbound else { continue };
+            let Some(frame) = Self::let_out(&server, &far_end, frame).await else {
+                continue;
+            };
+            // A send can wait on the far end indefinitely, so the end is watched here too.
+            let sent = {
+                let sending = transport.send(frame);
+                tokio::pin!(sending);
+                tokio::select! {
+                    biased;
+                    last_answer = &mut over => {
+                        let by = tokio::time::Instant::now() + Self::LAST_WORDS;
+                        // The frame under way is owed too.
+                        let whole = last_answer.is_some()
+                            && matches!(
+                                tokio::time::timeout_at(by, &mut sending).await,
+                                Ok(Ok(()))
+                            );
+                        Err((last_answer, whole, by))
+                    },
+                    sent = &mut sending => Ok(sent),
+                }
+            };
+            match sent {
+                Ok(Ok(())) => {},
+                Ok(Err(e)) => {
                     Self::log_error(&format!("Transport send error: {}", e)).await;
                     break;
-                }
+                },
+                Err((last_answer, whole, by)) => {
+                    Self::end_connection(&mut transport, &mut send_rx, last_answer, whole, by)
+                        .await;
+                    break;
+                },
             }
         }
     }
@@ -2078,6 +2280,13 @@ impl Server {
         auth_context: Option<auth::AuthContext>,
         protocol_context: Option<crate::types::protocol::ProtocolContext>,
     ) -> JSONRPCResponse {
+        if auth::ingress::lacks_identity(self.auth_provider.as_ref(), auth_context.as_ref()) {
+            return crate::server::task_dispatch::error_response(
+                id,
+                crate::types::protocol::error_codes::AUTHENTICATION_REQUIRED,
+                auth::ingress::CREDENTIALS_REQUIRED.to_string(),
+            );
+        }
         // MRTR ingress (Plan 113-06, HTTP-03) — the SAME shared helper
         // `ServerCore` calls (twin-site parity; this site never defines its
         // own). Verifies a presented `requestState` against the live principal
@@ -3473,6 +3682,8 @@ pub struct ServerBuilder {
     tool_authorizer: Option<Arc<dyn auth::ToolAuthorizer>>,
     /// See [`Self::trust_proxy_identity_headers`].
     trust_proxy_identity_headers: bool,
+    /// See [`Self::trust_local`].
+    trust_local: bool,
     /// The tool-access rule registered workflows hold; resolved by `build`.
     workflow_tool_gate: auth::tool_gate::PendingToolGate,
     /// Tool protection requirements to be applied at build time
@@ -3600,6 +3811,7 @@ impl ServerBuilder {
             auth_provider: None,
             tool_authorizer: None,
             trust_proxy_identity_headers: false,
+            trust_local: false,
             workflow_tool_gate: auth::tool_gate::PendingToolGate::default(),
             tool_protections: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -5193,6 +5405,39 @@ impl ServerBuilder {
         self
     }
 
+    /// Let whoever started this process use it over stdio without signing in.
+    ///
+    /// **Off by default.** A pipe carries no `Authorization` header, so with an
+    /// [`Self::auth_provider`] that requires login every call over stdio is
+    /// refused, unless the provider lets in a caller without one. With this on, a
+    /// caller over [`StdioTransport`](crate::shared::StdioTransport) is the subject
+    /// `"local"`, with no scopes; a configured [`Self::tool_authorizer`] still
+    /// decides which tools that subject may run.
+    ///
+    /// Use it for a server that signs its users in over HTTP and that you also run
+    /// on your own machine. Other transports are not affected, and that includes
+    /// a transport of your own that wraps `StdioTransport`.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # fn main() -> pmcp::Result<()> {
+    /// # let login = pmcp::server::auth::NoOpAuthProvider;
+    /// let server = pmcp::Server::builder()
+    ///     .name("notes")
+    ///     .version("1.0.0")
+    ///     .auth_provider(login)
+    ///     .trust_local()
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn trust_local(mut self) -> Self {
+        self.trust_local = true;
+        self
+    }
+
     /// Set the tool authorizer.
     ///
     /// Configures a tool authorizer for fine-grained access control.
@@ -6036,6 +6281,7 @@ impl ServerBuilder {
             auth_provider: self.auth_provider,
             tool_authorizer,
             trust_proxy_identity_headers: self.trust_proxy_identity_headers,
+            trust_local: self.trust_local,
             #[cfg(not(target_arch = "wasm32"))]
             tool_middleware_chain,
             #[cfg(feature = "streamable-http")]
@@ -8418,5 +8664,475 @@ mod log_sink_precedence_tests {
 
         assert!(rx.try_recv().is_ok(), "the progress-derived sink delivers");
         assert!(rx.try_recv().is_ok(), "the log-derived sink delivers too");
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod refused_peer_tests {
+    use super::*;
+    use crate::shared::{StdioTransport, Transport};
+
+    /// A requirement for login, met by nobody.
+    struct Closed;
+
+    #[async_trait]
+    impl auth::AuthProvider for Closed {
+        async fn validate_request(&self, _: Option<&str>) -> Result<Option<auth::AuthContext>> {
+            Ok(None)
+        }
+    }
+
+    #[derive(Debug)]
+    struct Pipe {
+        inbound: mpsc::UnboundedReceiver<TransportMessage>,
+        outbound: mpsc::UnboundedSender<TransportMessage>,
+    }
+
+    #[async_trait]
+    impl Transport for Pipe {
+        async fn send(&mut self, message: TransportMessage) -> Result<()> {
+            let _ = self.outbound.send(message);
+            Ok(())
+        }
+        async fn receive(&mut self) -> Result<TransportMessage> {
+            self.inbound
+                .recv()
+                .await
+                .ok_or_else(|| crate::Error::internal("gone"))
+        }
+        async fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_peer_cancels_nothing() {
+        let server = Server::builder()
+            .name("refused")
+            .version("1.0.0")
+            .auth_provider(Closed)
+            .build()
+            .unwrap();
+        let someones_call = server.cancellation_manager.create_token("7".into()).await;
+        let (to_server, inbound) = mpsc::unbounded_channel();
+        let (outbound, mut from_server) = mpsc::unbounded_channel();
+        // A transport of the application's own may hand over this form.
+        let cancel = Notification::Client(crate::types::ClientNotification::Cancelled(
+            crate::types::CancelledNotification::new(RequestId::Number(7)),
+        ));
+        let ping = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        for message in [
+            TransportMessage::Notification(cancel),
+            StdioTransport::parse_message(ping).unwrap(),
+        ] {
+            to_server.send(message).unwrap();
+        }
+        let run = tokio::spawn(server.run(Pipe { inbound, outbound }));
+
+        // Frames are routed in order, so the refusal of the ping follows the cancellation.
+        assert!(from_server.recv().await.is_some());
+        assert!(!someones_call.is_cancelled());
+        drop(to_server);
+        run.await.unwrap().unwrap();
+    }
+
+    /// Knows who is there without a credential, except the first time.
+    #[derive(Default)]
+    struct Late(std::sync::atomic::AtomicBool);
+
+    #[async_trait]
+    impl auth::AuthProvider for Late {
+        async fn validate_request(&self, _: Option<&str>) -> Result<Option<auth::AuthContext>> {
+            if self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return Ok(Some(auth::AuthContext::new("alice")));
+            }
+            Err(crate::Error::internal("away"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_peer_let_in_later_can_cancel_its_calls() {
+        let server = Server::builder()
+            .name("late")
+            .version("1.0.0")
+            .auth_provider(Late::default())
+            .build()
+            .unwrap();
+        let its_call = server.cancellation_manager.create_token("7".into()).await;
+        let (to_server, inbound) = mpsc::unbounded_channel();
+        let (outbound, mut from_server) = mpsc::unbounded_channel();
+        let cancel = || {
+            TransportMessage::Notification(Notification::Client(
+                crate::types::ClientNotification::Cancelled(
+                    crate::types::CancelledNotification::new(RequestId::Number(7)),
+                ),
+            ))
+        };
+        let ping = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let run = tokio::spawn(server.run(Pipe { inbound, outbound }));
+        for let_in in [false, true] {
+            to_server.send(cancel()).unwrap();
+            let ping = StdioTransport::parse_message(ping).unwrap();
+            to_server.send(ping).unwrap();
+            assert!(matches!(
+                from_server.recv().await,
+                Some(TransportMessage::Response(_))
+            ));
+            // The cancellation came before the ping.
+            assert_eq!(its_call.is_cancelled(), let_in);
+        }
+        drop(to_server);
+        run.await.unwrap().unwrap();
+    }
+
+    /// Which of these reach `far_end`: a change, a question and an answer.
+    async fn reaching(far_end: &Arc<auth::ingress::Peer>) -> Vec<&'static str> {
+        let server = Server::builder().name("says").version("1.0.0").build();
+        let (_to_server, inbound) = mpsc::unbounded_channel();
+        let (outbound, mut from_server) = mpsc::unbounded_channel();
+        let (send_tx, send_rx) = mpsc::unbounded_channel();
+        let (request_tx, _requests) = mpsc::unbounded_channel();
+        let roots = Box::new(crate::types::ServerRequest::ListRoots);
+        let question = TransportMessage::Request {
+            id: RequestId::Number(7),
+            request: Request::Server(roots),
+        };
+        for frame in [change(), question, answer(1)] {
+            send_tx.send(frame).unwrap();
+        }
+        // With all of it sent, the actor ends.
+        drop(send_tx);
+        Server::run_transport_actor(
+            Arc::new(server.unwrap()),
+            Pipe { inbound, outbound },
+            send_rx,
+            request_tx,
+            far_end.clone(),
+            std::future::pending(),
+        )
+        .await;
+        let mut reached = Vec::new();
+        while let Some(frame) = from_server.recv().await {
+            reached.push(match frame {
+                TransportMessage::Notification(_) => "change",
+                TransportMessage::Request { .. } => "question",
+                TransportMessage::Response(_) => "answer",
+            });
+        }
+        reached
+    }
+
+    #[tokio::test]
+    async fn a_refused_peer_is_sent_no_notifications() {
+        let anyone = Arc::new(auth::ingress::Peer::Unasked);
+        assert_eq!(reaching(&anyone).await, ["change", "question", "answer"]);
+        let refused = Arc::new(auth::ingress::Peer::Refused("no".to_string()));
+        assert_eq!(reaching(&refused).await, ["answer"]);
+    }
+
+    #[tokio::test]
+    async fn a_call_does_not_wait_for_the_answer_of_a_refused_peer() {
+        // The question comes too late for this peer, or its answer does.
+        for asked_in_time in [false, true] {
+            let (outbound_tx, mut questions) = mpsc::channel(1);
+            let dispatcher = Arc::new(
+                server_request_dispatcher::ServerRequestDispatcher::new_with_channel(outbound_tx),
+            );
+            let server = Server::builder().name("asks").version("1.0.0").build();
+            let mut server = server.unwrap();
+            server.server_request_dispatcher = Some(dispatcher.clone());
+            let roots = crate::types::ServerRequest::ListRoots;
+            let call = tokio::spawn(async move { dispatcher.dispatch(roots).await });
+            let (id, question) = questions.recv().await.unwrap();
+
+            let (to_server, inbound) = mpsc::unbounded_channel();
+            let (outbound, _from_server) = mpsc::unbounded_channel();
+            let (send_tx, send_rx) = mpsc::unbounded_channel();
+            let (request_tx, _requests) = mpsc::unbounded_channel();
+            if asked_in_time {
+                let answer = format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":{{"roots":[]}}}}"#);
+                let answer = StdioTransport::parse_message(answer.as_bytes()).unwrap();
+                to_server.send(answer).unwrap();
+            } else {
+                let question = TransportMessage::Request {
+                    id: RequestId::from(id),
+                    request: Request::Server(Box::new(question)),
+                };
+                send_tx.send(question).unwrap();
+            }
+            let actor = tokio::spawn(Server::run_transport_actor(
+                Arc::new(server),
+                Pipe { inbound, outbound },
+                send_rx,
+                request_tx,
+                Arc::new(auth::ingress::Peer::Refused("no".to_string())),
+                std::future::pending(),
+            ));
+            // Without an answer a call waits for a minute.
+            let soon = tokio::time::timeout(std::time::Duration::from_secs(20), call).await;
+            let answer = soon.expect("the call still waits").unwrap();
+            assert!(answer.is_err(), "{asked_in_time}: {answer:?}");
+            actor.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_peer_let_in_later_hears_what_changes_from_then_on() {
+        let (far_end, _) = auth::ingress::Peer::open(Some(Arc::new(Late::default())), None).await;
+        let far_end = Arc::new(far_end);
+        assert_eq!(reaching(&far_end).await, ["answer"]);
+        assert!(far_end.identity().await.is_ok());
+        assert_eq!(reaching(&far_end).await, ["change", "question", "answer"]);
+    }
+
+    /// Takes a frame only when `room` has a place for it, and says nothing.
+    #[derive(Debug)]
+    struct Slow {
+        room: Arc<tokio::sync::Semaphore>,
+        taken: mpsc::UnboundedSender<String>,
+    }
+
+    #[async_trait]
+    impl Transport for Slow {
+        async fn send(&mut self, message: TransportMessage) -> Result<()> {
+            self.room.acquire().await.unwrap().forget();
+            let bytes = StdioTransport::serialize_message(&message)?;
+            let _ = self.taken.send(String::from_utf8(bytes).unwrap());
+            Ok(())
+        }
+        async fn receive(&mut self) -> Result<TransportMessage> {
+            std::future::pending().await
+        }
+        async fn close(&mut self) -> Result<()> {
+            let _ = self.taken.send("closed".to_string());
+            Ok(())
+        }
+    }
+
+    fn change() -> TransportMessage {
+        let change = crate::types::ServerNotification::ToolsChanged;
+        TransportMessage::Notification(Notification::Server(change))
+    }
+
+    fn answer(id: u8) -> TransportMessage {
+        let text = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#);
+        StdioTransport::parse_message(text.as_bytes()).unwrap()
+    }
+
+    /// What reaches the far end when the connection is ended with `last_answer`,
+    /// with answer 1 queued and, if `under_way`, already being sent.
+    async fn ends_with(under_way: bool, last_answer: Option<TransportMessage>) -> Vec<String> {
+        let server = Arc::new(
+            Server::builder()
+                .name("ends")
+                .version("1.0.0")
+                .build()
+                .unwrap(),
+        );
+        let room = Arc::new(tokio::sync::Semaphore::new(0));
+        let (taken, mut far_end) = mpsc::unbounded_channel();
+        let transport = Slow {
+            room: room.clone(),
+            taken,
+        };
+        let (send_tx, send_rx) = mpsc::unbounded_channel();
+        let (request_tx, _requests) = mpsc::unbounded_channel();
+        let (end, ended) = tokio::sync::oneshot::channel();
+        send_tx.send(answer(1)).unwrap();
+        send_tx.send(change()).unwrap();
+        let mut end = Some((end, last_answer));
+        let mut end_now = move || {
+            let (end, last_answer) = end.take().unwrap();
+            end.send(last_answer).unwrap();
+        };
+        if !under_way {
+            end_now();
+        }
+        let over = async { ended.await.unwrap() };
+        let actor = tokio::spawn(Server::run_transport_actor(
+            server,
+            transport,
+            send_rx,
+            request_tx,
+            Arc::new(auth::ingress::Peer::Unasked),
+            over,
+        ));
+        if under_way {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            end_now();
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        room.add_permits(8);
+        actor.await.unwrap();
+        let mut frames = Vec::new();
+        while let Ok(frame) = far_end.try_recv() {
+            frames.push(frame);
+        }
+        frames
+    }
+
+    #[tokio::test]
+    async fn an_answer_owed_is_sent_before_the_refusal() {
+        for under_way in [false, true] {
+            let frames = ends_with(under_way, Some(answer(2))).await;
+            assert_eq!(frames.len(), 3, "{under_way}: {frames:?}");
+            assert!(frames[0].contains(r#""id":1"#), "{frames:?}");
+            assert!(frames[1].contains(r#""id":2"#), "{frames:?}");
+            assert_eq!(frames[2], "closed");
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_more_is_sent_when_the_login_ends() {
+        for under_way in [false, true] {
+            assert_eq!(ends_with(under_way, None).await, ["closed"], "{under_way}");
+        }
+    }
+
+    /// Writes a line in two steps, as a pipe does: the text, and the end of the
+    /// line once there is room for it.
+    #[derive(Debug)]
+    struct Line {
+        room: Arc<tokio::sync::Semaphore>,
+        written: Arc<std::sync::Mutex<String>>,
+        close_returns: bool,
+    }
+
+    #[async_trait]
+    impl Transport for Line {
+        async fn send(&mut self, message: TransportMessage) -> Result<()> {
+            let text = String::from_utf8(StdioTransport::serialize_message(&message)?).unwrap();
+            self.written.lock().unwrap().push_str(&text);
+            self.room.acquire().await.unwrap().forget();
+            self.written.lock().unwrap().push('\n');
+            Ok(())
+        }
+        async fn receive(&mut self) -> Result<TransportMessage> {
+            std::future::pending().await
+        }
+        async fn close(&mut self) -> Result<()> {
+            if !self.close_returns {
+                std::future::pending::<()>().await;
+            }
+            // Closing takes a moment.
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            self.written.lock().unwrap().push_str("closed");
+            Ok(())
+        }
+    }
+
+    /// What is written when a refusal comes while answer 1 is being sent, and
+    /// the far end makes room for the ends of the lines, or never does.
+    async fn refused_mid_line(makes_room: bool, close_returns: bool) -> String {
+        let server = Server::builder()
+            .name("line")
+            .version("1.0.0")
+            .build()
+            .unwrap();
+        let room = Arc::new(tokio::sync::Semaphore::new(0));
+        let written = Arc::new(std::sync::Mutex::new(String::new()));
+        let transport = Line {
+            room: room.clone(),
+            written: written.clone(),
+            close_returns,
+        };
+        let (send_tx, send_rx) = mpsc::unbounded_channel();
+        let (request_tx, _requests) = mpsc::unbounded_channel();
+        let (end, ended) = tokio::sync::oneshot::channel();
+        send_tx.send(answer(1)).unwrap();
+        let over = async { ended.await.unwrap() };
+        let actor = tokio::spawn(Server::run_transport_actor(
+            Arc::new(server),
+            transport,
+            send_rx,
+            request_tx,
+            Arc::new(auth::ingress::Peer::Unasked),
+            over,
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        end.send(Some(answer(2))).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if makes_room {
+            room.add_permits(8);
+        }
+        let limit = std::time::Duration::from_secs(20);
+        tokio::time::timeout(limit, actor)
+            .await
+            .expect("the connection ends")
+            .unwrap();
+        let written = written.lock().unwrap().clone();
+        written
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_a_line_of_its_own() {
+        let written = refused_mid_line(true, true).await;
+        let lines = written.strip_suffix("closed").expect("closed at the end");
+        let ids: Vec<i64> = lines
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .map(|answer| answer["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, [1, 2], "{written}");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_written_behind_half_a_line() {
+        let written = refused_mid_line(false, true).await;
+        assert!(written.contains(r#""id":1"#), "{written}");
+        assert!(!written.contains(r#""id":2"#), "{written}");
+        // The line used up its time, and closing still had its own.
+        assert!(written.ends_with("closed"), "{written}");
+    }
+
+    #[tokio::test]
+    async fn a_close_that_never_returns_does_not_hold_the_server() {
+        refused_mid_line(true, false).await;
+    }
+
+    /// Lets the connection open, and answers nothing after that.
+    #[derive(Default)]
+    struct Silent(std::sync::atomic::AtomicBool);
+
+    #[async_trait]
+    impl auth::AuthProvider for Silent {
+        async fn validate_request(&self, _: Option<&str>) -> Result<Option<auth::AuthContext>> {
+            if self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            Ok(Some(auth::AuthContext::new("alice")))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_never_answers_does_not_outlast_the_connection() {
+        let server = Arc::new(
+            Server::builder()
+                .name("silent")
+                .version("1.0.0")
+                .build()
+                .unwrap(),
+        );
+        let provider: Arc<dyn auth::AuthProvider> = Arc::new(Silent::default());
+        let (far_end, _) = auth::ingress::Peer::open(Some(provider), None).await;
+        let (request_tx, request_rx) = mpsc::unbounded_channel();
+        let (send_tx, send_rx) = mpsc::unbounded_channel();
+        let (refused_tx, _refused) = mpsc::channel(1);
+        let far_end = Arc::new(far_end);
+        Server::spawn_request_worker(server, far_end, request_rx, send_tx, refused_tx);
+        let ping = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let TransportMessage::Request { id, request } =
+            StdioTransport::parse_message(ping).unwrap()
+        else {
+            unreachable!("a ping is a request")
+        };
+        request_tx.send((id, request)).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        drop(send_rx);
+        // The worker holds the other end of this one, until it ends.
+        let limit = std::time::Duration::from_secs(10);
+        tokio::time::timeout(limit, request_tx.closed())
+            .await
+            .expect("the worker ends");
     }
 }

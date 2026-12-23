@@ -234,7 +234,7 @@ pub async fn run_http(server: Server, server_name: &str, ...) -> Result<...> {
     // ... auth middleware setup ...
 
     let app = router_with_config(server, RouterConfig {
-        allowed_origins: None, // auto-detects localhost aliases
+        allowed_origins: None, // localhost, 127.0.0.1 and [::1] only
         server_config: StreamableHttpServerConfig {
             enable_json_response: true,
             http_middleware: Some(Arc::new(middleware_chain)),
@@ -312,7 +312,7 @@ No `.to_string()` noise. No explicit `None` padding. Forward-compatible — new 
 |-----------|----------------|---------------|------|
 | Lambda via `stateless()` | `any()` | Disabled | Wildcard (API Gateway handles) |
 | Lambda via `router()` | `any()` (explicit) | Disabled | Wildcard |
-| Container/direct | `localhost()` (default) | Enabled | Origin-locked |
+| Container/direct | not set (default) | Enabled | Origin-locked |
 | Production with domain | `explicit(["https://..."])` | Enabled | Origin-locked |
 
 If your Lambda needs specific origin locking (e.g., calling from a known frontend), override with `AllowedOrigins::explicit()`:

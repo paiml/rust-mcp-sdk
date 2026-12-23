@@ -313,7 +313,7 @@ impl JwtValidator {
             .map(String::from);
 
         // Extract expiration
-        let expires_at = token_claims.get("exp").and_then(|v| v.as_u64());
+        let expires_at = super::jwt_verify::ends_at(&token_claims);
 
         Ok(AuthContext {
             subject,

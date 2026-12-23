@@ -58,6 +58,8 @@
 //! tool name but never credentials, session IDs or subjects.
 
 pub mod config;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod ingress;
 #[cfg(feature = "http-client")]
 pub mod jwt;
 #[cfg(feature = "http-client")]

@@ -84,6 +84,65 @@ use server_handle::ServerHandle;
 // The one authentication rule every verb runs.
 pub(crate) mod ingress_auth;
 
+/// Runs `forget` when a login that ends at `ends` (Unix seconds) is over, and
+/// resolves once it has; never, for one that does not end.
+///
+/// It waits in a task of its own, so a stream whose client stopped reading, and
+/// which is therefore not polled, is forgotten on time too. Dropping the future
+/// ends the task.
+fn at_login_end(
+    ends: Option<u64>,
+    forget: impl FnOnce() + Send + 'static,
+) -> impl std::future::Future<Output = ()> + Send {
+    struct Stop(tokio::task::AbortHandle);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let task = ends.map(|_| {
+        tokio::spawn(async move {
+            crate::server::auth::ingress::login_over(ends).await;
+            forget();
+        })
+    });
+    let stop = task.as_ref().map(|task| Stop(task.abort_handle()));
+    async move {
+        let _stop = stop;
+        match task {
+            Some(task) => {
+                let _ = task.await;
+            },
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// The frames of one listen stream, ending with the caller's login.
+///
+/// The guard is the stream's registry entry: dropping the stream drops it, and so
+/// does the end of the login.
+fn listen_frames(
+    receiver: mpsc::Receiver<crate::server::subscriptions::ListenFrame>,
+    guard: crate::server::subscriptions::ListenGuard,
+    login_ends: Option<u64>,
+) -> impl futures_util::Stream<Item = crate::server::subscriptions::ListenFrame> + Send {
+    let guard = Arc::new(parking_lot::Mutex::new(Some(guard)));
+    let entry = Arc::downgrade(&guard);
+    let over = at_login_end(login_ends, move || {
+        if let Some(guard) = entry.upgrade() {
+            guard.lock().take();
+        }
+    });
+    futures_util::stream::unfold((receiver, guard), |(mut receiver, guard)| async move {
+        receiver
+            .recv()
+            .await
+            .map(|frame| (frame, (receiver, guard)))
+    })
+    .take_until(over)
+}
+
 /// Event store trait for resumability support.
 ///
 /// # This is NOT `crate::shared::event_store::EventStore`
@@ -389,8 +448,12 @@ pub struct StreamableHttpServerConfig {
     /// Allowed origins for CORS responses.
     ///
     /// When `Some`, replaces wildcard `*` with origin-locked CORS that
-    /// reflects the request's `Origin` only when it appears in this set.
-    /// When `None`, defaults to [`AllowedOrigins::localhost()`] at runtime.
+    /// reflects the request's `Origin` only when this set lets that page in.
+    /// `Host` may name only the hosts in it, so list the server's own address too;
+    /// an empty list and [`AllowedOrigins::any`] let it name any host.
+    /// When `None`, [`StreamableHttpServer::start`] lets in pages from the
+    /// address and port it listens on, as
+    /// [`AllowedOrigins::from_bind_addr`] says: none for `0.0.0.0` or `[::]`.
     ///
     /// Used by the `StreamableHttpServer` path. The `pmcp::axum::router()`
     /// path uses [`crate::server::axum_router::RouterConfig::allowed_origins`]
@@ -465,7 +528,7 @@ impl StreamableHttpServerConfig {
     /// within a Lambda sandbox or container.
     ///
     /// For servers directly exposed to the internet, use `Default::default()`
-    /// instead (which defaults to `AllowedOrigins::localhost()`).
+    /// instead (see [`Self::allowed_origins`]).
     pub fn stateless() -> Self {
         // Every field is named EXHAUSTIVELY — deliberately, not by oversight.
         // `..Default::default()` would be two `#[cfg]`s shorter, but functional
@@ -2490,7 +2553,13 @@ impl StreamableHttpServer {
         // ran inside a runtime; this covers the `with_config`-outside-a-runtime
         // construction order.
         peer_channel::ensure_outbound_drain(&self.state);
-        let allowed = self.state.allowed_origins.clone();
+        let listener = tokio::net::TcpListener::bind(self.addr).await?;
+        let local_addr = listener.local_addr()?;
+        let mut allowed = match self.state.config.allowed_origins {
+            Some(_) => self.state.allowed_origins.clone(),
+            None => AllowedOrigins::of_http_listener(local_addr),
+        };
+        allowed.set_real_port(Ok(local_addr));
         let cors = crate::server::tower_layers::build_mcp_cors_layer(&allowed);
 
         // Layer ordering: CORS (outermost) -> DnsRebinding -> SecurityHeaders -> handler
@@ -2499,8 +2568,6 @@ impl StreamableHttpServer {
             .layer(DnsRebindingLayer::new(allowed))
             .layer(cors);
 
-        let listener = tokio::net::TcpListener::bind(self.addr).await?;
-        let local_addr = listener.local_addr()?;
         let server_task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
@@ -4618,7 +4685,7 @@ fn resolve_listen_principal(
 ///    choosing a free one
 ///    (see [`ListenRejection::code`](crate::server::subscriptions::ListenRejection)).
 ///
-/// # The three closure triggers
+/// # The four closure triggers
 ///
 /// A served stream closes on exactly one of:
 /// * **client disconnect** — dropping the response drops the stream, drops the
@@ -4631,6 +4698,8 @@ fn resolve_listen_principal(
 ///   shared v2 envelope helpers live.
 /// * **buffer overflow** — a subscriber that fills its bounded channel is
 ///   disconnected after one terminal SSE comment (see `LISTEN_CHANNEL_CAPACITY`).
+/// * **end of the login** — the stream ends when the caller's `expires_at` is over
+///   (see `listen_frames`). No terminal result is sent.
 ///
 /// # Resumability
 ///
@@ -4752,13 +4821,8 @@ async fn assemble_subscriptions_listen(
     // The guard is part of the stream's STATE, so a dropped SSE response drops
     // it and RAII reclaims the registry entry and both permits — there is no
     // unregister call anywhere that could be forgotten (T-113-63).
-    let frames =
-        futures_util::stream::unfold((receiver, guard), |(mut receiver, guard)| async move {
-            receiver
-                .recv()
-                .await
-                .map(|frame| (frame, (receiver, guard)))
-        });
+    let login_ends = auth_context.and_then(|context| context.expires_at);
+    let frames = listen_frames(receiver, guard, login_ends);
 
     let events = frames.map(|frame| Ok::<_, Infallible>(listen_sse_event(frame)));
     let mut response = Sse::new(events)
@@ -8203,6 +8267,82 @@ mod tests {
                 "a v1 exchange MUST still write to the event store — otherwise the \
                  v2 zero assertions are vacuous"
             );
+        }
+
+        /// Start a session.
+        async fn started(state: &ServerState) -> String {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": crate::LATEST_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": { "name": "v1", "version": "1.0.0" },
+                },
+            })
+            .to_string();
+            let response = handle_post_fast_path(state.clone(), post_request(&[], &body)).await;
+            let id = response.headers()[MCP_SESSION_ID].to_str().unwrap();
+            id.to_string()
+        }
+
+        async fn close(state: &ServerState, session: &str) {
+            let headers = headers_from(&[(MCP_SESSION_ID, session)]);
+            let response = handle_delete_session(State(state.clone()), Uri::default(), headers)
+                .await
+                .into_response();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+
+        /// Closing a session forgets its answers, and only those.
+        #[tokio::test]
+        async fn a_closed_session_leaves_nothing_in_the_event_store() {
+            let state = dual_era_state();
+            let store = state.config.event_store.clone().expect("on by default");
+            let sessions = [started(&state).await, started(&state).await];
+            assert_eq!(store.events.read().len(), 2, "one answer for each session");
+
+            close(&state, &sessions[0]).await;
+            assert!(store.events.read().keys().eq([&sessions[1]]));
+            assert!(store.event_to_stream.read().values().eq([&sessions[1]]));
+        }
+
+        /// An answer that is ready, or that a slow client takes, only after its
+        /// session was closed: nobody can ask for it again.
+        #[tokio::test]
+        async fn an_answer_that_outlives_its_session_is_not_kept() {
+            let state = dual_era_state();
+            let store = state.config.event_store.clone().expect("on by default");
+            let session = started(&state).await;
+            let headers =
+                headers_from(&[("accept", "text/event-stream"), (MCP_SESSION_ID, &session)]);
+            let stream = handle_get_sse(State(state.clone()), Uri::default(), headers)
+                .await
+                .into_response();
+            let ping = r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
+            let request = post_request(&[(MCP_SESSION_ID, &session)], ping);
+            let response = handle_post_fast_path(state.clone(), request).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::ACCEPTED,
+                "the answer is in the stream"
+            );
+            close(&state, &session).await;
+            assert!(store.events.read().is_empty());
+
+            let answer = br#"{"jsonrpc":"2.0","id":3,"result":{}}"#;
+            let answer = crate::shared::StdioTransport::parse_message(answer).unwrap();
+            super::super::v1::store_response_event(&state, None, Some(&session), &answer).await;
+            assert!(store.events.read().is_empty(), "ready after the close");
+
+            let taken = axum::body::to_bytes(stream.into_body(), 64 * 1024).await;
+            let taken = String::from_utf8(taken.unwrap().to_vec()).unwrap();
+            assert!(taken.contains(r#""id":2"#), "{taken}");
+            // A task of its own keeps what the stream sends.
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert!(store.events.read().is_empty(), "taken after the close");
+            assert!(store.event_to_stream.read().is_empty());
         }
 
         /// The direct evidence for HTTP-05: a v2 exchange produces ZERO event-store

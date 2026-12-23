@@ -129,13 +129,24 @@ DNS rebinding protection, CORS and security headers.
 
 ## Authentication
 
-An HTTP server authenticates callers with an `AuthProvider`, set with
+A server authenticates callers with an `AuthProvider`, set with
 `ServerBuilder::auth_provider`. With one configured:
 
-- `POST`, `GET` and `DELETE` all authenticate the caller before they touch a
-  session or a tool. A provider whose `is_required()` returns `true` (the
-  default) answers `401` to a request that carries no identity. Return `false`
-  if anonymous callers are allowed.
+- A provider whose `is_required()` returns `true` (the default) lets no request
+  through without an identity, on any transport. Return `false` if anonymous
+  callers are allowed.
+- Over HTTP, `POST`, `GET` and `DELETE` all authenticate the caller before they
+  touch a session or a tool, and answer `401` to a caller who is not let in.
+- Over WebSocket with `Server::run`, a client signs in with the `Authorization`
+  header of the handshake, and the connection closes when that login expires.
+  `EnhancedWebSocketServer` does the same when it has the provider too
+  (`with_auth_provider`) and is asked for the `caller` of each request.
+- Over WebSocket, `with_allowed_origins` names the web pages that may connect, and
+  every other one is answered `403`, with or without a provider. By default these
+  are the pages of the address and port the server listens on (for loopback also
+  `localhost`, `127.0.0.1` and `[::1]`), and none when it listens on every address.
+- Stdio carries no credential. `ServerBuilder::trust_local` lets whoever started
+  the process in.
 - A session belongs to the caller who opened it. Every other caller gets `404`
   for it, and `Last-Event-ID` replays only events of that session. Anonymous
   callers, where allowed, share one identity: each can use the others' sessions.

@@ -379,6 +379,25 @@ pub trait Transport: Send + Sync + Debug {
         "unknown"
     }
 
+    /// The `Authorization` value the peer of this connection presented, if it
+    /// presented one.
+    ///
+    /// [`Server::run`](crate::Server::run) hands it to the server's
+    /// [`AuthProvider`](crate::server::auth::AuthProvider) when the connection
+    /// opens and, once accepted, again for each request. It reads the value once, when it
+    /// starts, so the value has to be known by then. A transport that carries no
+    /// credential keeps the default, and a server that requires login then
+    /// refuses every request on it, unless its provider lets in a caller without
+    /// one, or the transport is `StdioTransport` itself and the server was built with
+    /// [`trust_local`](crate::server::ServerBuilder::trust_local). A transport that
+    /// is built around another one, and does not sign its peer in itself, returns
+    /// the value of that one.
+    ///
+    /// The value is a secret: do not log it.
+    fn credential(&self) -> Option<String> {
+        None
+    }
+
     /// Receive the per-connection NEGOTIATED protocol version (Phase 113, CLNT-01).
     ///
     /// The client pushes its
@@ -503,6 +522,14 @@ pub trait Transport: Debug {
     /// Get the transport type name for debugging.
     fn transport_type(&self) -> &'static str {
         "unknown"
+    }
+
+    /// The `Authorization` value the peer of this connection presented, if it
+    /// presented one.
+    ///
+    /// Parity mirror of the native definition. No WASM server consults it.
+    fn credential(&self) -> Option<String> {
+        None
     }
 
     /// Receive the per-connection NEGOTIATED protocol version (Phase 113, CLNT-01).

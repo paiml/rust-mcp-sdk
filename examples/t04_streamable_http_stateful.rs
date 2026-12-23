@@ -20,7 +20,8 @@
 //! Then connect with the HTTP client example or any MCP-compatible HTTP client.
 
 use async_trait::async_trait;
-use pmcp::server::streamable_http_server::StreamableHttpServer;
+use pmcp::server::axum_router::AllowedOrigins;
+use pmcp::server::streamable_http_server::{StreamableHttpServer, StreamableHttpServerConfig};
 use pmcp::types::capabilities::ServerCapabilities;
 use pmcp::types::ToolInfo;
 use pmcp::{Server, SimpleTool, SyncTool, ToolHandler};
@@ -285,7 +286,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // - Session ID generation enabled
     // - Event store for resumability
     // - Session lifecycle callbacks
-    let http_server = StreamableHttpServer::new(addr, server);
+    // `localhost()` lets in the browser client of `examples/wasm-client`, which
+    // is served on another local port.
+    let config = StreamableHttpServerConfig {
+        allowed_origins: Some(AllowedOrigins::localhost()),
+        ..Default::default()
+    };
+    let http_server = StreamableHttpServer::with_config(addr, server, config);
 
     // Start the server
     let (bound_addr, server_handle) = http_server
