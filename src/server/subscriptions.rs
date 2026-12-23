@@ -835,9 +835,9 @@ impl ListenRegistry {
     /// Gracefully close every live stream: send each its terminal
     /// `SubscriptionsListenResult`, then drop the sender.
     ///
-    /// This is the SHUTDOWN closure trigger. The other two triggers — client
-    /// disconnect and the overflow policy — cannot send a terminal result (the
-    /// peer is gone, or the buffer is full) and simply end the stream.
+    /// This is the SHUTDOWN closure trigger. The other triggers — client
+    /// disconnect, the overflow policy and the end of the caller's login — send no
+    /// terminal result and simply end the stream.
     pub(crate) fn close_all(&self) {
         let drained: Vec<ListenEntry> = self.entries.write().drain().map(|(_, e)| e).collect();
         for entry in drained {

@@ -14,6 +14,7 @@
 //! Then connect with the HTTP client example or any MCP-compatible HTTP client.
 
 use async_trait::async_trait;
+use pmcp::server::axum_router::AllowedOrigins;
 use pmcp::server::streamable_http_server::{StreamableHttpServer, StreamableHttpServerConfig};
 use pmcp::types::capabilities::ServerCapabilities;
 use pmcp::{Server, ToolHandler};
@@ -183,9 +184,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // on `--no-default-features --features full-v2` without naming a single
     // gated field. The one deviation is `allowed_origins`: `stateless()` uses
     // `AllowedOrigins::any()` for reverse-proxied serverless deployments, and
-    // this example binds a local port directly.
+    // this example binds a local port directly. `localhost()` also lets in the
+    // browser client of `examples/wasm-client`, served on another local port.
     let config = StreamableHttpServerConfig {
-        allowed_origins: None,
+        allowed_origins: Some(AllowedOrigins::localhost()),
         ..StreamableHttpServerConfig::stateless()
     };
 

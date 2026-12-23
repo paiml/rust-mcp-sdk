@@ -72,6 +72,9 @@ task**. Click it and watch the task status flip `working → completed` across t
 500 ms polls, then the result appears. Click **Cancel task** mid-run to drive
 `tasks/cancel`.
 
+The page (port 8080) and the server (port 8787) are on different ports, so the
+server names `AllowedOrigins::localhost()` for its router.
+
 ### The redirect URI
 
 The bundled IdP pre-registers the client `redirect_uri` as

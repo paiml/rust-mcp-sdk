@@ -5,6 +5,7 @@ use crate::error::{Error, ErrorCode, Result};
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde_json::Value;
+use std::time::Duration;
 
 /// Choose the process-wide crypto backend, once.
 ///
@@ -64,6 +65,16 @@ pub(super) fn verify(
         return Err(refused("Invalid audience"));
     }
     Ok(claims)
+}
+
+/// When a token with these claims ends, in Unix seconds. `exp` may carry a
+/// fraction (RFC 7519, section 2), and such a login ends too.
+pub(super) fn ends_at(claims: &Value) -> Option<u64> {
+    let exp = claims.get("exp")?;
+    exp.as_u64().or_else(|| {
+        let exp = Duration::try_from_secs_f64(exp.as_f64()?).ok()?;
+        Some(exp.as_secs())
+    })
 }
 
 /// Was this token issued for `audience`?

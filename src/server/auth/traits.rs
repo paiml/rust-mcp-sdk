@@ -461,8 +461,9 @@ pub trait AuthProvider: Send + Sync {
     ///
     /// - the streamable HTTP server answers `401` on every verb (`POST`, `GET`
     ///   and `DELETE`);
-    /// - a tool call without an identity is refused on any transport,
-    ///   stdio included.
+    /// - every request without an identity is refused on every other transport,
+    ///   stdio included; see
+    ///   [`ServerBuilder::trust_local`](crate::server::ServerBuilder::trust_local).
     ///
     /// Return `false` from a provider that allows anonymous callers. Their
     /// requests then go on without an identity. A configured

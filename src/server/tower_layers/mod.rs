@@ -25,6 +25,7 @@ pub(crate) fn build_mcp_cors_layer(allowed: &AllowedOrigins) -> CorsLayer {
         .allow_headers([
             http::header::CONTENT_TYPE,
             http::header::ACCEPT,
+            http::header::AUTHORIZATION,
             http::HeaderName::from_static("mcp-session-id"),
             http::HeaderName::from_static("mcp-protocol-version"),
             http::HeaderName::from_static("last-event-id"),
@@ -65,5 +66,40 @@ pub(crate) mod test_util {
                 )
             }) as BoxFut
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_util::ok_service;
+    use super::*;
+    use axum::body::Body;
+    use http::Request;
+    use tower::{Layer, ServiceExt};
+
+    #[tokio::test]
+    async fn a_named_page_may_send_its_login() {
+        let page = "https://app.example.com";
+        let allowed = AllowedOrigins::explicit(vec![page.to_string()]);
+        let preflight = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/")
+            .header("origin", page)
+            .header("access-control-request-method", "POST")
+            .header(
+                "access-control-request-headers",
+                "authorization, content-type",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let answer = build_mcp_cors_layer(&allowed)
+            .layer(ok_service())
+            .oneshot(preflight)
+            .await
+            .unwrap();
+        let named = answer.headers()["access-control-allow-headers"]
+            .to_str()
+            .unwrap();
+        assert!(named.split(',').any(|h| h == "authorization"), "{named}");
     }
 }

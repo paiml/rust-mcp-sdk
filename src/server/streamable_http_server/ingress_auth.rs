@@ -2,7 +2,8 @@
 //!
 //! POST (plain and middleware), GET, DELETE and inbound JSON-RPC responses all
 //! resolve their caller here, so no verb can be served under a weaker rule than
-//! another.
+//! another. What a credential is worth is decided by [`ingress::identify`], the
+//! rule every other transport asks too.
 //!
 //! The server's auth configuration is read once and kept outside the server
 //! handle. A tool handler parked on a peer call holds the `Locked` server mutex
@@ -22,7 +23,7 @@ use super::{
     build_middleware_context, create_error_response, extract_auth_from_proxy_headers,
     run_request_middleware, ServerState,
 };
-use crate::server::auth::{AuthContext, AuthProvider};
+use crate::server::auth::{ingress, AuthContext, AuthProvider};
 use crate::server::http_middleware::{
     ServerHttpContext, ServerHttpMiddlewareChain, ServerHttpRequest,
 };
@@ -50,36 +51,13 @@ impl AuthPolicy {
                 .trust_proxy_identity_headers
                 .then(|| extract_auth_from_proxy_headers(headers))
                 .flatten();
-            trace_admitted("proxy headers", caller.as_ref());
+            ingress::admitted("proxy headers", caller.as_ref());
             return Ok(caller);
         };
-        let authorization = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok());
-        match provider.validate_request(authorization).await {
-            Ok(None) if provider.is_required() => {
-                tracing::info!(target: "mcp.auth", check = "identity", decision = "refused", reason = "credentials are required");
-                Err("Authentication failed: credentials are required".to_string())
-            },
-            Ok(caller) => {
-                trace_admitted("auth provider", caller.as_ref());
-                Ok(caller)
-            },
-            Err(e) => {
-                tracing::info!(target: "mcp.auth", check = "identity", decision = "refused", reason = "the provider rejected the credentials");
-                Err(format!("Authentication failed: {e}"))
-            },
-        }
+        let values = headers.get_all(header::AUTHORIZATION).iter();
+        let authorization = ingress::only_value(values.map(|value| value.to_str()))?;
+        ingress::identify(provider.as_ref(), authorization).await
     }
-}
-
-fn trace_admitted(source: &'static str, caller: Option<&AuthContext>) {
-    let decision = if caller.is_some() {
-        "identified"
-    } else {
-        "anonymous"
-    };
-    tracing::debug!(target: "mcp.auth", check = "identity", decision, source);
 }
 
 /// The server's auth policy, read through the server handle on first use.
@@ -172,4 +150,50 @@ pub(crate) async fn authenticate_bodyless(
     let caller =
         authenticate_with_error_hook(state, &request.headers, http_middleware, &context).await?;
     Ok((request.headers, caller))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    /// Lets in anyone, with or without a name.
+    struct Open;
+
+    #[async_trait::async_trait]
+    impl AuthProvider for Open {
+        async fn validate_request(
+            &self,
+            _: Option<&str>,
+        ) -> crate::error::Result<Option<AuthContext>> {
+            Ok(None)
+        }
+
+        fn is_required(&self) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn an_authorization_must_be_one_readable_value() {
+        let policy = AuthPolicy {
+            provider: Some(Arc::new(Open)),
+            trust_proxy_identity_headers: false,
+        };
+        let one = HeaderValue::from_static("Bearer a");
+        let unreadable = HeaderValue::from_bytes(b"Bearer \xff").unwrap();
+        for (values, let_in) in [
+            (vec![], true),
+            (vec![one.clone()], true),
+            (vec![one.clone(), one], false),
+            (vec![unreadable], false),
+        ] {
+            let mut headers = HeaderMap::new();
+            for value in &values {
+                headers.append(header::AUTHORIZATION, value.clone());
+            }
+            let answer = policy.authenticate(&headers).await;
+            assert_eq!(answer.is_ok(), let_in, "{values:?}");
+        }
+    }
 }

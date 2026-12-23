@@ -47,7 +47,15 @@ pub use crate::server::tower_layers::AllowedOrigins;
 #[derive(Debug, Default)]
 pub struct RouterConfig {
     /// Allowed origins for DNS rebinding protection and CORS.
-    /// Defaults to localhost aliases when `None`.
+    ///
+    /// With `None`, `Host` has to be `localhost`, `127.0.0.1` or `[::1]`, and a page
+    /// is let in only when the host and port of its `Origin` are those of the
+    /// request's `Host`, which without a port has the default one of the page's
+    /// scheme. Name any other page here.
+    ///
+    /// With a list, `Host` may name only the hosts in it, so name the server's own
+    /// address too; an empty list and [`AllowedOrigins::any`] let it name any host.
+    /// A request without an `Origin` is judged by its `Host` alone.
     pub allowed_origins: Option<AllowedOrigins>,
     /// Security headers configuration. Defaults to all enabled.
     pub security_headers: SecurityHeadersLayer,
@@ -58,7 +66,8 @@ pub struct RouterConfig {
 /// Create a secure MCP Axum Router with default localhost protection.
 ///
 /// Returns an [`axum::Router`] with:
-/// - DNS rebinding protection (Host + Origin validation)
+/// - DNS rebinding protection (Host + Origin validation), as
+///   [`RouterConfig::allowed_origins`] says for `None`
 /// - Security response headers (nosniff, DENY, no-store)
 /// - Origin-locked CORS (no wildcard `*`)
 ///
@@ -121,7 +130,7 @@ pub fn concurrent_router_with_config(server: Arc<Server>, config: RouterConfig) 
 fn secure_router(server: ServerHandle, config: RouterConfig) -> Router {
     let allowed = config
         .allowed_origins
-        .unwrap_or_else(AllowedOrigins::localhost);
+        .unwrap_or_else(AllowedOrigins::of_request_host);
 
     // Ensure server_config carries the resolved origins so that
     // make_server_state() stores the same value in ServerState.

@@ -4191,6 +4191,15 @@ impl ProtocolHandler for ServerCore {
         request: Request,
         auth_context: Option<AuthContext>,
     ) -> JSONRPCResponse {
+        #[cfg(not(target_arch = "wasm32"))]
+        if super::auth::ingress::lacks_identity(self.auth_provider.as_ref(), auth_context.as_ref())
+        {
+            return Self::error_response(
+                id,
+                crate::types::protocol::error_codes::AUTHENTICATION_REQUIRED,
+                super::auth::ingress::CREDENTIALS_REQUIRED.to_string(),
+            );
+        }
         // Convert Request to JSONRPCRequest for middleware processing
         let mut jsonrpc_request = create_request(id.clone(), request.clone());
 

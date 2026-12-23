@@ -5,7 +5,7 @@
 //!
 //! 1. A bundled OAuth 2.0 IdP (`InMemoryOAuthProvider`) serving `GET /oauth2/authorize`
 //!    + `POST /oauth2/token` (the routes the browser PKCE flow redirects to), and
-//! 2. The MCP `StreamableHttpServer` router (`pmcp::axum::router`) which validates the
+//! 2. The MCP `StreamableHttpServer` router (`pmcp::axum::router_with_config`) which validates the
 //!    bearer the IdP minted and serves the `tasks/*` lifecycle.
 //!
 //! The two are composed with `axum::Router::merge` — the EXACT public route-merge seam
@@ -395,12 +395,18 @@ fn slow_summarize_tool(store: Arc<dyn TaskStore>) -> impl pmcp::ToolHandler {
     .with_execution(ToolExecution::new().with_task_support(TaskSupport::Required))
 }
 
-/// Build the merged `axum::Router`: the public MCP router (`pmcp::axum::router`) merged
+/// Build the merged `axum::Router`: the public MCP router
+/// (`pmcp::axum::router_with_config`) merged
 /// with the bundled IdP's `/oauth2/*` routes onto ONE origin (HIGH-3, the spike-named
 /// public seam — `axum::Router::merge`). The MCP router enforces the bearer via the
 /// `auth_provider` set on the `Server`.
 fn build_merged_router(server: Arc<Mutex<Server>>, idp: Arc<InMemoryOAuthProvider>) -> Router {
-    let mcp_router = pmcp::axum::router(server);
+    // The page is served on another local port, so it has to be named.
+    let config = pmcp::axum::RouterConfig {
+        allowed_origins: Some(pmcp::axum::AllowedOrigins::localhost()),
+        ..Default::default()
+    };
+    let mcp_router = pmcp::axum::router_with_config(server, config);
     mcp_router.merge(oauth_routes(idp))
 }
 

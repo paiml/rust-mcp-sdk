@@ -48,6 +48,12 @@ impl Captured {
             .collect()
     }
 
+    /// The `message` of every event captured so far, at any level.
+    pub fn messages(&self) -> Vec<String> {
+        let events = self.0.lock().expect("captured events");
+        events.iter().map(|event| event.message.clone()).collect()
+    }
+
     /// Forget everything captured so far; the capture stays active.
     pub fn clear(&self) {
         self.0.lock().expect("captured events").clear();

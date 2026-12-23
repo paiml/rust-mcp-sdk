@@ -46,7 +46,7 @@ examples/web-channel-client/
 │   ├── build.sh     #   wasm-pack build --target web
 │   └── src/utils.js #   structured-error glue (JS Error from pmcp::Error)
 └── server/      # native binary — a DEMO IdP + MCP server (reference only)
-    └── src/main.rs  #   InMemoryOAuthProvider merged with pmcp::axum::router()
+    └── src/main.rs  #   InMemoryOAuthProvider merged with pmcp::axum::router_with_config()
 ```
 
 The split exists because Cargo unifies features **per package build**: a single
@@ -157,11 +157,11 @@ The `client/` crate is written to be re-pointed with minimal edits:
    `serve.py` shows the pattern (map `/callback` → `index.html`, `text/html`).
 
 The **server-side** merge pattern is also worth copying if you host the IdP and
-MCP on one origin: the demo merges an OAuth IdP with `pmcp::axum::router()` via
+MCP on one origin: the demo merges an OAuth IdP with `pmcp::axum::router_with_config()` via
 the public `axum::Router::merge` seam and maps the IdP-minted user id onto the
 MCP `AuthContext` / task owner — see
 [`server/src/main.rs`](https://github.com/paiml/rust-mcp-sdk/blob/main/examples/web-channel-client/server/src/main.rs)
-(`build_merged_router` at `:402`, `BearerAuthAdapter` at `:107`).
+(`build_merged_router` at `:403`, `BearerAuthAdapter` at `:107`).
 
 ---
 

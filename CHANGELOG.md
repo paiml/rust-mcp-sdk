@@ -9,6 +9,118 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [2.27.2] - 2026-12-23
+
+Login works the same way on every transport, and web pages are matched by scheme,
+host and port. Read "Migration" if your server has an `AuthProvider`, or if web
+pages connect to your server.
+
+### Changed
+
+- With an `AuthProvider` whose `is_required()` is true, a request that arrives
+  without an identity is refused, whichever transport carried it.
+- `Server::run` gives the provider the credential its transport carries, when the
+  connection opens and, once accepted, again for each request.
+  `WebSocketServerTransport` carries the `Authorization` header, so a signed-in
+  user's tool calls work over WebSocket.
+- A connection opened with a credential ends with its login. When the login it was
+  opened with expires the connection closes; when the provider does not accept the
+  credential, the next request is refused and the connection closes. GET and
+  `subscriptions/listen` streams over streamable HTTP end when the login expires,
+  and can be opened again with a new one. `EnhancedWebSocketServer` closes a
+  connection in both cases too, when it has the provider and is asked for the
+  `caller` of each request; a refused request then gets no answer.
+- Closing a session over streamable HTTP frees the answers the server kept for it.
+- `AllowedOrigins` compares scheme, host and port, in either letter case.
+  `https://app.example.com` stands for that page only, not for `http://` and not for
+  another port. `:443` on `https` and `:80` on `http` equal no port.
+  `AllowedOrigins::localhost()` still takes any port.
+- By default a server lets in web pages from the address and port it listens on
+  (for loopback also `localhost`, `127.0.0.1` and `[::1]`), and none when it listens
+  on every address (`0.0.0.0`, `[::]`). This holds for streamable HTTP and for the
+  WebSocket servers, which answer `403` to other pages. `router` and `RouterConfig`
+  without `allowed_origins` serve `localhost`, `127.0.0.1` and `[::1]` only, as before,
+  and let in a page whose host and port are those of the request's `Host`.
+  `StreamableHttpServerConfig::stateless()` keeps its setting, every page. A client
+  that sends no `Origin`, as most programs that are not web pages, is not affected.
+- A web page that may connect over streamable HTTP can send `Authorization`.
+- An `Authorization` header that is repeated or unreadable is refused in every
+  WebSocket handshake, and over HTTP by a server with a provider. When the provider
+  rejects a credential, streamable HTTP and `Server::run` tell the client so in one
+  fixed sentence; a WebSocket handshake is answered `401`.
+- `WebSocketServerTransport::accept` waits for a client that is let in. Closing the
+  transport closes the client's socket.
+- `EnhancedWebSocketConfig::connection_timeout` is the time for the handshake (in
+  it at most 10 seconds each for the request and for the provider's answer) and
+  the time the provider has to answer `caller`. A connection no longer ends because
+  of its age. `max_connections` counts a client in its handshake too.
+- Both WebSocket servers give a client at most 10 seconds to ask, can turn away one
+  that sends more before it is answered, and disconnect one that takes nothing for
+  60 seconds while a message waits for it.
+
+### Added
+
+- `WebSocketServerTransport` and `EnhancedWebSocketServer`: `with_auth_provider`
+  answers `401` before a connection opens, and `with_allowed_origins` names the web
+  pages that may connect.
+- `EnhancedWebSocketServer::caller` says who a client is, to pass on with its
+  requests. It disconnects a client whose login is no longer good, without an
+  answer.
+- `ServerBuilder::trust_local` lets whoever started the process use it over stdio
+  without signing in.
+- `Transport::credential`, for a transport of your own. The default is none.
+
+### Dependencies
+
+- `jsonwebtoken` 12.
+
+### Migration
+
+- Over stdio, with a provider that requires login and does not know its user without
+  a credential: add `.trust_local()`. It counts for `StdioTransport` itself, not for
+  a transport of your own around it; that one gives the provider a credential with
+  `Transport::credential`.
+- A program that connects over WebSocket to a server that requires login: send
+  `Authorization` in the opening request. `pmcp::WebSocketTransport`, the client of
+  this crate, cannot send it: use streamable HTTP, or another WebSocket client.
+- Code of your own that calls `ServerCore::handle_request`, with a provider that
+  requires login: pass on who sent each request, since one without an identity is
+  refused. That is the `AuthContext` the provider's `validate_request` returned for it.
+  With `EnhancedWebSocketServer`, keep the provider in an `Arc`, give it to that
+  server too with `.with_auth_provider(provider.clone())`, and for each request call
+  `core.handle_request(id, request, clients.caller(client).await).await`, where `core`
+  is your `ServerCore` and `clients` the `EnhancedWebSocketServer`.
+- A web page on another host, port or scheme that connects over WebSocket: add
+  `.with_allowed_origins(AllowedOrigins::explicit(vec!["https://app.example.com".into()]))`.
+  Over streamable HTTP, set the same value as `allowed_origins` in
+  `StreamableHttpServerConfig` or `RouterConfig`.
+- Such a list over streamable HTTP is also, as before, the list of the hosts the
+  server answers to, for every client. Name each address the server is called by in
+  it too, such as `http://localhost:8080` and `http://127.0.0.1:8080`; behind a
+  proxy, the one the proxy sends.
+- A page on another port of `localhost`, such as a development server or a browser
+  tool: set `AllowedOrigins::localhost()`, which takes every port of `localhost`,
+  `127.0.0.1` and `[::1]`. Over streamable HTTP the server then answers to these
+  three names only.
+- A list you already pass to `AllowedOrigins::explicit`: name every page with its
+  scheme, and with its port when it is not the default one. An empty list names no
+  page; `AllowedOrigins::any()` lets in every page.
+- `AllowedOrigins::from_bind_addr` with port 0, in a router of your own, names no
+  page: pass the `local_addr()` of the listener.
+- A server that listens on `0.0.0.0` or `[::]`, or behind a proxy, and serves web
+  pages: name them, also the ones on `localhost`.
+- A client library that sends an `Origin` of its own is treated like the page it
+  names: add that value to the list, or turn the header off.
+- A web page cannot send `Authorization` when it opens a WebSocket. Pages whose
+  users sign in connect over streamable HTTP.
+- A proxy that adds an `Authorization` header: let it replace the client's, so that
+  one arrives.
+- A `Transport` of your own that authenticates its peer, or that is built around one
+  that does, such as `WebSocketServerTransport`: implement `credential()`.
+- `GenericTransportAdapter`, `StdioAdapter`, `WebSocketAdapter`, `HttpAdapter` and
+  `Server::handle_batch_request` carry no credential, so with a provider that
+  requires login they refuse every request. Use `Server::run` or streamable HTTP.
+
 ## [2.27.1] - 2026-12-22
 
 Ships `cargo-pmcp` **0.32.0** (#473): one way to say which environment a command
