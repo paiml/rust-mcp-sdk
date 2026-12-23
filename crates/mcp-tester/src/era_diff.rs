@@ -461,6 +461,26 @@ impl DualRunReport {
             writeln!(w)?;
         }
 
+        // The v2 suite's WARNINGS, for the same reason: no other outlet. A
+        // warning here is typically something in FRONT of the server, such as a
+        // gateway whose CORS answer omits the 2026-07-28 request headers.
+        let v2_warnings: Vec<&TestResult> = self
+            .v2_report
+            .tests
+            .iter()
+            .filter(|t| t.status == TestStatus::Warning)
+            .collect();
+        if !v2_warnings.is_empty() {
+            writeln!(w, "V2 SUITE WARNINGS ({})", v2_warnings.len())?;
+            for test in v2_warnings {
+                writeln!(w, "  {} [{:?}]", test.name, test.category)?;
+                if let Some(details) = &test.details {
+                    writeln!(w, "      {details}")?;
+                }
+            }
+            writeln!(w)?;
+        }
+
         for class in [
             DifferenceClass::Unexpected,
             DifferenceClass::Missing,
@@ -935,6 +955,60 @@ mod comparison {
             !text.contains("Tools: list returns valid ToolInfo"),
             "only FAILURES belong in this section; a passing v2 test would bury \
              the signal:\n{text}"
+        );
+    }
+
+    /// A v2 WARNING has the same problem a v2 failure had: the v2 report is not
+    /// the one the command returns, so nothing else prints it. The CORS
+    /// preflight check for the 2026-07-28 headers reports a warning, and a
+    /// warning nobody can see cannot be acted on.
+    #[test]
+    fn a_v2_only_warning_is_named_in_the_render() {
+        use crate::report::TestCategory;
+        use std::time::Duration;
+
+        let mut v2_report = TestReport::new();
+        v2_report.add_test(TestResult::warning(
+            "Transport: OPTIONS /mcp allows the 2026-07-28 request headers",
+            TestCategory::Transport,
+            Duration::from_millis(4),
+            "status=204: Access-Control-Allow-Headers does not allow mcp-method, mcp-name.",
+        ));
+        v2_report.add_test(TestResult::passed(
+            "Tools: list returns valid ToolInfo",
+            TestCategory::Tools,
+            Duration::from_millis(3),
+            "Found 10 tools",
+        ));
+
+        let report = DualRunReport {
+            schema_version: 1,
+            era_support: "dual".into(),
+            v1_report: TestReport::new(),
+            v2_report,
+            v1_observations: EraObservations::default(),
+            v2_observations: EraObservations::default(),
+            differences: Vec::new(),
+            suspicion: None,
+            note: None,
+        };
+        let mut sink = Vec::<u8>::new();
+        report.print_to_writer(&mut sink).expect("render");
+        let text = String::from_utf8(sink).expect("utf8");
+
+        assert!(text.contains("V2 SUITE WARNINGS (1)"), "{text}");
+        assert!(
+            text.contains("OPTIONS /mcp allows the 2026-07-28 request headers"),
+            "the warning must be NAMED:\n{text}"
+        );
+        assert!(
+            text.contains("does not allow mcp-method, mcp-name"),
+            "the warning's detail must travel with the name:\n{text}"
+        );
+        assert!(!text.contains("V2 SUITE FAILURES"), "{text}");
+        assert!(
+            !text.contains("Tools: list returns valid ToolInfo"),
+            "{text}"
         );
     }
 

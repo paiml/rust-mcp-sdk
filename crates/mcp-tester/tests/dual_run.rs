@@ -999,3 +999,87 @@ async fn the_binary_runs_in_both_modes_against_a_live_server() {
         "--dual-run must not change the exit-code contract:\n{dual_out}"
     );
 }
+
+// ===========================================================================
+// 8. The LIBRARY orchestrator `cargo pmcp test conformance --dual-run` calls.
+// ===========================================================================
+
+fn dual_options(fail_on_era_findings: bool) -> mcp_tester::DualRunOptions {
+    mcp_tester::DualRunOptions {
+        domains: Some(vec![ConformanceDomain::Core]),
+        timeout: TESTER_TIMEOUT,
+        fail_on_era_findings,
+        ..mcp_tester::DualRunOptions::default()
+    }
+}
+
+/// FALSIFY-MTDE-003. The lifted orchestrator must report what the detector
+/// saw: a comparison exactly when both eras are served, and an ordinary
+/// passing v1 run — never a failure — against a server that did not opt in.
+#[tokio::test]
+async fn the_library_dual_run_matches_the_detected_era() {
+    let (addr, handle) = spawn(server_accepting(vec![V1, PROTOCOL_VERSION_2026_07_28])).await;
+    let url = mcp_url(addr);
+    let dual = tokio::time::timeout(
+        STEP_TIMEOUT,
+        mcp_tester::run_dual_conformance(&url, &dual_options(false)),
+    )
+    .await
+    .expect("dual run must not hang")
+    .expect("testers construct");
+    teardown(handle).await;
+
+    assert_eq!(dual.support, EraSupport::Dual);
+    let comparison = dual
+        .comparison
+        .expect("a dual-era server yields a comparison");
+    assert!(comparison.v2_report.summary.total > 0, "the v2 suite ran");
+    // Without the gate the deciding report IS the v1 report.
+    assert_eq!(dual.report.summary, comparison.v1_report.summary);
+    assert!(!dual.report.has_failures(), "{:?}", dual.report.tests);
+
+    let (addr, handle) = spawn(server_accepting(vec![V1])).await;
+    let url = mcp_url(addr);
+    let single = tokio::time::timeout(
+        STEP_TIMEOUT,
+        mcp_tester::run_dual_conformance(&url, &dual_options(true)),
+    )
+    .await
+    .expect("degraded run must not hang")
+    .expect("testers construct");
+    teardown(handle).await;
+
+    assert_eq!(single.support, EraSupport::V1Only);
+    assert!(
+        single.comparison.is_none(),
+        "one era cannot be compared with itself"
+    );
+    assert!(single.report.summary.total > 0);
+    assert!(
+        !single.report.has_failures(),
+        "not opting into 2026-07-28 is not a failure, even with the gate on: {:?}",
+        single.report.tests
+    );
+}
+
+/// Nothing listening is an infrastructure fault: one failure, no comparison.
+#[tokio::test]
+async fn the_library_dual_run_reports_an_unreachable_endpoint_as_a_failure() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind");
+    let url = format!("http://{}/", listener.local_addr().expect("addr"));
+    drop(listener);
+
+    let outcome = tokio::time::timeout(
+        STEP_TIMEOUT,
+        mcp_tester::run_dual_conformance(&url, &dual_options(false)),
+    )
+    .await
+    .expect("must not hang")
+    .expect("testers construct");
+
+    assert_eq!(outcome.support, EraSupport::Unreachable);
+    assert!(outcome.comparison.is_none());
+    assert!(outcome.report.has_failures());
+}

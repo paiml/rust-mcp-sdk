@@ -15,6 +15,13 @@
 //!   JSON-RPC error envelope (stateful server correctly rejecting a probe
 //!   that omits `Mcp-Session-Id`). Anything else is surfaced as a warning,
 //!   not a failure, since session-termination semantics vary across servers.
+//! - `OPTIONS /mcp` asking for the `2026-07-28` request headers — run only on
+//!   a v2 connection. A CORS answer that omits `mcp-protocol-version`,
+//!   `mcp-method` or `mcp-name` from `Access-Control-Allow-Headers` blocks
+//!   every BROWSER v2 client at the preflight, before the server sees a
+//!   request. It is a warning, since a server that no browser calls needs no
+//!   CORS at all; `--strict` makes it a failure. Point it at the PUBLIC host
+//!   name: a gateway in front of the server is what answers the preflight.
 //!
 //! All probes go through the existing `HttpMiddlewareChain` produced by
 //! `cargo pmcp auth`, so OAuth-protected servers are exercised with the
@@ -24,6 +31,7 @@
 use crate::report::{TestCategory, TestResult, TestStatus};
 use crate::tester::{ServerTester, TransportType};
 use pmcp::client::http_middleware::{HttpMiddlewareContext, HttpRequest};
+use pmcp::types::protocol::Era;
 use reqwest::{Client, StatusCode};
 use std::time::{Duration, Instant};
 
@@ -41,6 +49,9 @@ const PROBE_RECEIVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const CT_JSON: &str = "application/json";
 const CT_SSE: &str = "text/event-stream";
+
+/// The request headers every MCP `2026-07-28` request may carry, lowercase.
+pub const V2_REQUEST_HEADERS: [&str; 3] = ["mcp-protocol-version", "mcp-method", "mcp-name"];
 
 /// Run all transport-domain conformance scenarios.
 ///
@@ -65,11 +76,17 @@ pub async fn run_transport_conformance(tester: &ServerTester) -> Vec<TestResult>
         },
     };
 
-    vec![
+    let mut results = vec![
         test_get_mcp_returns_sse_or_405(tester, &client).await,
         test_options_mcp_returns_cors_or_405(tester, &client).await,
         test_delete_mcp_returns_session_termination_or_405(tester, &client).await,
-    ]
+    ];
+    // Only a v2 connection sends these headers, so only a v2 run asks for them.
+    // A v1 run is unchanged, test for test.
+    if tester.era() == Era::V2 {
+        results.push(test_options_mcp_allows_v2_headers(tester, &client).await);
+    }
+    results
 }
 
 /// SKIP shim for non-Streamable-HTTP transports.
@@ -216,6 +233,102 @@ async fn test_options_mcp_returns_cors_or_405(
     }
 }
 
+/// Classify a CORS preflight that asked for [`V2_REQUEST_HEADERS`].
+///
+/// Returns the status and a detail naming every header the answer does not
+/// allow. Total: no status or header value panics.
+///
+/// - `405` — no CORS offered at all. Passed: nothing claims browser support.
+/// - `2xx` — Passed when `Access-Control-Allow-Headers` is `*` or lists all
+///   three headers (names compare case-insensitively); otherwise a Warning
+///   naming the missing ones.
+/// - `401` / `403` — Warning: the preflight itself was refused.
+/// - anything else — Failed.
+pub fn classify_v2_preflight(status: u16, allow_headers: Option<&str>) -> (TestStatus, String) {
+    if status == StatusCode::METHOD_NOT_ALLOWED.as_u16() {
+        return (
+            TestStatus::Passed,
+            "status=405: no CORS offered".to_string(),
+        );
+    }
+    if is_auth_status(status) {
+        return (
+            TestStatus::Warning,
+            format!("status={status}: the preflight was refused before CORS was answered"),
+        );
+    }
+    if !StatusCode::from_u16(status).is_ok_and(|c| c.is_success()) {
+        return (
+            TestStatus::Failed,
+            format!("status={status}: expected 2xx with CORS headers, or 405"),
+        );
+    }
+    let allowed: Vec<String> = allow_headers
+        .unwrap_or("")
+        .split(',')
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    if allowed.iter().any(|name| name == "*") {
+        return (
+            TestStatus::Passed,
+            format!("status={status}: all request headers allowed (*)"),
+        );
+    }
+    let missing: Vec<&str> = V2_REQUEST_HEADERS
+        .iter()
+        .copied()
+        .filter(|wanted| !allowed.iter().any(|name| name == wanted))
+        .collect();
+    if missing.is_empty() {
+        return (
+            TestStatus::Passed,
+            format!("status={status}: mcp-protocol-version, mcp-method and mcp-name are allowed"),
+        );
+    }
+    (
+        TestStatus::Warning,
+        format!(
+            "status={status}: Access-Control-Allow-Headers does not allow {}. A browser \
+             client cannot send a 2026-07-28 request to this endpoint.",
+            missing.join(", ")
+        ),
+    )
+}
+
+/// `Transport: OPTIONS /mcp allows the 2026-07-28 request headers`
+async fn test_options_mcp_allows_v2_headers(tester: &ServerTester, client: &Client) -> TestResult {
+    let start = Instant::now();
+    let name = "Transport: OPTIONS /mcp allows the 2026-07-28 request headers";
+    let extra = [
+        ("Origin", "https://example.invalid"),
+        ("Access-Control-Request-Method", "POST"),
+        (
+            "Access-Control-Request-Headers",
+            "content-type, mcp-protocol-version, mcp-method, mcp-name",
+        ),
+    ];
+
+    match raw_probe(tester, client, "OPTIONS", &extra, PROBE_RECEIVE_TIMEOUT).await {
+        Ok(response) => {
+            let (status, detail) =
+                classify_v2_preflight(response.status, response.allow_headers.as_deref());
+            match status {
+                TestStatus::Failed => {
+                    TestResult::failed(name, TestCategory::Transport, start.elapsed(), detail)
+                },
+                TestStatus::Warning => {
+                    TestResult::warning(name, TestCategory::Transport, start.elapsed(), detail)
+                },
+                TestStatus::Passed | TestStatus::Skipped => {
+                    TestResult::passed(name, TestCategory::Transport, start.elapsed(), detail)
+                },
+            }
+        },
+        Err(e) => TestResult::failed(name, TestCategory::Transport, start.elapsed(), e),
+    }
+}
+
 /// `Transport: DELETE /mcp returns 200/204/405 OR JSON-RPC rejection`
 ///
 /// Spec-compliant DELETE responses, given the probe sends no `Mcp-Session-Id`:
@@ -309,6 +422,28 @@ async fn raw_probe_with_headers(
     extra_headers: &[(&str, &str)],
     receive_timeout: Duration,
 ) -> Result<(u16, String, String, bool), String> {
+    let r = raw_probe(tester, client, method, extra_headers, receive_timeout).await?;
+    Ok((r.status, r.content_type, r.body_prefix, r.has_cors))
+}
+
+/// What a raw probe saw. See [`raw_probe`].
+struct ProbeResponse {
+    status: u16,
+    content_type: String,
+    body_prefix: String,
+    has_cors: bool,
+    /// The `Access-Control-Allow-Headers` value, when the answer carried one.
+    allow_headers: Option<String>,
+}
+
+/// The probe behind [`raw_probe_with_headers`], returning every field.
+async fn raw_probe(
+    tester: &ServerTester,
+    client: &Client,
+    method: &str,
+    extra_headers: &[(&str, &str)],
+    receive_timeout: Duration,
+) -> Result<ProbeResponse, String> {
     let url = tester.url();
 
     // The middleware chain MUST be borrowed from the tester (auth-reuse
@@ -356,10 +491,22 @@ async fn raw_probe_with_headers(
             .starts_with("access-control-")
     });
 
+    let allow_headers = response
+        .headers()
+        .get(reqwest::header::ACCESS_CONTROL_ALLOW_HEADERS)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
     let body_prefix = read_capped_body(&mut response).await?;
     drop(response);
 
-    Ok((status, content_type, body_prefix, has_cors))
+    Ok(ProbeResponse {
+        status,
+        content_type,
+        body_prefix,
+        has_cors,
+        allow_headers,
+    })
 }
 
 /// Stream up to `MAX_BODY_BYTES` from the response body, then stop. Caps memory
@@ -597,6 +744,88 @@ mod tests {
 
     /// Skipped-shim emits a single result with category Transport when the
     /// transport is Stdio or JsonRpcHttp; emits None for HTTP.
+    #[test]
+    fn classify_v2_preflight_passes_complete_and_wildcard_lists() {
+        for allow in [
+            "Authorization, Content-Type, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name",
+            "MCP-Protocol-Version,Mcp-Method ,  MCP-NAME",
+            "*",
+            "content-type, *",
+        ] {
+            let (status, detail) = classify_v2_preflight(204, Some(allow));
+            assert_eq!(status, TestStatus::Passed, "{allow}: {detail}");
+        }
+        assert_eq!(classify_v2_preflight(405, None).0, TestStatus::Passed);
+    }
+
+    /// FALSIFY-MTDE-004.
+    #[test]
+    fn classify_v2_preflight_names_missing_headers() {
+        // The pmcp.run proxy's list before it learned the 2026-07-28 headers.
+        let (status, detail) = classify_v2_preflight(
+            200,
+            Some("Authorization, Content-Type, mcp-session-id, mcp-protocol-version"),
+        );
+        assert_eq!(status, TestStatus::Warning);
+        assert!(
+            detail.contains("mcp-method") && detail.contains("mcp-name"),
+            "{detail}"
+        );
+        assert!(!detail.contains("allow mcp-protocol-version"), "{detail}");
+
+        // A 2xx with no allow list at all is missing all three.
+        let (status, detail) = classify_v2_preflight(204, None);
+        assert_eq!(status, TestStatus::Warning);
+        for header in V2_REQUEST_HEADERS {
+            assert!(detail.contains(header), "{header} not named in: {detail}");
+        }
+
+        // A header that merely CONTAINS a wanted name does not allow it.
+        let (status, _) =
+            classify_v2_preflight(200, Some("x-mcp-method, mcp-name-2, mcp-protocol-version"));
+        assert_eq!(status, TestStatus::Warning);
+    }
+
+    #[test]
+    fn classify_v2_preflight_auth_warns_and_other_statuses_fail() {
+        assert_eq!(classify_v2_preflight(401, None).0, TestStatus::Warning);
+        assert_eq!(classify_v2_preflight(403, Some("*")).0, TestStatus::Warning);
+        for status in [0, 99, 301, 404, 500, 502, 999, u16::MAX] {
+            assert_eq!(
+                classify_v2_preflight(status, Some("*")).0,
+                TestStatus::Failed,
+                "{status}"
+            );
+        }
+    }
+
+    /// FALSIFY-MTDE-005.
+    #[test]
+    fn classify_v2_preflight_total() {
+        let values = [
+            None,
+            Some(""),
+            Some(","),
+            Some(" , ,, "),
+            Some("\u{0}\u{7f}"),
+            Some("mcp-method"),
+            Some("MCP-METHOD,mcp-name,mcp-protocol-version"),
+            Some("é, 日本語, *"),
+        ];
+        for status in 0..=u16::MAX {
+            for value in values {
+                let (verdict, detail) = classify_v2_preflight(status, value);
+                assert!(!detail.is_empty());
+                if verdict == TestStatus::Warning && (200..300).contains(&status) {
+                    assert!(
+                        detail.contains("mcp-"),
+                        "a 2xx warning names a header: {detail}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn transport_skip_for_non_http_classifies_correctly() {
         assert!(transport_skip_for_non_http(&TransportType::Http).is_none());

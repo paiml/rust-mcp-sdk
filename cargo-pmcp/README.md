@@ -703,9 +703,20 @@ archive the frames — so a red build ships the evidence instead of just a verdi
 ```
 
 Credentials are redacted in the capture, so the artifact is safe to attach to a
-public build. For the v1-vs-v2 era comparison and a flag that makes those
-findings fail the job, see `mcp-tester conformance --dual-run
---fail-on-era-findings` in the [mcp-tester README](../crates/mcp-tester/README.md).
+public build.
+
+To check a server under both MCP protocol versions, 2025-11-25 and 2026-07-28,
+add `--dual-run`. `--fail-on-era-findings` makes a failed 2026-07-28 test or an
+unexpected difference between the versions fail the job:
+
+```bash
+cargo pmcp test check "$SERVER_URL"          # also reports the versions served
+cargo pmcp test conformance "$SERVER_URL" --dual-run --fail-on-era-findings
+```
+
+Run it against the public host name of a deployed server. The 2026-07-28 run
+includes a CORS preflight check, and a gateway or proxy in front of the server is
+what answers the preflight.
 
 ```bash
 export PMCP_CLIENT_ID="your-client-id"

@@ -294,6 +294,16 @@ test = false
 doc = false
 bench = false
 
+# The CORS preflight classifier for the MCP 2026-07-28 request headers
+# (`conformance::classify_v2_preflight`). Reaches it through the
+# `[dependencies.mcp-tester]` path entry already declared above.
+[[bin]]
+name = "v2_preflight_classifier"
+path = "fuzz_targets/v2_preflight_classifier.rs"
+test = false
+doc = false
+bench = false
+
 # Phase 118 (CONF-02): the pmcp-team-servers sibling of the target above. The
 # same class of defect on a different crate's baseline — arbitrary file bytes
 # flow into `pmcp_team_servers::conformance::era_diff::parse_baseline` through

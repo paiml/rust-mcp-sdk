@@ -9,6 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [2.27.3] - 2026-12-23
+
+Browser clients can now send MCP 2026-07-28 requests to a pmcp server, and
+`cargo pmcp test` can check a server under both protocol versions. Ships
+`cargo-pmcp` **0.33.0** and `mcp-tester` **0.9.2**.
+
+### Fixed
+
+- **CORS refused the 2026-07-28 request headers.** The CORS layer used by
+  `StreamableHttpServer` and `pmcp::axum::router` did not list `Mcp-Method` and
+  `Mcp-Name` in `Access-Control-Allow-Headers`. A browser sends a preflight before
+  any request that carries them, so every browser client was stopped before its
+  first 2026-07-28 request. Both headers are now allowed. Clients that are not
+  browsers were never affected.
+
+### Added (cargo-pmcp 0.33.0)
+
+- `cargo pmcp test conformance --dual-run` runs the suite once per protocol
+  version against a server that serves both 2025-11-25 and 2026-07-28, and prints
+  a comparison. `--fail-on-era-findings` makes a failed 2026-07-28 test or an
+  unexpected difference fail the command.
+- `cargo pmcp test check` reports which protocol versions a server serves, and
+  shows how to serve both when it serves 2025-11-25 only.
+
+### Added (mcp-tester 0.9.2)
+
+- A 2026-07-28 conformance run checks that the CORS preflight allows
+  `mcp-protocol-version`, `mcp-method` and `mcp-name`. A missing header is a
+  warning, or a failure with `--strict`.
+- `run_dual_conformance`, the dual run as a library call.
+
+
 ## [2.27.2] - 2026-12-23
 
 Login works the same way on every transport, and web pages are matched by scheme,
