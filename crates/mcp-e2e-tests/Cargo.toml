@@ -17,7 +17,7 @@ anyhow = "1"
 
 [dev-dependencies]
 # Probar, the browser driver of tests/auth.rs.
-aprender-test-lib = { version = "0.79", default-features = false, features = ["browser"] }
+aprender-test-lib = { version = "0.82", default-features = false, features = ["browser"] }
 pmcp = { path = "../..", features = ["full"] }
 # The servers under attack (support/targets.rs).
 mcp-preview = { path = "../mcp-preview" }
