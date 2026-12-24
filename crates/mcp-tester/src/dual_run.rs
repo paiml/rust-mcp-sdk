@@ -17,14 +17,12 @@ use crate::era_diff::{DifferenceClass, DualRunReport};
 use crate::report::{TestCategory, TestReport, TestResult, TestStatus};
 use crate::tester::{self, EraProbeAuth, EraSupport, ServerTester};
 use anyhow::Result;
-use pmcp::client::http_middleware::HttpMiddlewareChain;
 use pmcp::types::protocol::PROTOCOL_VERSION_2026_07_28;
 use pmcp::types::ProtocolVersion;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// What a dual-era conformance run needs besides the URL.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct DualRunOptions {
     /// Promote warnings to failures, exactly as a single run does.
     pub strict: bool,
@@ -32,29 +30,12 @@ pub struct DualRunOptions {
     pub domains: Option<Vec<ConformanceDomain>>,
     /// Budget for each connection, probe and request.
     pub timeout: Duration,
-    /// Accept invalid TLS certificates.
-    pub insecure: bool,
-    /// API key sent as a bearer token, when the endpoint needs one.
-    pub api_key: Option<String>,
-    /// HTTP middleware (OAuth and friends) shared with every connection.
-    pub oauth_middleware: Option<Arc<HttpMiddlewareChain>>,
+    /// Credentials and TLS posture, shared by the era probes and the suite
+    /// runs. One value for both, so the detector can never run without the
+    /// credentials the suite has.
+    pub auth: EraProbeAuth,
     /// Make v2 suite failures and UNEXPECTED era differences fail the run.
     pub fail_on_era_findings: bool,
-}
-
-impl std::fmt::Debug for DualRunOptions {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // NEVER print the key itself.
-        f.debug_struct("DualRunOptions")
-            .field("strict", &self.strict)
-            .field("domains", &self.domains)
-            .field("timeout", &self.timeout)
-            .field("insecure", &self.insecure)
-            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
-            .field("oauth_middleware", &self.oauth_middleware.is_some())
-            .field("fail_on_era_findings", &self.fail_on_era_findings)
-            .finish()
-    }
 }
 
 /// The result of [`run_dual_conformance`].
@@ -80,6 +61,36 @@ pub fn era_support_summary(support: EraSupport) -> &'static str {
         EraSupport::NoEraSpoken => "no MCP version this tool speaks",
         EraSupport::Unreachable => "unknown (the endpoint did not answer)",
     }
+}
+
+/// How a pmcp server starts serving MCP 2026-07-28 next to 2025-11-25.
+pub const V2_OPT_IN_HINT: &str = "\
+Clients that try MCP 2026-07-28 first are refused and fall back to 2025-11-25.
+To serve both, list both versions on the server builder (pmcp 2.18 or later):
+    .with_supported_protocol_versions([
+        ProtocolVersion(LATEST_PROTOCOL_VERSION.to_string()),
+        ProtocolVersion(PROTOCOL_VERSION_2026_07_28.to_string()),
+    ])
+See the pmcp book, \"Migrating to MCP 2026-07-28 (v2)\".";
+
+/// What to tell the user about a dual run that could not compare two versions.
+///
+/// `None` when both versions were served (the comparison speaks for itself) and
+/// when the endpoint did not answer as MCP at all (the report's failure does).
+/// A v1-only server also gets [`V2_OPT_IN_HINT`].
+pub fn single_version_note(support: EraSupport) -> Option<String> {
+    if !matches!(support, EraSupport::V1Only | EraSupport::V2Only) {
+        return None;
+    }
+    let mut note = format!(
+        "This server serves {}, so the suite ran once.",
+        era_support_summary(support)
+    );
+    if support == EraSupport::V1Only {
+        note.push('\n');
+        note.push_str(V2_OPT_IN_HINT);
+    }
+    Some(note)
 }
 
 /// Turn a dual-run comparison into the one report that decides the exit code.
@@ -154,10 +165,10 @@ pub async fn run_dual_conformance(url: &str, options: &DualRunOptions) -> Result
         let tester = ServerTester::new(
             url,
             options.timeout,
-            options.insecure,
-            options.api_key.as_deref(),
+            options.auth.insecure,
+            options.auth.api_key.as_deref(),
             Some("http"),
-            options.oauth_middleware.clone(),
+            options.auth.oauth_middleware.clone(),
         )?;
         Ok(if pin_v2 {
             tester.with_protocol_version(ProtocolVersion(PROTOCOL_VERSION_2026_07_28.to_string()))
@@ -169,12 +180,7 @@ pub async fn run_dual_conformance(url: &str, options: &DualRunOptions) -> Result
     // The detector opens REAL connections, so it carries the SAME credentials
     // and TLS posture the suite runs will. Detecting with none of them reports
     // every authenticated endpoint as unreachable.
-    let probe_auth = EraProbeAuth {
-        api_key: options.api_key.clone(),
-        insecure: options.insecure,
-        oauth_middleware: options.oauth_middleware.clone(),
-    };
-    let support = tester::detect_eras_with_auth(url, options.timeout, &probe_auth).await;
+    let support = tester::detect_eras_with_auth(url, options.timeout, &options.auth).await;
 
     let (report, comparison) = match support {
         EraSupport::Dual => {
@@ -310,12 +316,14 @@ mod tests {
     #[test]
     fn options_debug_never_prints_the_api_key() {
         let options = DualRunOptions {
-            api_key: Some("sk-very-secret".to_string()),
+            auth: EraProbeAuth {
+                api_key: Some("sk-very-secret".to_string()),
+                ..EraProbeAuth::default()
+            },
             ..DualRunOptions::default()
         };
         let printed = format!("{options:?}");
         assert!(!printed.contains("sk-very-secret"), "{printed}");
-        assert!(printed.contains("<redacted>"), "{printed}");
     }
 
     #[test]

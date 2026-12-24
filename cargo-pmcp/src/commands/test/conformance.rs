@@ -16,8 +16,8 @@ use mcp_tester::post_deploy_report::{
     FailureDetail, PostDeployReport, TestCommand as PdrCommand, TestOutcome,
 };
 use mcp_tester::{
-    ConformanceDomain, ConformanceRunner, DualRunOptions, DualRunReport, EraSupport, TestCategory,
-    TestReport, TestStatus,
+    single_version_note, ConformanceDomain, ConformanceRunner, DualRunOptions, DualRunReport,
+    EraProbeAuth, EraSupport, TestCategory, TestReport, TestStatus,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -89,27 +89,20 @@ fn check_dual_run_transport(args: &ConformanceArgs) -> Result<()> {
     }
 }
 
-fn parse_domains(domain: Option<&Vec<String>>) -> Option<Vec<ConformanceDomain>> {
-    domain.map(|ds| {
-        ds.iter()
-            .filter_map(|s| ConformanceDomain::from_str_loose(s))
-            .collect::<Vec<_>>()
-    })
-}
-
 /// Run the suite once, or once per served protocol version under `--dual-run`.
 async fn run_suite(args: &ConformanceArgs, middleware: Middleware) -> Result<SuiteRun> {
     let timeout = Duration::from_secs(args.timeout);
-    let domains = parse_domains(args.domain.as_ref());
+    let domains = args.domain.as_deref().map(ConformanceDomain::parse_list);
 
     if args.dual_run {
         let options = DualRunOptions {
             strict: args.strict,
             domains,
             timeout,
-            insecure: false,
-            api_key: None, // auth handled via middleware
-            oauth_middleware: middleware,
+            auth: EraProbeAuth {
+                oauth_middleware: middleware,
+                ..EraProbeAuth::default()
+            },
             fail_on_era_findings: args.fail_on_era_findings,
         };
         let outcome = mcp_tester::run_dual_conformance(&args.url, &options)
@@ -140,35 +133,6 @@ async fn run_suite(args: &ConformanceArgs, middleware: Middleware) -> Result<Sui
         comparison: None,
     })
 }
-
-/// What to tell the user about a dual run that could not compare two versions.
-///
-/// `None` when both versions were served (the comparison speaks for itself) and
-/// when the endpoint did not answer as MCP at all (the report's failure does).
-pub(super) fn single_version_note(support: EraSupport) -> Option<String> {
-    match support {
-        EraSupport::V1Only => Some(format!(
-            "This server serves {}, so the suite ran once.\n{}",
-            mcp_tester::era_support_summary(support),
-            V2_OPT_IN_HINT
-        )),
-        EraSupport::V2Only => Some(format!(
-            "This server serves {}, so the suite ran once.",
-            mcp_tester::era_support_summary(support)
-        )),
-        EraSupport::Dual | EraSupport::NoEraSpoken | EraSupport::Unreachable => None,
-    }
-}
-
-/// How a pmcp server starts serving MCP 2026-07-28 next to 2025-11-25.
-pub(super) const V2_OPT_IN_HINT: &str = "\
-Clients that try MCP 2026-07-28 first are refused and fall back to 2025-11-25.
-To serve both, list both versions on the server builder (pmcp 2.18 or later):
-    .with_supported_protocol_versions([
-        ProtocolVersion(LATEST_PROTOCOL_VERSION.to_string()),
-        ProtocolVersion(PROTOCOL_VERSION_2026_07_28.to_string()),
-    ])
-See the pmcp book, \"Migrating to MCP 2026-07-28 (v2)\".";
 
 /// Pretty (human-readable) execution path.
 async fn execute_pretty(
@@ -308,20 +272,11 @@ async fn execute_json(args: ConformanceArgs, auth_flags: &AuthFlags) -> Result<(
     let url = args.url.clone();
 
     let auth_method = auth_flags.resolve();
-    let middleware = match auth::resolve_auth_middleware(&url, &auth_method).await {
-        Ok(m) => m,
-        Err(e) => {
-            emit_infra_error_json(
-                PdrCommand::Conformance,
-                &url,
-                e.to_string(),
-                started.elapsed(),
-            )?;
-            std::process::exit(2);
-        },
+    let attempt = async {
+        let middleware = auth::resolve_auth_middleware(&url, &auth_method).await?;
+        run_suite(&args, middleware).await
     };
-
-    let run = match run_suite(&args, middleware).await {
+    let run = match attempt.await {
         Ok(run) => run,
         Err(e) => {
             emit_infra_error_json(

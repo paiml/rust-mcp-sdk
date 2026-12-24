@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
   `mcp-method` and `mcp-name`. An answer that omits one from
   `Access-Control-Allow-Headers` blocks browser clients, and is reported as a
   warning that names the missing headers (a failure with `--strict`). `405` and a
-  `*` allow list pass. A v1 run is unchanged. `conformance::classify_v2_preflight`
+  `*` allow list pass. A v1 run is unchanged. `classify_v2_preflight`
   is the classifier.
 
 ### Changed

@@ -6,7 +6,7 @@
 //!
 //! - [`mcp_tester::run_dual_conformance`] detects which versions an endpoint
 //!   serves, runs the conformance suite once per version and compares them.
-//! - [`mcp_tester::conformance::classify_v2_preflight`] judges a CORS preflight
+//! - [`mcp_tester::classify_v2_preflight`] judges a CORS preflight
 //!   answer for the request headers 2026-07-28 adds. A gateway that omits one
 //!   stops every browser client.
 //!
@@ -19,8 +19,10 @@
 //! non-zero on a finding. A server to try it on:
 //!   cargo run --features full --example s47_v2_stateless_mrtr
 
-use mcp_tester::conformance::{classify_v2_preflight, V2_REQUEST_HEADERS};
-use mcp_tester::{era_support_summary, run_dual_conformance, DualRunOptions};
+use mcp_tester::{
+    classify_v2_preflight, era_support_summary, run_dual_conformance, DualRunOptions,
+    V2_REQUEST_HEADERS,
+};
 use std::time::Duration;
 
 #[tokio::main]
@@ -65,14 +67,11 @@ fn show_preflight_verdicts() {
 /// Online: run the suite once per protocol version the server serves.
 async fn check_server(url: &str) -> anyhow::Result<()> {
     let options = DualRunOptions {
-        strict: false,
-        domains: None,
         timeout: Duration::from_secs(30),
-        insecure: false,
-        api_key: None,
-        oauth_middleware: None,
         // A failed 2026-07-28 test or an unexpected difference fails the run.
         fail_on_era_findings: true,
+        // No credentials, every domain, warnings stay warnings.
+        ..DualRunOptions::default()
     };
     let outcome = run_dual_conformance(url, &options).await?;
 

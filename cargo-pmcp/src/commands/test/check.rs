@@ -74,14 +74,7 @@ async fn execute_pretty(
         anyhow::bail!("Server check failed - see errors above");
     }
 
-    print_protocol_versions(
-        &url,
-        transport.as_deref(),
-        timeout,
-        auth_flags,
-        global_flags,
-    )
-    .await;
+    print_protocol_versions(&tester, &url, timeout, global_flags).await;
 
     print_step_capabilities(global_flags);
     probe_and_print_tools(&mut tester, &url, verbose, global_flags).await;
@@ -229,77 +222,63 @@ async fn build_tester(
     .context("Failed to create server tester")
 }
 
-/// Whether the protocol-version probe can run against this target.
-///
-/// The probe is two streamable-HTTP requests, so it needs an http(s) URL and
-/// must not run when the user chose another transport: a JSON-RPC-only or stdio
-/// server would be reported as speaking no MCP version at all.
-fn can_probe_versions(url: &str, transport: Option<&str>) -> bool {
-    let is_http_url = url.starts_with("http://") || url.starts_with("https://");
-    is_http_url && matches!(transport, None | Some("http"))
-}
-
 /// The lines `test check` prints about which protocol versions a server serves.
 ///
 /// `None` when the probe learned nothing. That is not a failure of the check:
-/// connectivity was already proven by step 1, over the transport the user
-/// chose, and the probe uses streamable HTTP only.
+/// connectivity was already proven by step 1.
 fn protocol_versions_lines(support: mcp_tester::EraSupport) -> Option<Vec<String>> {
     use mcp_tester::EraSupport;
-    let summary = mcp_tester::era_support_summary(support);
-    match support {
-        EraSupport::Dual | EraSupport::V2Only => {
-            Some(vec![format!("Protocol versions: {summary}")])
-        },
-        EraSupport::V1Only => {
-            let mut lines = vec![format!("Protocol versions: {summary}")];
-            lines.extend(
-                super::conformance::V2_OPT_IN_HINT
-                    .lines()
-                    .map(str::to_string),
-            );
-            Some(lines)
-        },
-        EraSupport::NoEraSpoken | EraSupport::Unreachable => None,
+    if matches!(support, EraSupport::NoEraSpoken | EraSupport::Unreachable) {
+        return None;
     }
+    let mut lines = vec![format!(
+        "Protocol versions: {}",
+        mcp_tester::era_support_summary(support)
+    )];
+    if support == EraSupport::V1Only {
+        lines.extend(mcp_tester::V2_OPT_IN_HINT.lines().map(str::to_string));
+    }
+    Some(lines)
 }
 
 /// Detect and print which MCP protocol versions the server serves.
 ///
-/// Informational: nothing here changes the check's result.
+/// Informational: nothing here changes the check's result. The probe is two
+/// streamable-HTTP requests, so it runs only when step 1 connected over that
+/// transport: a JSON-RPC-only or stdio server would be reported as speaking no
+/// MCP version at all. It reuses the tester's own credentials, so it never
+/// asks the user to log in a second time.
 async fn print_protocol_versions(
+    tester: &ServerTester,
     url: &str,
-    transport: Option<&str>,
     timeout: u64,
-    auth_flags: &AuthFlags,
     global_flags: &GlobalFlags,
 ) {
-    if !global_flags.should_output() || !can_probe_versions(url, transport) {
+    use mcp_tester::tester::TransportType;
+    if !global_flags.should_output() || !matches!(tester.transport_type, TransportType::Http) {
         return;
     }
-    // The same credentials step 1 used; a probe without them reports every
-    // protected endpoint as unreachable.
-    let Ok(middleware) = auth::resolve_auth_middleware(url, &auth_flags.resolve()).await else {
-        return;
-    };
     let probe_auth = mcp_tester::EraProbeAuth {
-        api_key: None,
-        insecure: false,
-        oauth_middleware: middleware,
+        oauth_middleware: tester.http_middleware_chain().cloned(),
+        ..mcp_tester::EraProbeAuth::default()
     };
     let support =
         mcp_tester::detect_eras_with_auth(url, Duration::from_secs(timeout), &probe_auth).await;
     let Some(lines) = protocol_versions_lines(support) else {
         return;
     };
-    let serves_v2 = !matches!(support, mcp_tester::EraSupport::V1Only);
+    let Some((head, hint)) = lines.split_first() else {
+        return;
+    };
+    let mark = if support == mcp_tester::EraSupport::V1Only {
+        "○".yellow()
+    } else {
+        "✓".green()
+    };
     println!();
-    for (index, line) in lines.iter().enumerate() {
-        match (index, serves_v2) {
-            (0, true) => println!("   {} {}", "✓".green(), line),
-            (0, false) => println!("   {} {}", "○".yellow(), line),
-            _ => println!("     {}", line.bright_black()),
-        }
+    println!("   {mark} {head}");
+    for line in hint {
+        println!("     {}", line.bright_black());
     }
 }
 
@@ -598,21 +577,7 @@ fn print_check_success(url: &str, global_flags: &GlobalFlags) {
 
 #[cfg(test)]
 mod tests {
-    use super::{can_probe_versions, protocol_versions_lines};
     use mcp_tester::EraSupport;
-
-    #[test]
-    fn the_version_probe_runs_only_over_streamable_http() {
-        assert!(can_probe_versions("https://x.example/mcp", None));
-        assert!(can_probe_versions("http://127.0.0.1:3000/", Some("http")));
-        assert!(!can_probe_versions(
-            "https://x.example/mcp",
-            Some("jsonrpc")
-        ));
-        assert!(!can_probe_versions("https://x.example/mcp", Some("stdio")));
-        assert!(!can_probe_versions("stdio", None));
-        assert!(!can_probe_versions("./my-server", None));
-    }
 
     #[test]
     fn a_v1_only_server_is_told_how_to_serve_both_versions() {

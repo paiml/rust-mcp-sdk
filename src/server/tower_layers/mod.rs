@@ -10,6 +10,7 @@ pub mod security_headers;
 pub use dns_rebinding::{AllowedOrigins, DnsRebindingLayer, DnsRebindingService};
 pub use security_headers::{SecurityHeadersLayer, SecurityHeadersService};
 
+use crate::shared::http_constants::{MCP_METHOD, MCP_NAME, MCP_PROTOCOL_VERSION, MCP_SESSION_ID};
 use http::Method;
 use std::time::Duration;
 use tower_http::cors::CorsLayer;
@@ -26,17 +27,17 @@ pub(crate) fn build_mcp_cors_layer(allowed: &AllowedOrigins) -> CorsLayer {
             http::header::CONTENT_TYPE,
             http::header::ACCEPT,
             http::header::AUTHORIZATION,
-            http::HeaderName::from_static("mcp-session-id"),
-            http::HeaderName::from_static("mcp-protocol-version"),
+            http::HeaderName::from_static(MCP_SESSION_ID),
+            http::HeaderName::from_static(MCP_PROTOCOL_VERSION),
             http::HeaderName::from_static("last-event-id"),
             // MCP 2026-07-28 request headers. Without them a browser client's
             // preflight is refused and no v2 request ever reaches the server.
-            http::HeaderName::from_static(crate::shared::http_constants::MCP_METHOD),
-            http::HeaderName::from_static(crate::shared::http_constants::MCP_NAME),
+            http::HeaderName::from_static(MCP_METHOD),
+            http::HeaderName::from_static(MCP_NAME),
         ])
         .expose_headers([
-            http::HeaderName::from_static("mcp-session-id"),
-            http::HeaderName::from_static("mcp-protocol-version"),
+            http::HeaderName::from_static(MCP_SESSION_ID),
+            http::HeaderName::from_static(MCP_PROTOCOL_VERSION),
         ])
         .max_age(Duration::from_hours(24))
 }

@@ -386,6 +386,34 @@ pub struct DualRunReport {
 }
 
 impl DualRunReport {
+    /// Write the v2 suite's tests with `status` as a titled section, each with
+    /// the text `reason` picks. Writes nothing when there are none.
+    fn write_v2_section<W: Write>(
+        &self,
+        w: &mut W,
+        title: &str,
+        status: &TestStatus,
+        reason: fn(&TestResult) -> Option<&str>,
+    ) -> std::io::Result<()> {
+        let tests: Vec<&TestResult> = self
+            .v2_report
+            .tests
+            .iter()
+            .filter(|t| t.status == *status)
+            .collect();
+        if tests.is_empty() {
+            return Ok(());
+        }
+        writeln!(w, "{title} ({})", tests.len())?;
+        for test in tests {
+            writeln!(w, "  {} [{:?}]", test.name, test.category)?;
+            if let Some(reason) = reason(test) {
+                writeln!(w, "      {reason}")?;
+            }
+        }
+        writeln!(w)
+    }
+
     /// Rows that are findings (UNEXPECTED or MISSING).
     pub fn findings(&self) -> Vec<&ClassifiedDifference> {
         self.differences
@@ -444,42 +472,15 @@ impl DualRunReport {
         // never shown, so `v2 suite : N tests, 1 failed` was the entire signal a
         // user got. A count without an identity cannot be acted on; a real
         // deployed server is what exposed it.
-        let v2_failures: Vec<&TestResult> = self
-            .v2_report
-            .tests
-            .iter()
-            .filter(|t| t.status == TestStatus::Failed)
-            .collect();
-        if !v2_failures.is_empty() {
-            writeln!(w, "V2 SUITE FAILURES ({})", v2_failures.len())?;
-            for test in v2_failures {
-                writeln!(w, "  {} [{:?}]", test.name, test.category)?;
-                if let Some(error) = &test.error {
-                    writeln!(w, "      {error}")?;
-                }
-            }
-            writeln!(w)?;
-        }
-
+        self.write_v2_section(w, "V2 SUITE FAILURES", &TestStatus::Failed, |t| {
+            t.error.as_deref()
+        })?;
         // The v2 suite's WARNINGS, for the same reason: no other outlet. A
         // warning here is typically something in FRONT of the server, such as a
         // gateway whose CORS answer omits the 2026-07-28 request headers.
-        let v2_warnings: Vec<&TestResult> = self
-            .v2_report
-            .tests
-            .iter()
-            .filter(|t| t.status == TestStatus::Warning)
-            .collect();
-        if !v2_warnings.is_empty() {
-            writeln!(w, "V2 SUITE WARNINGS ({})", v2_warnings.len())?;
-            for test in v2_warnings {
-                writeln!(w, "  {} [{:?}]", test.name, test.category)?;
-                if let Some(details) = &test.details {
-                    writeln!(w, "      {details}")?;
-                }
-            }
-            writeln!(w)?;
-        }
+        self.write_v2_section(w, "V2 SUITE WARNINGS", &TestStatus::Warning, |t| {
+            t.details.as_deref()
+        })?;
 
         for class in [
             DifferenceClass::Unexpected,

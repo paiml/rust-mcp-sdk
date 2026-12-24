@@ -636,11 +636,7 @@ impl ServerTester {
         use crate::conformance::{ConformanceDomain, ConformanceRunner};
 
         // Parse domain filter strings into ConformanceDomain values
-        let parsed_domains = domains.map(|ds| {
-            ds.iter()
-                .filter_map(|s| ConformanceDomain::from_str_loose(s))
-                .collect::<Vec<_>>()
-        });
+        let parsed_domains = domains.as_deref().map(ConformanceDomain::parse_list);
 
         let runner = ConformanceRunner::new(strict, parsed_domains);
         let report = runner.run(self).await;

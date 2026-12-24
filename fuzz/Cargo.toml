@@ -295,7 +295,7 @@ doc = false
 bench = false
 
 # The CORS preflight classifier for the MCP 2026-07-28 request headers
-# (`conformance::classify_v2_preflight`). Reaches it through the
+# (`mcp_tester::classify_v2_preflight`). Reaches it through the
 # `[dependencies.mcp-tester]` path entry already declared above.
 [[bin]]
 name = "v2_preflight_classifier"

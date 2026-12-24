@@ -1,4 +1,4 @@
-//! Fuzz target for `mcp_tester::conformance::classify_v2_preflight`, which
+//! Fuzz target for `mcp_tester::classify_v2_preflight`, which
 //! judges a CORS preflight answer for the MCP 2026-07-28 request headers.
 //!
 //! CLAUDE.md ALWAYS / FUZZ Testing: `cargo fuzz run v2_preflight_classifier`.
@@ -15,8 +15,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use mcp_tester::conformance::{classify_v2_preflight, V2_REQUEST_HEADERS};
-use mcp_tester::TestStatus;
+use mcp_tester::{classify_v2_preflight, TestStatus, V2_REQUEST_HEADERS};
 
 fuzz_target!(|data: &[u8]| {
     if data.len() < 3 {

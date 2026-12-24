@@ -12,11 +12,6 @@ pub(crate) mod tasks;
 pub(crate) mod tools;
 pub(crate) mod transport;
 
-// Used by library callers (the example and the fuzz target); the binary, which
-// compiles this module tree a second time, has no use for the re-export.
-#[allow(unused_imports)]
-pub use transport::{classify_v2_preflight, V2_REQUEST_HEADERS};
-
 use crate::era_diff::{DualRunReport, EraBaseline};
 use crate::era_observations;
 use crate::report::{TestCategory, TestReport, TestResult};
@@ -49,6 +44,15 @@ impl ConformanceDomain {
             "transport" => Some(Self::Transport),
             _ => None,
         }
+    }
+
+    /// Parse a `--domain` list. A name [`Self::from_str_loose`] does not know
+    /// is dropped.
+    pub fn parse_list(names: &[String]) -> Vec<Self> {
+        names
+            .iter()
+            .filter_map(|name| Self::from_str_loose(name))
+            .collect()
     }
 }
 

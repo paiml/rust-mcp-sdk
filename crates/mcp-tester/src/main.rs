@@ -902,15 +902,13 @@ async fn run_dual_conformance_test(
     // What stays here is presentation: where the notes and the comparison go.
     let options = dual_run::DualRunOptions {
         strict,
-        domains: domain.map(|ds| {
-            ds.iter()
-                .filter_map(|s| ConformanceDomain::from_str_loose(s))
-                .collect::<Vec<_>>()
-        }),
+        domains: domain.as_deref().map(ConformanceDomain::parse_list),
         timeout: Duration::from_secs(timeout),
-        insecure,
-        api_key: api_key.map(str::to_string),
-        oauth_middleware,
+        auth: tester::EraProbeAuth {
+            api_key: api_key.map(str::to_string),
+            insecure,
+            oauth_middleware,
+        },
         fail_on_era_findings,
     };
     let outcome = dual_run::run_dual_conformance(url, &options).await?;

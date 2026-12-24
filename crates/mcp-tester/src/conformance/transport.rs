@@ -31,6 +31,7 @@
 use crate::report::{TestCategory, TestResult, TestStatus};
 use crate::tester::{ServerTester, TransportType};
 use pmcp::client::http_middleware::{HttpMiddlewareContext, HttpRequest};
+use pmcp::shared::http_constants::{MCP_METHOD, MCP_NAME, MCP_PROTOCOL_VERSION};
 use pmcp::types::protocol::Era;
 use reqwest::{Client, StatusCode};
 use std::time::{Duration, Instant};
@@ -51,7 +52,10 @@ const CT_JSON: &str = "application/json";
 const CT_SSE: &str = "text/event-stream";
 
 /// The request headers every MCP `2026-07-28` request may carry, lowercase.
-pub const V2_REQUEST_HEADERS: [&str; 3] = ["mcp-protocol-version", "mcp-method", "mcp-name"];
+///
+/// The same constants the client sends them with, so the check cannot drift
+/// from the wire.
+pub const V2_REQUEST_HEADERS: [&str; 3] = [MCP_PROTOCOL_VERSION, MCP_METHOD, MCP_NAME];
 
 /// Run all transport-domain conformance scenarios.
 ///
@@ -108,7 +112,7 @@ fn transport_skip_for_non_http(transport: &TransportType) -> Option<TestResult> 
 
 /// Build the shared `reqwest::Client` honouring the tester's TLS posture and
 /// timeout budget. The probe-level `tokio::time::timeout` shield is a separate
-/// hard upper bound — see `raw_probe_with_headers`.
+/// hard upper bound — see `raw_probe`.
 pub(crate) fn build_probe_client(tester: &ServerTester) -> Result<Client, String> {
     let overall_timeout = std::cmp::min(tester.timeout(), PROBE_RECEIVE_TIMEOUT);
     let mut builder = reqwest::ClientBuilder::new().timeout(overall_timeout);
@@ -172,23 +176,26 @@ async fn test_get_mcp_returns_sse_or_405(tester: &ServerTester, client: &Client)
     let name = "Transport: GET /mcp returns SSE stream OR 405";
     let extra = [("Accept", CT_SSE)];
 
-    match raw_probe_with_headers(tester, client, "GET", &extra, PROBE_RECEIVE_TIMEOUT).await {
-        Ok((status, ct, body_prefix, _has_cors)) => {
-            match classify_get_mcp(status, &ct, &body_prefix) {
-                TestStatus::Passed => TestResult::passed(
-                    name,
-                    TestCategory::Transport,
-                    start.elapsed(),
-                    format!("status={status} content-type={ct}"),
-                ),
-                TestStatus::Warning => auth_warning(name, start, status),
-                TestStatus::Failed | TestStatus::Skipped => TestResult::failed(
-                    name,
-                    TestCategory::Transport,
-                    start.elapsed(),
-                    format_unexpected(status, &ct, &body_prefix),
-                ),
-            }
+    match raw_probe(tester, client, "GET", &extra, PROBE_RECEIVE_TIMEOUT).await {
+        Ok(ProbeResponse {
+            status,
+            content_type: ct,
+            body_prefix,
+            ..
+        }) => match classify_get_mcp(status, &ct, &body_prefix) {
+            TestStatus::Passed => TestResult::passed(
+                name,
+                TestCategory::Transport,
+                start.elapsed(),
+                format!("status={status} content-type={ct}"),
+            ),
+            TestStatus::Warning => auth_warning(name, start, status),
+            TestStatus::Failed | TestStatus::Skipped => TestResult::failed(
+                name,
+                TestCategory::Transport,
+                start.elapsed(),
+                format_unexpected(status, &ct, &body_prefix),
+            ),
         },
         Err(e) => TestResult::failed(name, TestCategory::Transport, start.elapsed(), e),
     }
@@ -206,8 +213,14 @@ async fn test_options_mcp_returns_cors_or_405(
         ("Access-Control-Request-Method", "POST"),
     ];
 
-    match raw_probe_with_headers(tester, client, "OPTIONS", &extra, PROBE_RECEIVE_TIMEOUT).await {
-        Ok((status, ct, body_prefix, has_cors)) => {
+    match raw_probe(tester, client, "OPTIONS", &extra, PROBE_RECEIVE_TIMEOUT).await {
+        Ok(ProbeResponse {
+            status,
+            content_type: ct,
+            body_prefix,
+            has_cors,
+            ..
+        }) => {
             let s = StatusCode::from_u16(status).ok();
             let is_2xx = s.is_some_and(|c| c.is_success());
             let is_405 = status == StatusCode::METHOD_NOT_ALLOWED.as_u16();
@@ -300,13 +313,11 @@ pub fn classify_v2_preflight(status: u16, allow_headers: Option<&str>) -> (TestS
 async fn test_options_mcp_allows_v2_headers(tester: &ServerTester, client: &Client) -> TestResult {
     let start = Instant::now();
     let name = "Transport: OPTIONS /mcp allows the 2026-07-28 request headers";
+    let requested = format!("content-type, {}", V2_REQUEST_HEADERS.join(", "));
     let extra = [
         ("Origin", "https://example.invalid"),
         ("Access-Control-Request-Method", "POST"),
-        (
-            "Access-Control-Request-Headers",
-            "content-type, mcp-protocol-version, mcp-method, mcp-name",
-        ),
+        ("Access-Control-Request-Headers", requested.as_str()),
     ];
 
     match raw_probe(tester, client, "OPTIONS", &extra, PROBE_RECEIVE_TIMEOUT).await {
@@ -347,9 +358,13 @@ async fn test_delete_mcp_returns_session_termination_or_405(
     let name = "Transport: DELETE /mcp returns 200/204/405 OR JSON-RPC rejection";
     let extra: [(&str, &str); 0] = [];
 
-    match raw_probe_with_headers(tester, client, "DELETE", &extra, PROBE_RECEIVE_TIMEOUT).await {
-        Ok((status, ct, body_prefix, _has_cors)) => match classify_delete_mcp(status, &body_prefix)
-        {
+    match raw_probe(tester, client, "DELETE", &extra, PROBE_RECEIVE_TIMEOUT).await {
+        Ok(ProbeResponse {
+            status,
+            content_type: ct,
+            body_prefix,
+            ..
+        }) => match classify_delete_mcp(status, &body_prefix) {
             TestStatus::Passed => TestResult::passed(
                 name,
                 TestCategory::Transport,
@@ -410,22 +425,6 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
-/// Raw HTTP probe shared by all scenarios. Builds an `HttpRequest`, applies
-/// the existing `HttpMiddlewareChain` (auth reuse) when present, sends via
-/// the shared `reqwest::Client`, and returns
-/// `(status, content_type, body_prefix, has_cors)` — body streamed and
-/// hard-capped at `MAX_BODY_BYTES` so SSE servers can't pin the connection.
-async fn raw_probe_with_headers(
-    tester: &ServerTester,
-    client: &Client,
-    method: &str,
-    extra_headers: &[(&str, &str)],
-    receive_timeout: Duration,
-) -> Result<(u16, String, String, bool), String> {
-    let r = raw_probe(tester, client, method, extra_headers, receive_timeout).await?;
-    Ok((r.status, r.content_type, r.body_prefix, r.has_cors))
-}
-
 /// What a raw probe saw. See [`raw_probe`].
 struct ProbeResponse {
     status: u16,
@@ -436,7 +435,10 @@ struct ProbeResponse {
     allow_headers: Option<String>,
 }
 
-/// The probe behind [`raw_probe_with_headers`], returning every field.
+/// Raw HTTP probe shared by all scenarios. Builds an `HttpRequest`, applies
+/// the existing `HttpMiddlewareChain` (auth reuse) when present and sends via
+/// the shared `reqwest::Client`. The body is streamed and hard-capped at
+/// `MAX_BODY_BYTES` so SSE servers can't pin the connection.
 async fn raw_probe(
     tester: &ServerTester,
     client: &Client,
