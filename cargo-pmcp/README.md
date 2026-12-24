@@ -706,8 +706,10 @@ Credentials are redacted in the capture, so the artifact is safe to attach to a
 public build.
 
 To check a server under both MCP protocol versions, 2025-11-25 and 2026-07-28,
-add `--dual-run`. `--fail-on-era-findings` makes a failed 2026-07-28 test or an
-unexpected difference between the versions fail the job:
+add `--dual-run`. `--fail-on-era-findings` makes a failed 2026-07-28 test, an
+unexpected difference between the versions, or an answer in the shape of the
+other version fail the job. With `--format json`, the comparison is in the
+`era_comparison` object:
 
 ```bash
 cargo pmcp test check "$SERVER_URL"          # also reports the versions served

@@ -595,47 +595,10 @@ pub fn compare_eras(
             _ => false,
         };
 
-        let (class, detail) = match (differed, delta, agrees_with_delta) {
-            (true, Some(d), true) => (
-                DifferenceClass::Expected,
-                format!(
-                    "{}: v1 `{}` vs v2 `{}` — correct by design ({})",
-                    d.subject, d.v1, d.v2, d.source
-                ),
-            ),
-            (true, Some(d), false) => (
-                DifferenceClass::Unexpected,
-                format!(
-                    "the eras differ, but NOT as {} records: observed v1 `{}` / v2 `{}`, \
-                     baseline records v1 `{}` / v2 `{}`",
-                    d.id,
-                    token_of(observed_v1),
-                    token_of(observed_v2),
-                    d.v1,
-                    d.v2
-                ),
-            ),
-            (true, None, _) => (
-                DifferenceClass::Unexpected,
-                format!(
-                    "the eras differ with NO baseline entry: observed v1 `{}` / v2 `{}`",
-                    token_of(observed_v1),
-                    token_of(observed_v2)
-                ),
-            ),
-            (false, Some(d), _) => (
-                DifferenceClass::Missing,
-                format!(
-                    "{} no longer reproduces: baseline records v1 `{}` / v2 `{}`, \
-                     observed v1 `{}` / v2 `{}`",
-                    d.id,
-                    d.v1,
-                    d.v2,
-                    token_of(observed_v1),
-                    token_of(observed_v2)
-                ),
-            ),
-            (false, None, _) => continue,
+        let Some((class, detail)) =
+            classify_row(differed, delta, agrees_with_delta, observed_v1, observed_v2)
+        else {
+            continue;
         };
 
         differences.push(ClassifiedDifference {
@@ -663,6 +626,84 @@ pub fn compare_eras(
     };
 
     (differences, suspicion)
+}
+
+/// One row's class and explanation, or `None` when there is nothing to report:
+/// the eras did not differ and the baseline records no difference.
+fn classify_row(
+    differed: bool,
+    delta: Option<&EraDelta>,
+    agrees_with_delta: bool,
+    observed_v1: Option<&ObservedValue>,
+    observed_v2: Option<&ObservedValue>,
+) -> Option<(DifferenceClass, String)> {
+    let row = match (differed, delta, agrees_with_delta) {
+        (true, Some(d), true) => (
+            DifferenceClass::Expected,
+            format!(
+                "{}: v1 `{}` vs v2 `{}` — correct by design ({})",
+                d.subject, d.v1, d.v2, d.source
+            ),
+        ),
+        (true, Some(d), false) => (
+            DifferenceClass::Unexpected,
+            format!(
+                "the eras differ, but NOT as {} records: observed v1 `{}` / v2 `{}`, \
+                 baseline records v1 `{}` / v2 `{}`",
+                d.id,
+                token_of(observed_v1),
+                token_of(observed_v2),
+                d.v1,
+                d.v2
+            ),
+        ),
+        (true, None, _) => (
+            DifferenceClass::Unexpected,
+            format!(
+                "the eras differ with NO baseline entry: observed v1 `{}` / v2 `{}`",
+                token_of(observed_v1),
+                token_of(observed_v2)
+            ),
+        ),
+        (false, Some(d), _) if could_not_tell(observed_v1, observed_v2) => (
+            DifferenceClass::Missing,
+            format!(
+                "{} could not be compared, which says nothing about the server: \
+                 v1 {} / v2 {}",
+                d.id,
+                describe(observed_v1),
+                describe(observed_v2)
+            ),
+        ),
+        (false, Some(d), _) => (
+            DifferenceClass::Missing,
+            format!(
+                "{} no longer reproduces: baseline records v1 `{}` / v2 `{}`, \
+                 observed v1 `{}` / v2 `{}`",
+                d.id,
+                d.v1,
+                d.v2,
+                token_of(observed_v1),
+                token_of(observed_v2)
+            ),
+        ),
+        (false, None, _) => return None,
+    };
+    Some(row)
+}
+
+/// Whether either run observed the fact without being able to establish it.
+fn could_not_tell(v1: Option<&ObservedValue>, v2: Option<&ObservedValue>) -> bool {
+    [v1, v2].into_iter().flatten().any(|v| !v.is_established())
+}
+
+/// Render an optional observation as its token, with the reason when the probe
+/// could not establish it.
+fn describe(value: Option<&ObservedValue>) -> String {
+    match value {
+        Some(ObservedValue::Unavailable(why)) => format!("`unavailable` ({why})"),
+        other => format!("`{}`", token_of(other)),
+    }
 }
 
 /// Render an optional observation as its token, or `not observed`.
@@ -845,6 +886,12 @@ mod comparison {
             &baseline,
         );
         assert_eq!(differences[0].class, DifferenceClass::Missing);
+        // FALSIFY-MTDE-009: the row says the comparison could not be made, and
+        // why, and does not claim the documented difference regressed.
+        let detail = &differences[0].detail;
+        assert!(detail.contains("could not be compared"), "{detail}");
+        assert!(detail.contains("transport failed"), "{detail}");
+        assert!(!detail.contains("no longer reproduces"), "{detail}");
     }
 
     /// A provisional delta going MISSING must be legible as Phase-114/115 churn

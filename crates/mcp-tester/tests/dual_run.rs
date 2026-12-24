@@ -1083,3 +1083,76 @@ async fn the_library_dual_run_reports_an_unreachable_endpoint_as_a_failure() {
     assert!(outcome.comparison.is_none());
     assert!(outcome.report.has_failures());
 }
+
+// ===========================================================================
+// 7. Long answers: read whole, or refused whole. Never cut.
+// ===========================================================================
+
+/// A stub that answers every request with a `tools/list`-shaped 2026-07-28
+/// result padded to about `padding` bytes.
+async fn spawn_long_list(padding: usize) -> (String, JoinHandle<()>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let handle = spawn_stub(listener, move |request| {
+        http_json(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": echo_id(request),
+                "result": {
+                    "tools": [{ "name": "t", "description": "d".repeat(padding) }],
+                    "resultType": "complete",
+                    "ttlMs": 0,
+                    "cacheScope": "private",
+                },
+            })
+            .to_string(),
+            "",
+        )
+    });
+    (mcp_url(addr), handle)
+}
+
+/// FALSIFY-MTDE-009. Found on a deployed server whose `tools/list` was 93 KB:
+/// the probe cut the body at 64 KiB, the cut JSON did not parse, and the run
+/// reported `resultType` and the cache hints as absent although the server
+/// sent them. The fields sit AFTER the padding here, as they did there.
+#[tokio::test]
+async fn a_list_longer_than_64_kib_is_read_whole() {
+    let (url, handle) = spawn_long_list(100 * 1024).await;
+    let outcome = v2_tester(&url)
+        .raw_jsonrpc_probe(
+            "tools/list",
+            "",
+            json!({}),
+            pmcp::types::protocol::Era::V2,
+            mcp_tester::tester::V2HeaderMode::Standard,
+        )
+        .await
+        .expect("a 100 KB answer is read");
+    let result = outcome.result.expect("the result parsed");
+    assert_eq!(result["resultType"], "complete");
+    assert_eq!(result["cacheScope"], "private");
+    teardown(handle).await;
+}
+
+/// FALSIFY-MTDE-009. An answer above the limit is an error that says so. It
+/// must not come back as an answer without fields.
+#[tokio::test]
+async fn an_answer_above_the_limit_is_refused_and_says_why() {
+    let (url, handle) = spawn_long_list(5 * 1024 * 1024).await;
+    let refused = v2_tester(&url)
+        .raw_jsonrpc_probe(
+            "tools/list",
+            "",
+            json!({}),
+            pmcp::types::protocol::Era::V2,
+            mcp_tester::tester::V2HeaderMode::Standard,
+        )
+        .await
+        .expect_err("a 5 MiB answer is not read");
+    assert!(refused.contains("larger than"), "{refused}");
+    assert!(refused.contains("tools/list"), "{refused}");
+    teardown(handle).await;
+}
