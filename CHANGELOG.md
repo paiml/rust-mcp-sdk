@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [2.27.4] - 2026-12-24
+
+Ships `cargo-pmcp` **0.33.1** and `mcp-tester` **0.9.3**: corrections to the
+dual-version conformance run. `pmcp` moves 2.27.3 -> 2.27.4 with no code change
+of its own, to mint the tag.
+
+### Fixed (cargo-pmcp 0.33.1, mcp-tester 0.9.3)
+
+- A `tools/list` answer above 64 KiB was cut before it was parsed, and its fields
+  were then reported as absent. Answers up to 4 MiB are read whole; a larger one
+  is reported as not read.
+- `cargo pmcp test conformance --dual-run --fail-on-era-findings` now fails when
+  an answer has the shape of the other protocol version, which is what a cache
+  that mixes up the versions produces.
+- `--format json` carries the comparison of a dual run, under `era_comparison`.
+
 ## [2.27.3] - 2026-12-23
 
 Browser clients can now send MCP 2026-07-28 requests to a pmcp server, and

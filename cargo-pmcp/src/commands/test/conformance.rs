@@ -16,8 +16,8 @@ use mcp_tester::post_deploy_report::{
     FailureDetail, PostDeployReport, TestCommand as PdrCommand, TestOutcome,
 };
 use mcp_tester::{
-    single_version_note, ConformanceDomain, ConformanceRunner, DualRunOptions, DualRunReport,
-    EraProbeAuth, EraSupport, TestCategory, TestReport, TestStatus,
+    single_version_note, ConformanceDomain, ConformanceRunner, DifferenceClass, DualRunOptions,
+    DualRunReport, EraProbeAuth, EraSupport, TestCategory, TestReport, TestStatus,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -265,8 +265,9 @@ fn print_domain_summary(report: &TestReport) {
 /// JSON execution path. Runs the same suite as the pretty path, then wraps the
 /// deciding report in a [`PostDeployReport`] on stdout.
 ///
-/// Under `--dual-run` the comparison and the single-version note go to STDERR,
-/// so stdout stays exactly one JSON document.
+/// Under `--dual-run` the comparison and the single-version note also go to
+/// STDERR as text, so stdout stays exactly one JSON document. That document
+/// carries the comparison under `era_comparison`.
 async fn execute_json(args: ConformanceArgs, auth_flags: &AuthFlags) -> Result<()> {
     let started = std::time::Instant::now();
     let url = args.url.clone();
@@ -328,11 +329,55 @@ async fn execute_json(args: ConformanceArgs, auth_flags: &AuthFlags) -> Result<(
         schema_version: "1".to_string(),
     };
 
-    println!("{}", serde_json::to_string_pretty(&pdr)?);
+    let document = json_document(&pdr, run.comparison.as_ref())?;
+    println!("{}", serde_json::to_string_pretty(&document)?);
     if report.has_failures() {
         std::process::exit(1);
     }
     Ok(())
+}
+
+/// The JSON document for stdout: the [`PostDeployReport`], plus an
+/// `era_comparison` object when both protocol versions were run.
+///
+/// The key is added to the serialized report and not to the struct, which
+/// other crates build as a struct literal. A reader of `PostDeployReport`
+/// ignores the extra key.
+fn json_document(
+    pdr: &PostDeployReport,
+    comparison: Option<&DualRunReport>,
+) -> Result<serde_json::Value> {
+    let mut document = serde_json::to_value(pdr)?;
+    if let (Some(comparison), Some(object)) = (comparison, document.as_object_mut()) {
+        object.insert(
+            "era_comparison".to_string(),
+            era_comparison_json(comparison)?,
+        );
+    }
+    Ok(document)
+}
+
+/// What `--format json` says about a dual run: the two suite summaries, the
+/// failed 2026-07-28 tests by name, the counts and every classified row.
+fn era_comparison_json(comparison: &DualRunReport) -> Result<serde_json::Value> {
+    let v2_failures: Vec<serde_json::Value> = comparison
+        .v2_report
+        .tests
+        .iter()
+        .filter(|t| t.status == TestStatus::Failed)
+        .map(|t| serde_json::json!({ "name": t.name, "error": t.error }))
+        .collect();
+    Ok(serde_json::json!({
+        "era_support": comparison.era_support,
+        "v1_summary": comparison.v1_report.summary,
+        "v2_summary": comparison.v2_report.summary,
+        "v2_failures": v2_failures,
+        "expected": comparison.count(DifferenceClass::Expected),
+        "unexpected": comparison.count(DifferenceClass::Unexpected),
+        "missing": comparison.count(DifferenceClass::Missing),
+        "differences": serde_json::to_value(&comparison.differences)?,
+        "suspicion": comparison.suspicion,
+    }))
 }
 
 /// The dual-run flags to repeat in a `reproduce` command, with a leading space.
@@ -425,6 +470,74 @@ mod tests {
         ] {
             assert!(single_version_note(support).is_none(), "{support:?}");
         }
+    }
+
+    fn comparison() -> DualRunReport {
+        let mut v2 = TestReport::new();
+        v2.add_test(mcp_tester::TestResult::failed(
+            "Tools: call",
+            TestCategory::Tools,
+            Duration::ZERO,
+            "boom",
+        ));
+        let mut v1 = mcp_tester::EraObservations::default();
+        v1.0.insert(
+            mcp_tester::era_observations::RESULT_RESULT_TYPE,
+            mcp_tester::ObservedValue::Absent,
+        );
+        let mut v2_seen = mcp_tester::EraObservations::default();
+        v2_seen.0.insert(
+            mcp_tester::era_observations::RESULT_RESULT_TYPE,
+            mcp_tester::ObservedValue::Present,
+        );
+        let baseline = mcp_tester::era_diff::load_default_baseline().expect("baseline");
+        mcp_tester::era_diff::build_dual_run_report(
+            "dual",
+            TestReport::new(),
+            v2,
+            v1,
+            v2_seen,
+            &baseline,
+        )
+    }
+
+    /// FALSIFY-MTDE-011: a single run's JSON is the report and nothing else.
+    #[test]
+    fn json_for_a_single_run_is_the_plain_report() {
+        let pdr = PostDeployReport::default();
+        let document = json_document(&pdr, None).expect("json");
+        assert_eq!(document, serde_json::to_value(&pdr).expect("json"));
+        assert!(document.get("era_comparison").is_none());
+    }
+
+    /// FALSIFY-MTDE-011: a dual run's JSON carries the comparison, and still
+    /// reads back as a `PostDeployReport`.
+    #[test]
+    fn json_for_a_dual_run_carries_the_comparison() {
+        let pdr = PostDeployReport::default();
+        let dual = comparison();
+        let document = json_document(&pdr, Some(&dual)).expect("json");
+
+        let read_back: PostDeployReport =
+            serde_json::from_value(document.clone()).expect("still a PostDeployReport");
+        assert_eq!(read_back, pdr);
+
+        let era = &document["era_comparison"];
+        assert_eq!(era["era_support"], "dual");
+        assert_eq!(era["v2_summary"]["failed"], 1);
+        assert_eq!(era["v2_failures"][0]["name"], "Tools: call");
+        assert_eq!(era["v2_failures"][0]["error"], "boom");
+        assert_eq!(era["expected"], 1);
+        let rows = era["differences"].as_array().expect("rows");
+        assert_eq!(
+            rows.len() as u64,
+            era["expected"].as_u64().unwrap()
+                + era["unexpected"].as_u64().unwrap()
+                + era["missing"].as_u64().unwrap()
+        );
+        assert!(rows
+            .iter()
+            .any(|r| r["observation_id"] == "result.result_type" && r["class"] == "expected"));
     }
 
     #[test]

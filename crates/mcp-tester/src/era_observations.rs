@@ -585,12 +585,24 @@ fn classify_envelope_key(
     key: &str,
 ) -> ObservedValue {
     match probe {
-        Ok(o) => match o.result.as_ref().and_then(|r| r.get(key)) {
-            Some(v) if !v.is_null() => ObservedValue::Present,
-            _ => ObservedValue::Absent,
+        Ok(o) => match o.result.as_ref() {
+            Some(result) if result.get(key).is_some_and(|v| !v.is_null()) => ObservedValue::Present,
+            Some(_) => ObservedValue::Absent,
+            None => no_result(o),
         },
         Err(e) => unavailable(e),
     }
+}
+
+/// The answer carried no `result`, so nothing can be said about its fields.
+///
+/// Not [`ObservedValue::Absent`]: that is the observation that a result came
+/// back WITHOUT the field. A refused request has no fields to look for.
+fn no_result(outcome: &crate::tester::RawProbeOutcome) -> ObservedValue {
+    unavailable(&format!(
+        "the request was answered without a result ({})",
+        error_token(outcome.error_code, outcome.http_status)
+    ))
 }
 
 /// ERA-08. Rule: `serverInfo` may ride at the top of the result or under the
@@ -603,7 +615,7 @@ fn classify_server_info(
     match probe {
         Ok(o) => {
             let Some(result) = o.result.as_ref() else {
-                return ObservedValue::Absent;
+                return no_result(o);
             };
             let top = result.get("serverInfo").is_some_and(|v| !v.is_null());
             let in_meta = result
@@ -630,7 +642,7 @@ fn classify_cache_hints(
     match probe {
         Ok(o) => {
             let Some(result) = o.result.as_ref() else {
-                return ObservedValue::Absent;
+                return no_result(o);
             };
             let ttl = result.get("ttlMs").is_some_and(|v| !v.is_null());
             let scope = result.get("cacheScope").is_some_and(|v| !v.is_null());
@@ -915,6 +927,28 @@ mod tests {
         let failed: std::result::Result<crate::tester::RawProbeOutcome, String> =
             Err("boom".into());
         assert!(!classify_envelope_key(&failed, "resultType").is_established());
+    }
+
+    /// A refused request has no result to look into. Reading that as "the
+    /// field is absent" would turn a login error into a statement about the
+    /// server's answers.
+    #[test]
+    fn an_answer_without_a_result_establishes_nothing_about_its_fields() {
+        let refused = Ok(crate::tester::RawProbeOutcome {
+            http_status: 401,
+            session_header: None,
+            result: None,
+            error_code: Some(-32001),
+            error_message: Some("login required".into()),
+        });
+        for seen in [
+            classify_envelope_key(&refused, "resultType"),
+            classify_server_info(&refused),
+            classify_cache_hints(&refused),
+        ] {
+            assert!(!seen.is_established(), "{seen:?}");
+            assert_ne!(seen, ObservedValue::Absent);
+        }
     }
 
     #[test]
