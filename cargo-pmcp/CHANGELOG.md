@@ -36,6 +36,15 @@ Check a server under both MCP protocol versions, 2025-11-25 and 2026-07-28.
   and lists the `transport` domain.
 - Requires `mcp-tester` 0.9.2.
 
+### Fixed
+
+- **Scaffolded servers refused the 2026-07-28 request headers in a browser.** The
+  Lambda and Cloudflare Workers entry points written by `cargo pmcp deploy init`
+  answer the CORS preflight themselves, and did not allow `mcp-protocol-version`,
+  `mcp-method`, `mcp-name` or `mcp-session-id`. New projects allow them. An
+  existing project keeps its generated file: add the headers to its
+  `access-control-allow-headers` value by hand.
+
 ## [0.32.0] - 2026-12-22
 
 One way to say which environment a command uses, with a separate login for each.

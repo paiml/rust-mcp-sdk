@@ -123,7 +123,7 @@ fn build_cors_preflight_response() -> Response<Body> {
         .header("access-control-allow-methods", "POST, OPTIONS, GET, DELETE")
         .header(
             "access-control-allow-headers",
-            "content-type, authorization, mcp-session-id",
+            "content-type, accept, authorization, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id",
         )
         .body(Body::Empty)
         .expect("valid response")

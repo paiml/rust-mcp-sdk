@@ -1381,7 +1381,10 @@ async fn handler(event: Request) -> Result<Response<Body>, Error> {{
                 .status(200)
                 .header("access-control-allow-origin", "*")
                 .header("access-control-allow-methods", "POST, OPTIONS, GET")
-                .header("access-control-allow-headers", "content-type, authorization")
+                .header(
+                    "access-control-allow-headers",
+                    "content-type, accept, authorization, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id",
+                )
                 .body(Body::Empty)
                 .unwrap(),
         );
