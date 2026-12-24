@@ -151,9 +151,15 @@ pub enum TestCommand {
 
     /// MCP protocol conformance validation
     ///
-    /// Validates a server against the MCP protocol spec (2025-11-25).
-    /// Tests 5 domains: Core (handshake, version, errors), Tools (list, call),
-    /// Resources (list, read), Prompts (list, get), Tasks (lifecycle).
+    /// Validates a server against the MCP protocol spec. Tests 6 domains:
+    /// Core (handshake, version, errors), Transport (GET/OPTIONS/DELETE),
+    /// Tools (list, call), Resources (list, read), Prompts (list, get),
+    /// Tasks (lifecycle).
+    ///
+    /// By default the suite runs once, as MCP 2025-11-25. With --dual-run it
+    /// first detects which protocol versions the server serves; against a
+    /// server that serves both 2025-11-25 and 2026-07-28 it runs the suite
+    /// once per version and prints a comparison.
     Conformance {
         /// URL of the MCP server to validate
         url: String,
@@ -162,9 +168,25 @@ pub enum TestCommand {
         #[arg(long)]
         strict: bool,
 
-        /// Run only specific domains (comma-separated: core,tools,resources,prompts,tasks)
+        /// Run only specific domains (comma-separated:
+        /// core,transport,tools,resources,prompts,tasks)
         #[arg(long, value_delimiter = ',')]
         domain: Option<Vec<String>>,
+
+        /// Detect whether the server serves BOTH MCP 2025-11-25 and 2026-07-28
+        /// and, if so, run the suite once per version and print a comparison.
+        ///
+        /// Against a server that serves one version this runs the suite once
+        /// and says so. On its own the flag does not change the exit code: it
+        /// still reports the 2025-11-25 run. Streamable HTTP only.
+        #[arg(long)]
+        dual_run: bool,
+
+        /// Make --dual-run's findings fail the command: a failed 2026-07-28
+        /// test or an unexpected difference between the versions exits
+        /// non-zero. Use it in CI for a server that must serve both.
+        #[arg(long, requires = "dual_run")]
+        fail_on_era_findings: bool,
 
         /// Transport type: http, jsonrpc, or stdio
         #[arg(long)]
@@ -405,6 +427,8 @@ impl TestCommand {
                 url,
                 strict,
                 domain,
+                dual_run,
+                fail_on_era_findings,
                 transport,
                 timeout,
                 format,
@@ -412,11 +436,15 @@ impl TestCommand {
             } => {
                 let runtime = tokio::runtime::Runtime::new()?;
                 runtime.block_on(conformance::execute(
-                    url,
-                    strict,
-                    domain,
-                    transport,
-                    timeout,
+                    conformance::ConformanceArgs {
+                        url,
+                        strict,
+                        domain,
+                        dual_run,
+                        fail_on_era_findings,
+                        transport,
+                        timeout,
+                    },
                     format,
                     &auth_flags,
                     global_flags,
@@ -541,5 +569,68 @@ impl TestCommand {
                 runtime.block_on(list::execute(server, all, global_flags))
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TestCommand;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: TestCommand,
+    }
+
+    fn parse(args: &[&str]) -> Result<TestCommand, clap::Error> {
+        let mut argv = vec!["test"];
+        argv.extend_from_slice(args);
+        Cli::try_parse_from(argv).map(|cli| cli.command)
+    }
+
+    #[test]
+    fn conformance_runs_one_version_by_default() {
+        let Ok(TestCommand::Conformance {
+            dual_run,
+            fail_on_era_findings,
+            ..
+        }) = parse(&["conformance", "http://127.0.0.1:1/"])
+        else {
+            panic!("conformance parses");
+        };
+        assert!(!dual_run && !fail_on_era_findings);
+    }
+
+    #[test]
+    fn conformance_accepts_the_dual_run_flags() {
+        let Ok(TestCommand::Conformance {
+            dual_run,
+            fail_on_era_findings,
+            ..
+        }) = parse(&[
+            "conformance",
+            "http://127.0.0.1:1/",
+            "--dual-run",
+            "--fail-on-era-findings",
+        ])
+        else {
+            panic!("conformance parses");
+        };
+        assert!(dual_run && fail_on_era_findings);
+    }
+
+    /// FALSIFY-MTDE-006: the gate flag cannot be passed with no effect.
+    #[test]
+    fn fail_on_era_findings_requires_dual_run() {
+        let err = parse(&[
+            "conformance",
+            "http://127.0.0.1:1/",
+            "--fail-on-era-findings",
+        ])
+        .err()
+        .expect("the gate without --dual-run is refused");
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(err.to_string().contains("--dual-run"), "{err}");
     }
 }

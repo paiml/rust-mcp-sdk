@@ -10,6 +10,11 @@ mod app_validator;
 #[allow(dead_code)]
 mod assertions;
 mod diagnostics;
+// The shared dual-run orchestrator. `cargo-pmcp` reaches the rest of its surface
+// (`era_support_summary`) through the library; same two-crate reason as the
+// allow on `era_diff` below.
+#[allow(dead_code)]
+mod dual_run;
 // The dual-run pair (Phase 117): `conformance::ConformanceRunner::run_dual`
 // needs both, so the binary must declare them alongside the library barrel.
 //
@@ -888,138 +893,61 @@ async fn run_dual_conformance_test(
     format: OutputFormat,
     fail_on_era_findings: bool,
 ) -> Result<TestReport> {
-    use conformance::{ConformanceDomain, ConformanceRunner};
-    use pmcp::types::protocol::PROTOCOL_VERSION_2026_07_28;
-    use pmcp::types::ProtocolVersion;
-    use tester::{EraProbeAuth, EraSupport};
+    use conformance::ConformanceDomain;
+    use tester::EraSupport;
 
-    let budget = Duration::from_secs(timeout);
-    let parsed_domains = domain.map(|ds| {
-        ds.iter()
-            .filter_map(|s| ConformanceDomain::from_str_loose(s))
-            .collect::<Vec<_>>()
-    });
-    let runner = ConformanceRunner::new(strict, parsed_domains);
-
-    // The dual-run path is Streamable-HTTP only: both era probes and every raw
-    // wire observation are HTTP facts, so the transport is pinned rather than
-    // auto-detected here.
-    let build = |pin_v2: bool| -> Result<ServerTester> {
-        let tester = ServerTester::new(
-            url,
-            budget,
+    // The orchestration is the LIBRARY's (`dual_run::run_dual_conformance`), so
+    // this binary and `cargo pmcp test conformance --dual-run` cannot disagree
+    // about what a dual run is or about when `--fail-on-era-findings` fails it.
+    // What stays here is presentation: where the notes and the comparison go.
+    let options = dual_run::DualRunOptions {
+        strict,
+        domains: domain.as_deref().map(ConformanceDomain::parse_list),
+        timeout: Duration::from_secs(timeout),
+        auth: tester::EraProbeAuth {
+            api_key: api_key.map(str::to_string),
             insecure,
-            api_key,
-            Some("http"),
-            oauth_middleware.clone(),
-        )?;
-        Ok(if pin_v2 {
-            tester.with_protocol_version(ProtocolVersion(PROTOCOL_VERSION_2026_07_28.to_string()))
-        } else {
-            tester
-        })
+            oauth_middleware,
+        },
+        fail_on_era_findings,
     };
+    let outcome = dual_run::run_dual_conformance(url, &options).await?;
 
-    // The detector opens REAL connections, so it must carry the SAME
-    // credentials and TLS posture the two suite runs will. Detecting with none
-    // of them made `--dual-run --api-key …` (or `--insecure`, or OAuth) report
-    // every authenticated endpoint as unreachable and silently degrade to a
-    // single run.
-    let probe_auth = EraProbeAuth {
-        api_key: api_key.map(str::to_string),
-        insecure,
-        oauth_middleware: oauth_middleware.clone(),
-    };
-    let era_support = tester::detect_eras_with_auth(url, budget, &probe_auth).await;
-    match era_support {
-        EraSupport::Dual => {
-            eprintln!(
-                "{} {url} serves BOTH eras ({}); running the suite twice.",
-                "note:".cyan(),
-                era_support.label()
-            );
-            let mut v1 = build(false)?;
-            let mut v2 = build(true)?;
-            let report = runner.run_dual(&mut v1, &mut v2).await;
-            // Best-effort, exactly as `TestReport::print` is: the CLI entry
-            // point cannot act on a broken pipe at the report layer. Routed to
-            // stderr for machine formats so stdout stays a single parseable
-            // document (see this function's rustdoc).
-            if matches!(format, OutputFormat::Pretty | OutputFormat::Verbose) {
-                let _ = report.print_to_writer(&mut std::io::stdout());
-            } else {
-                let _ = report.print_to_writer(&mut std::io::stderr());
-            }
-            // The v1 report is what the caller receives, so the process exit
-            // code keeps meaning "did the suite pass" and does not silently
-            // change meaning when --dual-run is passed. This contract is PINNED
-            // by `the_binary_runs_in_both_modes_against_a_live_server` in
-            // `tests/dual_run.rs`; see this function's rustdoc for the open
-            // question about whether it should hold.
-            //
-            // `--fail-on-era-findings` is the OPT-IN answer to that question. It
-            // does not change the default contract — absent the flag this is the
-            // same v1 report as before, byte for byte — but when the caller asks
-            // for the comparison to be a GATE, the v2 failures and UNEXPECTED
-            // differences are folded in as named Core failures so the existing
-            // `handle_command_result` exit path reports them. Each carries the
-            // era in its name, so a red never leaves the reader guessing which
-            // suite produced it.
-            let mut out = report.v1_report.clone();
-            if fail_on_era_findings {
-                for test in report
-                    .v2_report
-                    .tests
-                    .iter()
-                    .filter(|t| t.status == report::TestStatus::Failed)
-                {
-                    out.add_test(report::TestResult::failed(
-                        format!("[v2 suite] {}", test.name),
-                        report::TestCategory::Core,
-                        test.duration,
-                        test.error
-                            .clone()
-                            .unwrap_or_else(|| "v2 suite failure (no reason recorded)".to_string()),
-                    ));
-                }
-                for finding in report
-                    .differences
-                    .iter()
-                    .filter(|d| d.class == era_diff::DifferenceClass::Unexpected)
-                {
-                    out.add_test(report::TestResult::failed(
-                        format!("[era] unexpected difference: {}", finding.observation_id),
-                        report::TestCategory::Core,
-                        Duration::from_secs(0),
-                        finding.detail.clone(),
-                    ));
-                }
-            }
-            Ok(out)
-        },
-        EraSupport::V1Only => {
-            eprintln!(
-                "{} {url} serves only MCP 2025-11-25; --dual-run degraded to a single v1 run.",
-                "note:".yellow()
-            );
-            Ok(runner.run(&mut build(false)?).await)
-        },
-        EraSupport::V2Only => {
-            eprintln!(
-                "{} {url} serves only MCP 2026-07-28; --dual-run degraded to a single v2 run.",
-                "note:".yellow()
-            );
-            Ok(runner.run(&mut build(true)?).await)
-        },
-        // Reachable but speaking no era we know is a CONFORMANCE finding about
-        // whatever answered, so it is a Core-domain failure.
-        EraSupport::NoEraSpoken => Ok(tester::no_era_spoken_report(url)),
-        // Unreachable is an INFRASTRUCTURE fault, so it routes through
-        // `TestReport::from_error` — the existing connectivity-failure path.
-        // The report carries a failure, so `handle_command_result` still exits
-        // non-zero.
-        EraSupport::Unreachable => Ok(tester::unreachable_report(url)),
+    match outcome.support {
+        EraSupport::Dual => eprintln!(
+            "{} {url} serves BOTH eras ({}); running the suite twice.",
+            "note:".cyan(),
+            outcome.support.label()
+        ),
+        EraSupport::V1Only => eprintln!(
+            "{} {url} serves only MCP 2025-11-25; --dual-run degraded to a single v1 run.",
+            "note:".yellow()
+        ),
+        EraSupport::V2Only => eprintln!(
+            "{} {url} serves only MCP 2026-07-28; --dual-run degraded to a single v2 run.",
+            "note:".yellow()
+        ),
+        // Both carry a failure in `outcome.report`, which says what happened.
+        EraSupport::NoEraSpoken | EraSupport::Unreachable => {},
     }
+
+    if let Some(comparison) = &outcome.comparison {
+        // Best-effort, exactly as `TestReport::print` is: the CLI entry point
+        // cannot act on a broken pipe at the report layer. Routed to stderr for
+        // machine formats so stdout stays a single parseable document (see this
+        // function's rustdoc).
+        if matches!(format, OutputFormat::Pretty | OutputFormat::Verbose) {
+            let _ = comparison.print_to_writer(&mut std::io::stdout());
+        } else {
+            let _ = comparison.print_to_writer(&mut std::io::stderr());
+        }
+    }
+
+    // Without `--fail-on-era-findings` this is the v1 report, so the exit code
+    // keeps meaning "did the suite pass". That contract is PINNED by
+    // `the_binary_runs_in_both_modes_against_a_live_server` in
+    // `tests/dual_run.rs`; `dual_run::fold_era_findings` is where it is kept.
+    Ok(outcome.report)
 }
 
 #[allow(clippy::too_many_arguments)]

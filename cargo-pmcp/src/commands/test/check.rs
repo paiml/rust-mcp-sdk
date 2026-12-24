@@ -74,6 +74,8 @@ async fn execute_pretty(
         anyhow::bail!("Server check failed - see errors above");
     }
 
+    print_protocol_versions(&tester, &url, timeout, global_flags).await;
+
     print_step_capabilities(global_flags);
     probe_and_print_tools(&mut tester, &url, verbose, global_flags).await;
     probe_and_print_resources(&mut tester, verbose).await;
@@ -218,6 +220,66 @@ async fn build_tester(
         middleware,
     )
     .context("Failed to create server tester")
+}
+
+/// The lines `test check` prints about which protocol versions a server serves.
+///
+/// `None` when the probe learned nothing. That is not a failure of the check:
+/// connectivity was already proven by step 1.
+fn protocol_versions_lines(support: mcp_tester::EraSupport) -> Option<Vec<String>> {
+    use mcp_tester::EraSupport;
+    if matches!(support, EraSupport::NoEraSpoken | EraSupport::Unreachable) {
+        return None;
+    }
+    let mut lines = vec![format!(
+        "Protocol versions: {}",
+        mcp_tester::era_support_summary(support)
+    )];
+    if support == EraSupport::V1Only {
+        lines.extend(mcp_tester::V2_OPT_IN_HINT.lines().map(str::to_string));
+    }
+    Some(lines)
+}
+
+/// Detect and print which MCP protocol versions the server serves.
+///
+/// Informational: nothing here changes the check's result. The probe is two
+/// streamable-HTTP requests, so it runs only when step 1 connected over that
+/// transport: a JSON-RPC-only or stdio server would be reported as speaking no
+/// MCP version at all. It reuses the tester's own credentials, so it never
+/// asks the user to log in a second time.
+async fn print_protocol_versions(
+    tester: &ServerTester,
+    url: &str,
+    timeout: u64,
+    global_flags: &GlobalFlags,
+) {
+    use mcp_tester::tester::TransportType;
+    if !global_flags.should_output() || !matches!(tester.transport_type, TransportType::Http) {
+        return;
+    }
+    let probe_auth = mcp_tester::EraProbeAuth {
+        oauth_middleware: tester.http_middleware_chain().cloned(),
+        ..mcp_tester::EraProbeAuth::default()
+    };
+    let support =
+        mcp_tester::detect_eras_with_auth(url, Duration::from_secs(timeout), &probe_auth).await;
+    let Some(lines) = protocol_versions_lines(support) else {
+        return;
+    };
+    let Some((head, hint)) = lines.split_first() else {
+        return;
+    };
+    let mark = if support == mcp_tester::EraSupport::V1Only {
+        "○".yellow()
+    } else {
+        "✓".green()
+    };
+    println!();
+    println!("   {mark} {head}");
+    for line in hint {
+        println!("     {}", line.bright_black());
+    }
 }
 
 /// Print the "Step 1" banner.
@@ -515,6 +577,42 @@ fn print_check_success(url: &str, global_flags: &GlobalFlags) {
 
 #[cfg(test)]
 mod tests {
+    use mcp_tester::EraSupport;
+
+    #[test]
+    fn a_v1_only_server_is_told_how_to_serve_both_versions() {
+        let lines = protocol_versions_lines(EraSupport::V1Only).expect("lines");
+        assert_eq!(lines[0], "Protocol versions: MCP 2025-11-25 only");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("with_supported_protocol_versions")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_server_that_serves_v2_gets_one_line_and_no_hint() {
+        for (support, want) in [
+            (
+                EraSupport::Dual,
+                "Protocol versions: MCP 2025-11-25 and 2026-07-28",
+            ),
+            (EraSupport::V2Only, "Protocol versions: MCP 2026-07-28 only"),
+        ] {
+            assert_eq!(
+                protocol_versions_lines(support),
+                Some(vec![want.to_string()])
+            );
+        }
+    }
+
+    #[test]
+    fn an_inconclusive_probe_prints_nothing() {
+        assert!(protocol_versions_lines(EraSupport::NoEraSpoken).is_none());
+        assert!(protocol_versions_lines(EraSupport::Unreachable).is_none());
+    }
+
     use super::*;
     use mcp_tester::{TestCategory, TestResult};
 

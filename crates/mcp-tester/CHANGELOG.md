@@ -5,6 +5,30 @@ All notable changes to the `mcp-tester` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.2] - 2026-12-23
+
+### Added
+
+- **`run_dual_conformance`**, with `DualRunOptions` and `DualRunOutcome`: the
+  dual-era conformance run as a library call. It detects which eras the endpoint
+  serves, runs the suite once per era and returns the report that decides the
+  exit code, plus the comparison when both eras are served. `mcp-tester
+  conformance --dual-run` and `cargo pmcp test conformance --dual-run` both call
+  it. `fold_era_findings` is the step that applies `--fail-on-era-findings`, and
+  `era_support_summary` gives a plain-words line for an `EraSupport`.
+- **`Transport: OPTIONS /mcp allows the 2026-07-28 request headers`.** A v2
+  conformance run sends a CORS preflight asking for `mcp-protocol-version`,
+  `mcp-method` and `mcp-name`. An answer that omits one from
+  `Access-Control-Allow-Headers` blocks browser clients, and is reported as a
+  warning that names the missing headers (a failure with `--strict`). `405` and a
+  `*` allow list pass. A v1 run is unchanged. `classify_v2_preflight`
+  is the classifier.
+
+### Changed
+
+- `mcp-tester conformance --dual-run` output and exit codes are unchanged; the
+  orchestration moved from the binary into the library.
+
 ## [0.9.0] - 2026-12-14
 
 Scenario files can now drive a real MCP App widget. A scenario that contains a

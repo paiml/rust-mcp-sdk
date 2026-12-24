@@ -50,6 +50,7 @@ pub mod app_validator;
 pub mod assertions;
 pub mod conformance;
 pub mod diagnostics;
+pub mod dual_run;
 pub mod era_diff;
 pub mod era_observations;
 pub mod post_deploy_report;
@@ -65,7 +66,12 @@ pub mod visual_core;
 
 // OAuth support -- re-exported from core SDK
 pub use app_validator::{AppValidationMode, AppValidator};
+pub use conformance::transport::{classify_v2_preflight, V2_REQUEST_HEADERS};
 pub use conformance::{ConformanceDomain, ConformanceRunner};
+pub use dual_run::{
+    era_support_summary, fold_era_findings, run_dual_conformance, single_version_note,
+    DualRunOptions, DualRunOutcome, V2_OPT_IN_HINT,
+};
 pub use era_diff::{
     build_dual_run_report, compare_eras, default_baseline_path, load_baseline,
     load_default_baseline, parse_baseline, ClassifiedDifference, DifferenceClass, DualRunReport,

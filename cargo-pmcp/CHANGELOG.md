@@ -5,6 +5,46 @@ All notable changes to the `cargo-pmcp` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.0] - 2026-12-23
+
+Check a server under both MCP protocol versions, 2025-11-25 and 2026-07-28.
+
+### Added
+
+- **`cargo pmcp test conformance --dual-run`.** Detects which protocol versions
+  the server serves. Against a server that serves both, it runs the suite once
+  per version and prints a comparison. Against a server that serves one, it runs
+  the suite once and says which. On its own the flag does not change the exit
+  code, which still reports the 2025-11-25 run. Streamable HTTP only: another
+  `--transport` is refused.
+- **`--fail-on-era-findings`**, with `--dual-run`. A failed 2026-07-28 test or an
+  unexpected difference between the versions fails the command. Use it in CI for
+  a server that must serve both.
+- **`cargo pmcp test check` reports the protocol versions served**, for example
+  `Protocol versions: MCP 2025-11-25 only`, and shows the builder call that makes
+  a server serve both. The line is informational and does not change the result
+  of the check. `--format json` output is unchanged.
+- A 2026-07-28 run now includes a CORS preflight check for the request headers
+  that version adds (`mcp-protocol-version`, `mcp-method`, `mcp-name`). Run it
+  against the public host name of a deployed server: a gateway or proxy in front
+  of the server is what answers the preflight. A missing header is a warning, or
+  a failure with `--strict`.
+
+### Changed
+
+- The help for `test conformance` no longer says it validates 2025-11-25 only,
+  and lists the `transport` domain.
+- Requires `mcp-tester` 0.9.2.
+
+### Fixed
+
+- **Scaffolded servers refused the 2026-07-28 request headers in a browser.** The
+  Lambda and Cloudflare Workers entry points written by `cargo pmcp deploy init`
+  answer the CORS preflight themselves, and did not allow `mcp-protocol-version`,
+  `mcp-method`, `mcp-name` or `mcp-session-id`. New projects allow them. An
+  existing project keeps its generated file: add the headers to its
+  `access-control-allow-headers` value by hand.
+
 ## [0.32.0] - 2026-12-22
 
 One way to say which environment a command uses, with a separate login for each.

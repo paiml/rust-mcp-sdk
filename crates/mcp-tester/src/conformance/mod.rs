@@ -45,6 +45,15 @@ impl ConformanceDomain {
             _ => None,
         }
     }
+
+    /// Parse a `--domain` list. A name [`Self::from_str_loose`] does not know
+    /// is dropped.
+    pub fn parse_list(names: &[String]) -> Vec<Self> {
+        names
+            .iter()
+            .filter_map(|name| Self::from_str_loose(name))
+            .collect()
+    }
 }
 
 /// Check if a server advertises a capability. Returns `Some(skip_result)` if

@@ -386,6 +386,34 @@ pub struct DualRunReport {
 }
 
 impl DualRunReport {
+    /// Write the v2 suite's tests with `status` as a titled section, each with
+    /// the text `reason` picks. Writes nothing when there are none.
+    fn write_v2_section<W: Write>(
+        &self,
+        w: &mut W,
+        title: &str,
+        status: &TestStatus,
+        reason: fn(&TestResult) -> Option<&str>,
+    ) -> std::io::Result<()> {
+        let tests: Vec<&TestResult> = self
+            .v2_report
+            .tests
+            .iter()
+            .filter(|t| t.status == *status)
+            .collect();
+        if tests.is_empty() {
+            return Ok(());
+        }
+        writeln!(w, "{title} ({})", tests.len())?;
+        for test in tests {
+            writeln!(w, "  {} [{:?}]", test.name, test.category)?;
+            if let Some(reason) = reason(test) {
+                writeln!(w, "      {reason}")?;
+            }
+        }
+        writeln!(w)
+    }
+
     /// Rows that are findings (UNEXPECTED or MISSING).
     pub fn findings(&self) -> Vec<&ClassifiedDifference> {
         self.differences
@@ -444,22 +472,15 @@ impl DualRunReport {
         // never shown, so `v2 suite : N tests, 1 failed` was the entire signal a
         // user got. A count without an identity cannot be acted on; a real
         // deployed server is what exposed it.
-        let v2_failures: Vec<&TestResult> = self
-            .v2_report
-            .tests
-            .iter()
-            .filter(|t| t.status == TestStatus::Failed)
-            .collect();
-        if !v2_failures.is_empty() {
-            writeln!(w, "V2 SUITE FAILURES ({})", v2_failures.len())?;
-            for test in v2_failures {
-                writeln!(w, "  {} [{:?}]", test.name, test.category)?;
-                if let Some(error) = &test.error {
-                    writeln!(w, "      {error}")?;
-                }
-            }
-            writeln!(w)?;
-        }
+        self.write_v2_section(w, "V2 SUITE FAILURES", &TestStatus::Failed, |t| {
+            t.error.as_deref()
+        })?;
+        // The v2 suite's WARNINGS, for the same reason: no other outlet. A
+        // warning here is typically something in FRONT of the server, such as a
+        // gateway whose CORS answer omits the 2026-07-28 request headers.
+        self.write_v2_section(w, "V2 SUITE WARNINGS", &TestStatus::Warning, |t| {
+            t.details.as_deref()
+        })?;
 
         for class in [
             DifferenceClass::Unexpected,
@@ -935,6 +956,60 @@ mod comparison {
             !text.contains("Tools: list returns valid ToolInfo"),
             "only FAILURES belong in this section; a passing v2 test would bury \
              the signal:\n{text}"
+        );
+    }
+
+    /// A v2 WARNING has the same problem a v2 failure had: the v2 report is not
+    /// the one the command returns, so nothing else prints it. The CORS
+    /// preflight check for the 2026-07-28 headers reports a warning, and a
+    /// warning nobody can see cannot be acted on.
+    #[test]
+    fn a_v2_only_warning_is_named_in_the_render() {
+        use crate::report::TestCategory;
+        use std::time::Duration;
+
+        let mut v2_report = TestReport::new();
+        v2_report.add_test(TestResult::warning(
+            "Transport: OPTIONS /mcp allows the 2026-07-28 request headers",
+            TestCategory::Transport,
+            Duration::from_millis(4),
+            "status=204: Access-Control-Allow-Headers does not allow mcp-method, mcp-name.",
+        ));
+        v2_report.add_test(TestResult::passed(
+            "Tools: list returns valid ToolInfo",
+            TestCategory::Tools,
+            Duration::from_millis(3),
+            "Found 10 tools",
+        ));
+
+        let report = DualRunReport {
+            schema_version: 1,
+            era_support: "dual".into(),
+            v1_report: TestReport::new(),
+            v2_report,
+            v1_observations: EraObservations::default(),
+            v2_observations: EraObservations::default(),
+            differences: Vec::new(),
+            suspicion: None,
+            note: None,
+        };
+        let mut sink = Vec::<u8>::new();
+        report.print_to_writer(&mut sink).expect("render");
+        let text = String::from_utf8(sink).expect("utf8");
+
+        assert!(text.contains("V2 SUITE WARNINGS (1)"), "{text}");
+        assert!(
+            text.contains("OPTIONS /mcp allows the 2026-07-28 request headers"),
+            "the warning must be NAMED:\n{text}"
+        );
+        assert!(
+            text.contains("does not allow mcp-method, mcp-name"),
+            "the warning's detail must travel with the name:\n{text}"
+        );
+        assert!(!text.contains("V2 SUITE FAILURES"), "{text}");
+        assert!(
+            !text.contains("Tools: list returns valid ToolInfo"),
+            "{text}"
         );
     }
 

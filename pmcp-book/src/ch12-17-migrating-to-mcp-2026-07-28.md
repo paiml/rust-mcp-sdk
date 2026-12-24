@@ -307,6 +307,31 @@ policy, and `Client` remains a transport that does what it is told.
 For everything else about building agents as MCP clients, see
 [Chapter 12.15: Agents as MCP Clients](ch12-15-agents-as-mcp-clients.md).
 
+## Checking a server under both versions
+
+Once a server lists both versions, check it the way its clients will reach it:
+
+```bash
+cargo pmcp test check https://my-server.example/mcp
+cargo pmcp test conformance https://my-server.example/mcp --dual-run --fail-on-era-findings
+```
+
+`test check` reports which versions the endpoint serves, and for a v1-only
+server prints the builder call from [For servers](#for-servers).
+`test conformance --dual-run` runs the same suite once per version and compares
+what it observed against a baseline of the differences the two versions are
+supposed to have. On its own `--dual-run` only reports; with
+`--fail-on-era-findings` a failed v2 test or an unexpected difference fails the
+command, which is the form to use in CI.
+
+Run it against the **public** host name, not the process behind it. Everything
+between a client and your server has to carry v2 too: the `Mcp-Method` and
+`Mcp-Name` headers must arrive unchanged, a cache must not hand one version's
+answer to the other, and for browser clients the CORS preflight must allow the
+v2 headers. A gateway or proxy answers that preflight, not your server, which is
+why the v2 run includes a preflight check and why it only means something at
+the public address.
+
 ## Tasks on v2
 
 MCP Tasks changes shape on v2: task lifecycle moves off the v1 task methods and
