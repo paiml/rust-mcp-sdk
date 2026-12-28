@@ -73,7 +73,7 @@ toml = "1.0"
 swc_ecma_parser = { version = "47", optional = true }
 stacker = { version = "0.1", optional = true }
 swc_ecma_ast = { version = "30", optional = true }
-swc_ecma_visit = { version = "30", optional = true }
+swc_ecma_visit = { version = "31", optional = true }
 swc_common = { version = "27", optional = true }
 
 # SQL parsing (optional, for SQL Code Mode)
