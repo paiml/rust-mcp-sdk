@@ -295,7 +295,10 @@ fn build_router(state: Arc<AppState>, port: u16) -> Router {
         .route("/api/wasm/build", post(handlers::wasm::trigger_build))
         .route("/api/wasm/status", get(handlers::wasm::build_status))
         // API endpoints - OAuth
-        .route("/api/auth/token-exchange", post(handlers::auth::token_exchange))
+        .route(
+            "/api/auth/token-exchange",
+            post(handlers::auth::token_exchange),
+        )
         .route("/api/auth/callback", get(handlers::auth::callback))
         .route("/api/auth/status", get(handlers::auth::status))
         // WebSocket for live updates

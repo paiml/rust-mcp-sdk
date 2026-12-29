@@ -54,7 +54,7 @@ mod toolresult_properties {
     use super::*;
 
     proptest! {
-        /// Property: ToolResult serialization should be identical to CallToolResult
+        /// Property: `ToolResult` serialization should be identical to `CallToolResult`
         #[test]
         fn property_toolresult_callresult_serialization_equivalence(
             tool_result in toolresult_strategy()
@@ -74,7 +74,7 @@ mod toolresult_properties {
             prop_assert_eq!(tool_json, call_json);
         }
 
-        /// Property: ToolResult round-trip serialization preserves all data
+        /// Property: `ToolResult` round-trip serialization preserves all data
         #[test]
         fn property_toolresult_roundtrip_serialization(
             original in toolresult_strategy()
@@ -112,7 +112,7 @@ mod toolresult_properties {
             }
         }
 
-        /// Property: ToolResult with empty content should always be valid
+        /// Property: `ToolResult` with empty content should always be valid
         #[test]
         fn property_empty_toolresult_validity(
             is_error in any::<bool>()
@@ -137,7 +137,7 @@ mod toolresult_properties {
             prop_assert_eq!(deserialized.is_error, is_error);
         }
 
-        /// Property: ToolResult content length should be preserved through all operations
+        /// Property: `ToolResult` content length should be preserved through all operations
         #[test]
         fn property_content_length_preservation(
             tool_result in toolresult_strategy()
@@ -154,7 +154,7 @@ mod toolresult_properties {
             prop_assert_eq!(deserialized.content.len(), original_len);
         }
 
-        /// Property: ToolResult error flag consistency
+        /// Property: `ToolResult` error flag consistency
         #[test]
         fn property_error_flag_consistency(
             content in prop::collection::vec(content_strategy(), 0..3),
@@ -173,7 +173,7 @@ mod toolresult_properties {
             prop_assert_eq!(result.is_error, deserialized.is_error);
         }
 
-        /// Property: ToolResult content should preserve type information
+        /// Property: `ToolResult` content should preserve type information
         #[test]
         fn property_content_type_preservation(
             content in prop::collection::vec(content_strategy(), 0..3)
@@ -195,7 +195,7 @@ mod toolresult_properties {
             }
         }
 
-        /// Property: ToolResult type compatibility with functions expecting CallToolResult
+        /// Property: `ToolResult` type compatibility with functions expecting `CallToolResult`
         #[test]
         fn property_function_compatibility(
             tool_result in toolresult_strategy()
@@ -210,7 +210,7 @@ mod toolresult_properties {
             prop_assert_eq!(content_count, tool_result.content.len());
         }
 
-        /// Property: ToolResult Debug representation should be consistent
+        /// Property: `ToolResult` Debug representation should be consistent
         #[test]
         fn property_debug_representation(
             tool_result in toolresult_strategy()
@@ -234,7 +234,7 @@ mod toolresult_invariants {
     use super::*;
 
     proptest! {
-        /// Invariant: ToolResult and CallToolResult should have identical memory layouts
+        /// Invariant: `ToolResult` and `CallToolResult` should have identical memory layouts
         #[test]
         fn invariant_memory_layout_identical(
             tool_result in toolresult_strategy()

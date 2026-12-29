@@ -506,7 +506,7 @@ mod typed_helper_properties {
 
     proptest! {
         /// Delegation equivalence for `call_tool_typed` serialize path:
-        /// for any ProptestArgs, the `arguments` field on the captured
+        /// for any `ProptestArgs`, the `arguments` field on the captured
         /// tools/call JSONRPC request equals `serde_json::to_value(&args)`.
         #[test]
         fn prop_call_tool_typed_sends_expected_value(

@@ -79,9 +79,7 @@ async fn main() -> Result<(), pmcp::Error> {
         .tool_typed_sync("calculator", |args: CalculatorArgs, _extra| {
             // Perform validation
             if args.operation == Operation::Divide && args.b == 0.0 {
-                return Err(pmcp::Error::Validation(
-                    "Cannot divide by zero".to_string(),
-                ));
+                return Err(pmcp::Error::Validation("Cannot divide by zero".to_string()));
             }
 
             let result = match args.operation {

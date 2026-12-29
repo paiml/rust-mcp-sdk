@@ -209,29 +209,27 @@ fn main() {
     println!("✅ Success Case: Properly Validated Workflow");
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n");
 
-    let workflow_correct = SequentialWorkflow::new(
-        "correct_workflow",
-        "A properly constructed workflow",
-    )
-    .argument("topic", "The topic to write about", true)
-    .argument("style", "Writing style", false) // ✓ All args defined
-    .step(
-        WorkflowStep::new("create", ToolHandle::new("create_content"))
-            .arg("topic", prompt_arg("topic"))
-            .arg("style", prompt_arg("style"))
-            .bind("content"), // ✓ Output is bound
-    )
-    .step(
-        WorkflowStep::new("review", ToolHandle::new("review_content"))
-            .arg("text", from_step("content")) // ✓ References existing binding
-            .bind("review_result"), // ✓ Output is bound
-    )
-    .step(
-        WorkflowStep::new("publish", ToolHandle::new("publish_content"))
-            .arg("content", from_step("content")) // ✓ References existing binding
-            .arg("review", from_step("review_result")), // ✓ References existing binding
-                                                         // No .bind() is OK if output not needed
-    );
+    let workflow_correct =
+        SequentialWorkflow::new("correct_workflow", "A properly constructed workflow")
+            .argument("topic", "The topic to write about", true)
+            .argument("style", "Writing style", false) // ✓ All args defined
+            .step(
+                WorkflowStep::new("create", ToolHandle::new("create_content"))
+                    .arg("topic", prompt_arg("topic"))
+                    .arg("style", prompt_arg("style"))
+                    .bind("content"), // ✓ Output is bound
+            )
+            .step(
+                WorkflowStep::new("review", ToolHandle::new("review_content"))
+                    .arg("text", from_step("content")) // ✓ References existing binding
+                    .bind("review_result"), // ✓ Output is bound
+            )
+            .step(
+                WorkflowStep::new("publish", ToolHandle::new("publish_content"))
+                    .arg("content", from_step("content")) // ✓ References existing binding
+                    .arg("review", from_step("review_result")), // ✓ References existing binding
+                                                                // No .bind() is OK if output not needed
+            );
 
     println!("Code:");
     println!("  SequentialWorkflow::new(...)");

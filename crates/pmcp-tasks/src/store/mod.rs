@@ -5,8 +5,8 @@
 //! The task storage system has three layers:
 //!
 //! 1. **[`TaskStore`]** -- A type-erasure interface for use with
-//!    `Arc<dyn TaskStore>` in [`TaskContext`]
-//!    and [`TaskRouterImpl`].
+//!    `Arc<dyn TaskStore>` in [`TaskContext`](crate::TaskContext)
+//!    and [`TaskRouterImpl`](crate::TaskRouterImpl).
 //!
 //! 2. **[`GenericTaskStore<B>`](crate::store::generic::GenericTaskStore)** -- All domain
 //!    logic (state machine, owner isolation, variable merge, TTL, CAS-based
@@ -20,9 +20,9 @@
 //!
 //! # Backends
 //!
-//! - [`InMemoryBackend`] -- Thread-safe
+//! - [`InMemoryBackend`](memory::InMemoryBackend) -- Thread-safe
 //!   in-memory backend using `DashMap`. Used by
-//!   [`InMemoryTaskStore`].
+//!   [`InMemoryTaskStore`](memory::InMemoryTaskStore).
 //! - `DynamoDbBackend` -- DynamoDB backend for production AWS/Lambda
 //!   deployments. Available behind the `dynamodb` feature flag.
 //! - `RedisBackend` -- Redis backend for long-running server deployments.

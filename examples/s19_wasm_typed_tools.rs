@@ -121,154 +121,161 @@ mod wasm_example {
     /// Create a WASM server with typed tools
     pub fn create_typed_wasm_server() -> WasmMcpServer {
         WasmMcpServer::builder()
-        .name("wasm-typed-tools-example")
-        .version("1.0.0")
-        // Add a typed greeting tool
-        .tool_typed("greeting", |args: GreetingArgs| {
-            // Validate language
-            let valid_languages = ["en", "es", "fr", "de"];
-            if !valid_languages.contains(&args.language.as_str()) {
-                return Err(ValidationError::new(ValidationErrorCode::NotAllowed, "language")
-                    .expected(format!("One of: {:?}", valid_languages))
-                    .to_error());
-            }
-
-            // Generate greeting based on language
-            let greeting = match args.language.as_str() {
-                "en" => format!("Hello, {}!", args.name),
-                "es" => format!("¡Hola, {}!", args.name),
-                "fr" => format!("Bonjour, {} !", args.name),
-                "de" => format!("Hallo, {}!", args.name),
-                _ => format!("Hello, {}!", args.name),
-            };
-
-            let mut result = json!({
-                "greeting": greeting,
-                "language": args.language,
-            });
-
-            if args.include_time {
-                // In WASM, we might not have access to system time
-                // This is a placeholder
-                result["timestamp"] = json!("2024-01-01T00:00:00Z");
-            }
-
-            Ok(result)
-        })
-        // Add a text processing tool
-        .tool_typed("process_text", |args: TextProcessArgs| {
-            let mut text = args.text;
-
-            // Apply options
-            if args.options.trim {
-                text = text.trim().to_string();
-            }
-            if args.options.remove_punctuation {
-                text = text.chars()
-                    .filter(|c| !c.is_ascii_punctuation())
-                    .collect();
-            }
-
-            // Perform operation
-            let result = match args.operation {
-                TextOperation::Uppercase => json!({
-                    "result": text.to_uppercase(),
-                    "operation": "uppercase"
-                }),
-                TextOperation::Lowercase => json!({
-                    "result": text.to_lowercase(),
-                    "operation": "lowercase"
-                }),
-                TextOperation::Reverse => json!({
-                    "result": text.chars().rev().collect::<String>(),
-                    "operation": "reverse"
-                }),
-                TextOperation::WordCount => json!({
-                    "count": text.split_whitespace().count(),
-                    "operation": "word_count"
-                }),
-                TextOperation::CharCount => json!({
-                    "count": text.chars().count(),
-                    "operation": "char_count"
-                }),
-            };
-
-            Ok(result)
-        })
-        // Add a validation demonstration tool
-        .tool_typed("validate_input", |args: ValidationDemoArgs| {
-            let mut result = ValidationDemoResult {
-                valid: true,
-                email_valid: true,
-                url_valid: true,
-                age_valid: true,
-                username_valid: true,
-                message: String::new(),
-            };
-
-            // Validate email
-            if let Err(e) = validation::validate_email("email", &args.email) {
-                result.email_valid = false;
-                result.valid = false;
-                result.message.push_str(&format!("Email invalid: {}. ", e));
-            }
-
-            // Validate URL
-            if let Err(e) = validation::validate_url("url", &args.url) {
-                result.url_valid = false;
-                result.valid = false;
-                result.message.push_str(&format!("URL invalid: {}. ", e));
-            }
-
-            // Validate age range
-            if let Err(e) = validation::validate_range("age", args.age, 18, 120) {
-                result.age_valid = false;
-                result.valid = false;
-                result.message.push_str(&format!("Age invalid: {}. ", e));
-            }
-
-            // Validate username length
-            if let Err(e) = validation::validate_length("username", &args.username, Some(3), Some(20)) {
-                result.username_valid = false;
-                result.valid = false;
-                result.message.push_str(&format!("Username invalid: {}. ", e));
-            }
-
-            if result.valid {
-                result.message = "All inputs are valid!".to_string();
-            }
-
-            serde_json::to_value(result)
-                .map_err(|e| pmcp::Error::Internal(format!("Serialization error: {}", e)))
-        })
-        // Add a simple calculator tool
-        .tool_typed_simple("calculator", |args: CalculatorArgs| {
-            let result = match args.operation.as_str() {
-                "add" => args.a + args.b,
-                "subtract" => args.a - args.b,
-                "multiply" => args.a * args.b,
-                "divide" => {
-                    if args.b == 0.0 {
-                        return Err(ValidationError::new(ValidationErrorCode::OutOfRange, "b")
-                            .message("Cannot divide by zero")
-                            .to_error());
-                    }
-                    args.a / args.b
+            .name("wasm-typed-tools-example")
+            .version("1.0.0")
+            // Add a typed greeting tool
+            .tool_typed("greeting", |args: GreetingArgs| {
+                // Validate language
+                let valid_languages = ["en", "es", "fr", "de"];
+                if !valid_languages.contains(&args.language.as_str()) {
+                    return Err(
+                        ValidationError::new(ValidationErrorCode::NotAllowed, "language")
+                            .expected(format!("One of: {:?}", valid_languages))
+                            .to_error(),
+                    );
                 }
-                _ => {
-                    return Err(ValidationError::new(ValidationErrorCode::NotAllowed, "operation")
+
+                // Generate greeting based on language
+                let greeting = match args.language.as_str() {
+                    "en" => format!("Hello, {}!", args.name),
+                    "es" => format!("¡Hola, {}!", args.name),
+                    "fr" => format!("Bonjour, {} !", args.name),
+                    "de" => format!("Hallo, {}!", args.name),
+                    _ => format!("Hello, {}!", args.name),
+                };
+
+                let mut result = json!({
+                    "greeting": greeting,
+                    "language": args.language,
+                });
+
+                if args.include_time {
+                    // In WASM, we might not have access to system time
+                    // This is a placeholder
+                    result["timestamp"] = json!("2024-01-01T00:00:00Z");
+                }
+
+                Ok(result)
+            })
+            // Add a text processing tool
+            .tool_typed("process_text", |args: TextProcessArgs| {
+                let mut text = args.text;
+
+                // Apply options
+                if args.options.trim {
+                    text = text.trim().to_string();
+                }
+                if args.options.remove_punctuation {
+                    text = text.chars().filter(|c| !c.is_ascii_punctuation()).collect();
+                }
+
+                // Perform operation
+                let result = match args.operation {
+                    TextOperation::Uppercase => json!({
+                        "result": text.to_uppercase(),
+                        "operation": "uppercase"
+                    }),
+                    TextOperation::Lowercase => json!({
+                        "result": text.to_lowercase(),
+                        "operation": "lowercase"
+                    }),
+                    TextOperation::Reverse => json!({
+                        "result": text.chars().rev().collect::<String>(),
+                        "operation": "reverse"
+                    }),
+                    TextOperation::WordCount => json!({
+                        "count": text.split_whitespace().count(),
+                        "operation": "word_count"
+                    }),
+                    TextOperation::CharCount => json!({
+                        "count": text.chars().count(),
+                        "operation": "char_count"
+                    }),
+                };
+
+                Ok(result)
+            })
+            // Add a validation demonstration tool
+            .tool_typed("validate_input", |args: ValidationDemoArgs| {
+                let mut result = ValidationDemoResult {
+                    valid: true,
+                    email_valid: true,
+                    url_valid: true,
+                    age_valid: true,
+                    username_valid: true,
+                    message: String::new(),
+                };
+
+                // Validate email
+                if let Err(e) = validation::validate_email("email", &args.email) {
+                    result.email_valid = false;
+                    result.valid = false;
+                    result.message.push_str(&format!("Email invalid: {}. ", e));
+                }
+
+                // Validate URL
+                if let Err(e) = validation::validate_url("url", &args.url) {
+                    result.url_valid = false;
+                    result.valid = false;
+                    result.message.push_str(&format!("URL invalid: {}. ", e));
+                }
+
+                // Validate age range
+                if let Err(e) = validation::validate_range("age", args.age, 18, 120) {
+                    result.age_valid = false;
+                    result.valid = false;
+                    result.message.push_str(&format!("Age invalid: {}. ", e));
+                }
+
+                // Validate username length
+                if let Err(e) =
+                    validation::validate_length("username", &args.username, Some(3), Some(20))
+                {
+                    result.username_valid = false;
+                    result.valid = false;
+                    result
+                        .message
+                        .push_str(&format!("Username invalid: {}. ", e));
+                }
+
+                if result.valid {
+                    result.message = "All inputs are valid!".to_string();
+                }
+
+                serde_json::to_value(result)
+                    .map_err(|e| pmcp::Error::Internal(format!("Serialization error: {}", e)))
+            })
+            // Add a simple calculator tool
+            .tool_typed_simple("calculator", |args: CalculatorArgs| {
+                let result = match args.operation.as_str() {
+                    "add" => args.a + args.b,
+                    "subtract" => args.a - args.b,
+                    "multiply" => args.a * args.b,
+                    "divide" => {
+                        if args.b == 0.0 {
+                            return Err(ValidationError::new(ValidationErrorCode::OutOfRange, "b")
+                                .message("Cannot divide by zero")
+                                .to_error());
+                        }
+                        args.a / args.b
+                    },
+                    _ => {
+                        return Err(ValidationError::new(
+                            ValidationErrorCode::NotAllowed,
+                            "operation",
+                        )
                         .expected("add, subtract, multiply, or divide")
                         .to_error());
-                }
-            };
+                    },
+                };
 
-            Ok(CalculatorArgs {
-                a: result,
-                b: 0.0,
-                operation: "result".to_string(),
+                Ok(CalculatorArgs {
+                    a: result,
+                    b: 0.0,
+                    operation: "result".to_string(),
+                })
             })
-        })
-        .build()
+            .build()
     }
 
     #[derive(Debug, Deserialize, Serialize, JsonSchema)]

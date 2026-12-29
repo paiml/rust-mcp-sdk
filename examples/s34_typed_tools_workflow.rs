@@ -154,30 +154,30 @@ fn create_code_review_workflow() -> SequentialWorkflow {
     )
     .argument("code", "Source code to review", true)
     .argument("language", "Programming language (default: rust)", false)
-
     // Step 1: Analyze code (server executes this tool)
     .step(
         WorkflowStep::new("analyze", ToolHandle::new("analyze_code"))
             .arg("code", prompt_arg("code"))
             .arg("language", prompt_arg("language"))
             .arg("depth", constant(json!(2)))
-            .bind("analysis_result"),  // ← Server stores result
+            .bind("analysis_result"), // ← Server stores result
     )
-
     // Step 2: Review code (uses analysis result from step 1)
     .step(
         WorkflowStep::new("review", ToolHandle::new("review_code"))
-            .arg("analysis", field("analysis_result", "analysis_summary"))  // ← Extract field
-            .arg("focus", constant(json!(["security", "performance", "maintainability"])))
-            .bind("review_result"),  // ← Server stores result
+            .arg("analysis", field("analysis_result", "analysis_summary")) // ← Extract field
+            .arg(
+                "focus",
+                constant(json!(["security", "performance", "maintainability"])),
+            )
+            .bind("review_result"), // ← Server stores result
     )
-
     // Step 3: Format code (uses results from both previous steps)
     .step(
         WorkflowStep::new("format", ToolHandle::new("format_code"))
             .arg("code", prompt_arg("code"))
-            .arg("issues", field("review_result", "recommendations"))  // ← Extract field
-            .bind("formatted_result"),  // ← Server stores final result
+            .arg("issues", field("review_result", "recommendations")) // ← Extract field
+            .bind("formatted_result"), // ← Server stores final result
     )
 }
 

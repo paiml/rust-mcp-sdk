@@ -189,10 +189,10 @@ fn main() {
             .argument("third", "Third arg", true)
             .step(
                 WorkflowStep::new("test_order", ToolHandle::new("processor"))
-            .arg("z_param", prompt_arg("first")) // Added third
-            .arg("a_param", prompt_arg("second")) // Added first
-            .arg("m_param", prompt_arg("third")) // Added second
-            .bind("result"),
+                    .arg("z_param", prompt_arg("first")) // Added third
+                    .arg("a_param", prompt_arg("second")) // Added first
+                    .arg("m_param", prompt_arg("third")) // Added second
+                    .bind("result"),
             );
 
     println!("🔑 Key Feature: Arguments preserve insertion order\n");
@@ -343,18 +343,18 @@ fn main() {
             )
             .step(
                 WorkflowStep::new("analyze", ToolHandle::new("analyzer"))
-            .arg("input", from_step("data")) // ← Uses "data"
-            .bind("analysis"),
+                    .arg("input", from_step("data")) // ← Uses "data"
+                    .bind("analysis"),
             )
             .step(
                 WorkflowStep::new("summarize", ToolHandle::new("summarizer"))
-            .arg("input", from_step("data")) // ← Also uses "data"
-            .bind("summary"),
+                    .arg("input", from_step("data")) // ← Also uses "data"
+                    .bind("summary"),
             )
             .step(
                 WorkflowStep::new("validate", ToolHandle::new("validator"))
-            .arg("input", from_step("data")) // ← Also uses "data"
-            .bind("validation"),
+                    .arg("input", from_step("data")) // ← Also uses "data"
+                    .bind("validation"),
             );
 
     println!("Pattern: Fan-out - one output feeds multiple steps\n");

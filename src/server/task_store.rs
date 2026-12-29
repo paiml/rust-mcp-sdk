@@ -29,7 +29,7 @@
 //! The clean, correct-by-construction pattern (Phase 101) is: register a
 //! task-capable tool (a [`TypedTool`](crate::server::typed_tool::TypedTool)
 //! marked [`with_task_support(TaskSupport::Required)`](crate::types::ToolExecution::with_task_support))
-//! plus a [`TaskStore`](crate::server::task_store::TaskStore) on
+//! plus a [`TaskStore`] on
 //! [`ServerCoreBuilder`](crate::server::builder::ServerCoreBuilder),
 //! then let the SDK serve the `tasks/*` surface typed. You never hand-write any
 //! `tasks/*` wire JSON — the SDK serializes from the typed structs — and the
@@ -83,7 +83,7 @@
 //! [`ServerCoreBuilder`](crate::server::builder::ServerCoreBuilder) /
 //! [`ServerCore`](crate::server::core::ServerCore); the high-level
 //! `pmcp::Server` (and `StreamableHttpServer`) does not yet carry a
-//! [`TaskStore`](crate::server::task_store::TaskStore). See
+//! [`TaskStore`]. See
 //! `examples/s45_tool_as_task_lifecycle.rs` for the full **v1** client
 //! round-trip (`initialize → call(task) → tasks/get poll → tasks/result`). The
 //! **v2** equivalent is the paired `examples/s50_v2_tasks_server.rs` +

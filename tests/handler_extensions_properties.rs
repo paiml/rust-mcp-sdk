@@ -28,7 +28,7 @@ proptest! {
         prop_assert_eq!(extra.extensions().get::<u64>(), Some(&v2));
     }
 
-    /// 70-01-04: extra.clone() preserves extensions key set.
+    /// 70-01-04: `extra.clone()` preserves extensions key set.
     #[test]
     fn prop_extra_clone_preserves_extensions(value in ".{1,64}") {
         let mut extra = RequestHandlerExtra::default();
