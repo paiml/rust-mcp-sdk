@@ -260,6 +260,17 @@ don't yet speak SEP-2640 — the two surfaces are byte-equal by construction.
 cargo run --example s44_server_skills --features skills,full
 ```
 
+### Glances (Phone Widgets)
+
+**s64_glance_server** — Two glances, a per-user listening queue and a status
+board, offered with `.glance(..)`. The example reads them the way a phone
+widget does (one MCP 2026-07-28 request, no `initialize`) and prints what each
+of the six widget sizes shows. Add `-- --serve 127.0.0.1:8791` to keep it
+listening, then check it with `cargo pmcp test glance http://127.0.0.1:8791/ --api-key alice`.
+```bash
+cargo run --example s64_glance_server --features glance,streamable-http,http-client
+```
+
 ### Client Host Surface (Sampling / Elicitation / Roots)
 
 **s49_sampling_host** — A sampling **host**: a `Client` that ANSWERS an inbound

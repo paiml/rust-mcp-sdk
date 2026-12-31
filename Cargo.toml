@@ -1,6 +1,6 @@
 [package]
 name = "pmcp"
-version = "2.27.4"
+version = "2.28.0"
 edition = "2021"
 authors = ["PAIML Team"]
 description = "High-quality Rust SDK for Model Context Protocol (MCP) with full TypeScript SDK compatibility"
@@ -317,7 +317,7 @@ pmcp-agent = { path = "crates/pmcp-agent", features = ["url-connector"] }  # For
 
 [features]
 default = ["logging", "v1-compat"]
-full = ["websocket", "http", "streamable-http", "sse", "validation", "resource-watcher", "rayon", "schema-generation", "jwt-auth", "composition", "mcp-apps", "http-client", "logging", "macros", "testing", "v1-compat"]
+full = ["websocket", "http", "streamable-http", "sse", "validation", "resource-watcher", "rayon", "schema-generation", "jwt-auth", "composition", "mcp-apps", "http-client", "logging", "macros", "testing", "v1-compat", "glance"]
 # The SMPL-01 severance PROOF set: exactly what `full` has, EXCEPT `v1-compat`.
 #
 # `--no-default-features` alone proves nothing here, because `default = ["logging"]`
@@ -332,7 +332,7 @@ full = ["websocket", "http", "streamable-http", "sse", "validation", "resource-w
 # An inverted `v2-only` feature was REJECTED (D-02): cargo features are additive
 # and cannot be subtracted, so any crate anywhere in the dependency graph enabling
 # a negative feature would silently strip v1 for every other consumer.
-full-v2 = ["websocket", "http", "streamable-http", "sse", "validation", "resource-watcher", "rayon", "schema-generation", "jwt-auth", "composition", "mcp-apps", "http-client", "logging", "macros", "testing"]
+full-v2 = ["websocket", "http", "streamable-http", "sse", "validation", "resource-watcher", "rayon", "schema-generation", "jwt-auth", "composition", "mcp-apps", "http-client", "logging", "macros", "testing", "glance"]
 # MCP 2025-11-25 compatibility layer: the initialize/session lifecycle and SSE
 # resumability (`Last-Event-ID` + event store). SSE framing/parsing itself is
 # SHARED with v2 and is deliberately NOT gated.
@@ -347,6 +347,10 @@ v1-compat = []
 composition = ["streamable-http"]
 # MCP Apps Extension - Interactive UI support for ChatGPT Apps, MCP-UI, and standard MCP hosts
 mcp-apps = []
+# Glances: small server-written summaries a phone shows as widgets, served as
+# `glance://` resources. See `src/server/glance/mod.rs` and
+# `docs/glance/contract-v1.md`. Key names are provisional (`io.pmcp/`).
+glance = []
 # SEP-2640 Skills support — Agent Skills as `ResourceHandler`-served resources
 # plus a parallel prompt fallback. See `src/server/skills/mod.rs` (gated module).
 # Opt-in: NOT in `default`, NOT in `full`. Plan 80-02 fills the module.
@@ -944,6 +948,11 @@ path = "examples/s55_handler_logging.rs"
 name = "s56_graceful_shutdown"
 path = "examples/s56_graceful_shutdown.rs"
 required-features = ["full"]
+
+[[example]]
+name = "s64_glance_server"
+path = "examples/s64_glance_server.rs"
+required-features = ["glance", "streamable-http", "http-client"]
 
 [[bench]]
 name = "comprehensive_benchmarks"

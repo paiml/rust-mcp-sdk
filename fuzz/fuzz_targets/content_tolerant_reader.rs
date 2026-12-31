@@ -116,7 +116,10 @@ fn assert_shapes_converge(input: &Value) {
     let nested_out = to_value(&from_nested).expect("Content always serializes");
 
     assert!(
-        flat_out.get("resource").and_then(Value::as_object).is_some(),
+        flat_out
+            .get("resource")
+            .and_then(Value::as_object)
+            .is_some(),
         "INVARIANT 3 (FLAT ACCEPTANCE) violated: a flat input must be re-emitted NESTED, \
          with the contents under a `resource` object. Emitted: {flat_out}"
     );

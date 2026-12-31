@@ -205,6 +205,11 @@ pub mod mcp_apps;
 #[cfg(all(feature = "skills", not(target_arch = "wasm32")))]
 pub mod skills;
 
+/// Glances: small server-written summaries a phone shows as widgets, served
+/// as `glance://` resources.
+#[cfg(all(feature = "glance", not(target_arch = "wasm32")))]
+pub mod glance;
+
 /// Re-export the public Skills DX types so callers can `use
 /// pmcp::server::{Skill, SkillReference, Skills}` without descending
 /// into the `skills::` submodule path. The canonical path remains
@@ -2526,6 +2531,10 @@ impl Server {
             );
         }
 
+        // `resources/read` keeps the code and data of a handler's protocol
+        // error; see `core::read_resource_error_response` for why only it does.
+        let read_era = matches!(request, ClientRequest::ReadResource(_))
+            .then(|| protocol_context.as_ref().map(|ctx| ctx.era));
         let result = self
             .process_client_request(
                 id.clone(),
@@ -2535,7 +2544,12 @@ impl Server {
                 dispatch_claim,
             )
             .await;
-        Self::create_response(id, result)
+        match (read_era, result) {
+            (Some(era), Err(error)) => {
+                crate::server::core::read_resource_error_response(id, error, era)
+            },
+            (_, result) => Self::create_response(id, result),
+        }
     }
 
     /// Process a client request and return the result.
@@ -3706,6 +3720,10 @@ pub struct ServerBuilder {
     /// `.skill(...)` / `.skills(...)` calls never produce nested wrappers.
     #[cfg(feature = "skills")]
     pending_skills: Option<skills::Skills>,
+    /// Glances registered with `.glance(..)` / `.glances(..)`, put in front of
+    /// the other resources once, at `.build()`.
+    #[cfg(feature = "glance")]
+    pending_glances: glance::Glances,
     /// Whether workflows registered from here on get the D-04a projected-skill
     /// prepend as prompt message `[0]`, set via
     /// [`Self::with_workflow_skill_prepend`].
@@ -3824,6 +3842,8 @@ impl ServerBuilder {
             icons: None,
             #[cfg(feature = "skills")]
             pending_skills: None,
+            #[cfg(feature = "glance")]
+            pending_glances: glance::Glances::new(),
             prepend_projected_skill: false,
             #[cfg(not(target_arch = "wasm32"))]
             task_router: None,
@@ -4972,6 +4992,47 @@ impl ServerBuilder {
             });
         }
 
+        self
+    }
+
+    /// Offer a glance: a small summary a phone shows as a widget.
+    ///
+    /// The server answers `resources/list` and `resources/read` for it. Its
+    /// entry is listed ahead of the resources of a handler set with
+    /// [`Self::resources`], which keeps working beside it. See
+    /// [`glance`](crate::server::glance) for the contract.
+    ///
+    /// A name, title or size list that breaks the contract, or a name used
+    /// twice, is an error from [`Self::build`].
+    ///
+    /// ```rust,no_run
+    /// use pmcp::server::glance::{Glance, GlanceDescriptor, Headline};
+    /// use pmcp::Server;
+    ///
+    /// # fn main() -> pmcp::Result<()> {
+    /// let server = Server::builder()
+    ///     .name("env")
+    ///     .version("1.0.0")
+    ///     .glance(Glance::new("health", "Environment health", |_extra| async {
+    ///         Ok(GlanceDescriptor::new("Environment health")
+    ///             .headline(Headline::new("2").label("to watch")))
+    ///     }))
+    ///     .build()?;
+    /// # let _ = server;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(feature = "glance")]
+    #[must_use]
+    pub fn glance(self, glance: glance::Glance) -> Self {
+        self.glances(glance::Glances::new().add(glance))
+    }
+
+    /// Offer several glances. See [`Self::glance`].
+    #[cfg(feature = "glance")]
+    #[must_use]
+    pub fn glances(mut self, glances: glance::Glances) -> Self {
+        self.pending_glances = std::mem::take(&mut self.pending_glances).merge(glances);
         self
     }
 
@@ -6183,6 +6244,15 @@ impl ServerBuilder {
         ) = builder::finalize_skills_resources(self.pending_skills, self.resources);
         #[cfg(not(feature = "skills"))]
         let final_resources = self.resources;
+        // Glances go in front of every other resource. The capability is set
+        // here, not in `.glance(..)`, because `.capabilities(..)` replaces the
+        // whole value and may run after it.
+        #[cfg(feature = "glance")]
+        let final_resources = glance::finalize_glance_resources(
+            self.pending_glances,
+            final_resources,
+            &mut self.capabilities,
+        )?;
 
         // HTTP-04: advertising ANY subscription-delivered capability opts this
         // server into serving `subscriptions/listen`, whose registry is

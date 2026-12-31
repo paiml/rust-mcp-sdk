@@ -498,6 +498,14 @@ async fn probe_and_print_resources(tester: &mut ServerTester, verbose: bool) {
             let count = resources_result.resources.len();
             if count > 0 {
                 println!("   {} {} resources available", "✓".green(), count);
+                let glances = mcp_tester::GlanceValidator::glances(&resources_result.resources);
+                if !glances.is_empty() {
+                    println!(
+                        "   {} {} of them are glances (phone widgets); check them with `cargo pmcp test glance <url>`",
+                        "i".bright_cyan(),
+                        glances.len()
+                    );
+                }
                 if verbose {
                     for resource in &resources_result.resources {
                         println!(

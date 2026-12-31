@@ -68,7 +68,7 @@ default-features = false
 # time off a nightly-only scheduled workflow that nobody waits on. The four
 # features above already sit under exactly this arrangement, each with its own
 # justification comment; `skills` joins them the same way.
-features = ["oauth", "streamable-http", "fuzzing", "validation", "skills"]
+features = ["oauth", "streamable-http", "fuzzing", "validation", "skills", "glance"]
 
 [dependencies.pmcp-code-mode]
 path = "../crates/pmcp-code-mode"
@@ -454,6 +454,20 @@ bench = false
 [[bin]]
 name = "visual_scenario_parser"
 path = "fuzz_targets/visual_scenario_parser.rs"
+test = false
+doc = false
+bench = false
+
+# The glance descriptor checker and per-size plan (`src/server/glance/`).
+# `mcp-tester` runs the checker on whatever a server under test returns, so its
+# input is untrusted. Driven through the public API; needs the `glance` feature
+# in the shared `[dependencies.pmcp]` list above and no dependency of its own.
+# In `.github/workflows/fuzz.yml`'s matrix, so it runs on the daily schedule;
+# `tests/glance_conformance.rs::the_fuzz_target_is_registered_and_scheduled`
+# fails if this stanza, the source file, or that matrix row goes missing.
+[[bin]]
+name = "fuzz_glance_descriptor"
+path = "fuzz_targets/fuzz_glance_descriptor.rs"
 test = false
 doc = false
 bench = false

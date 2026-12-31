@@ -255,7 +255,10 @@ fn read_constraint(doc: &Value) -> Option<u8> {
 /// Which envelope the document asks for.
 fn read_envelope(doc: &Value) -> u8 {
     let has_pattern_props = doc.get("patternProperties").is_some();
-    let closed = matches!(doc.get("additionalProperties"), Some(Value::Bool(false)) | None);
+    let closed = matches!(
+        doc.get("additionalProperties"),
+        Some(Value::Bool(false)) | None
+    );
     match (has_pattern_props, closed) {
         (true, true) => 2,
         (true, false) => 3,
@@ -321,10 +324,16 @@ fn project_schema(k: &Knobs) -> Value {
     schema.insert("required".to_string(), json!(required));
     match k.envelope {
         1 => {
-            schema.insert("additionalProperties".to_string(), json!({"type":"integer"}));
+            schema.insert(
+                "additionalProperties".to_string(),
+                json!({"type":"integer"}),
+            );
         },
         2 => {
-            schema.insert("patternProperties".to_string(), json!({"^p": {"type":"integer"}}));
+            schema.insert(
+                "patternProperties".to_string(),
+                json!({"^p": {"type":"integer"}}),
+            );
             schema.insert("additionalProperties".to_string(), json!(false));
         },
         3 => {

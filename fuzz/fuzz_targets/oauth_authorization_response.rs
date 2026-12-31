@@ -196,7 +196,9 @@ fn check_discovery_candidates(issuer: &str) {
         .first()
         .expect("non-emptiness asserted immediately above");
     assert!(
-        first.path().starts_with("/.well-known/oauth-authorization-server"),
+        first
+            .path()
+            .starts_with("/.well-known/oauth-authorization-server"),
         "the first candidate is `{}`, not RFC 8414 §3.1's inserted form",
         first.as_str()
     );

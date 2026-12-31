@@ -1,0 +1,7908 @@
+{
+ "contract": 1,
+ "revision": 2,
+ "limits": {
+  "bytes": 4096,
+  "title": 28,
+  "headlineValue": 9,
+  "text": 60,
+  "rows": 6,
+  "series": 48,
+  "images": 4,
+  "unit": 6,
+  "deltaText": 10,
+  "gaugeLabel": 8,
+  "rowValue": 10,
+  "inline": 40,
+  "prompt": 240,
+  "mention": 40
+ },
+ "sizes": [
+  "small",
+  "medium",
+  "large",
+  "lockRectangular",
+  "lockCircular",
+  "lockInline"
+ ],
+ "plans": [
+  {
+   "name": "podcast",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "Listening queue",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002",
+    "headline": {
+     "value": "24",
+     "unit": "min",
+     "label": "1 episode saved"
+    },
+    "rows": [
+     {
+      "title": "Teaching Yourself to Code: A Student Led Conversation on Tools!",
+      "subtitle": "Study Hall by the Example School of Design",
+      "value": "24 min",
+      "image": "https://images.example.com/art/0123456789abcdef0123456789abcdef.jpg",
+      "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption",
+     "asOf"
+    ],
+    "title": "Listening queue",
+    "asOf": "2026-12-29T16:20:00Z",
+    "headlineValue": "24",
+    "headlineUnit": "min",
+    "headlineLabel": "1 episode saved",
+    "caption": "Teaching Yourself to Code: A Student Led Conversation on To…",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "podcast",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "Listening queue",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002",
+    "headline": {
+     "value": "24",
+     "unit": "min",
+     "label": "1 episode saved"
+    },
+    "rows": [
+     {
+      "title": "Teaching Yourself to Code: A Student Led Conversation on Tools!",
+      "subtitle": "Study Hall by the Example School of Design",
+      "value": "24 min",
+      "image": "https://images.example.com/art/0123456789abcdef0123456789abcdef.jpg",
+      "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "rows",
+     "asOf"
+    ],
+    "title": "Listening queue",
+    "asOf": "2026-12-29T16:20:00Z",
+    "headlineValue": "24",
+    "headlineUnit": "min",
+    "headlineLabel": "1 episode saved",
+    "imagesFetched": 1,
+    "rowTitles": [
+     "Teaching Yourself to Code: A Student Led Conversation on To…"
+    ],
+    "rowSubtitles": [
+     "Study Hall by the Example School of Design"
+    ],
+    "rowValues": [
+     "24 min"
+    ]
+   }
+  },
+  {
+   "name": "podcast",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "Listening queue",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002",
+    "headline": {
+     "value": "24",
+     "unit": "min",
+     "label": "1 episode saved"
+    },
+    "rows": [
+     {
+      "title": "Teaching Yourself to Code: A Student Led Conversation on Tools!",
+      "subtitle": "Study Hall by the Example School of Design",
+      "value": "24 min",
+      "image": "https://images.example.com/art/0123456789abcdef0123456789abcdef.jpg",
+      "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "rows",
+     "asOf"
+    ],
+    "title": "Listening queue",
+    "asOf": "2026-12-29T16:20:00Z",
+    "headlineValue": "24",
+    "headlineUnit": "min",
+    "headlineLabel": "1 episode saved",
+    "imagesFetched": 1,
+    "rowTitles": [
+     "Teaching Yourself to Code: A Student Led Conversation on To…"
+    ],
+    "rowSubtitles": [
+     "Study Hall by the Example School of Design"
+    ],
+    "rowValues": [
+     "24 min"
+    ]
+   }
+  },
+  {
+   "name": "podcast",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "Listening queue",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002",
+    "headline": {
+     "value": "24",
+     "unit": "min",
+     "label": "1 episode saved"
+    },
+    "rows": [
+     {
+      "title": "Teaching Yourself to Code: A Student Led Conversation on Tools!",
+      "subtitle": "Study Hall by the Example School of Design",
+      "value": "24 min",
+      "image": "https://images.example.com/art/0123456789abcdef0123456789abcdef.jpg",
+      "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption"
+    ],
+    "title": "Listening queue",
+    "headlineValue": "24",
+    "headlineUnit": "min",
+    "headlineLabel": "1 episode saved",
+    "caption": "1 episode saved",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "podcast",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "Listening queue",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002",
+    "headline": {
+     "value": "24",
+     "unit": "min",
+     "label": "1 episode saved"
+    },
+    "rows": [
+     {
+      "title": "Teaching Yourself to Code: A Student Led Conversation on Tools!",
+      "subtitle": "Study Hall by the Example School of Design",
+      "value": "24 min",
+      "image": "https://images.example.com/art/0123456789abcdef0123456789abcdef.jpg",
+      "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "Listening queue",
+    "headlineValue": "24",
+    "headlineUnit": "min",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "podcast",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "Listening queue",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002",
+    "headline": {
+     "value": "24",
+     "unit": "min",
+     "label": "1 episode saved"
+    },
+    "rows": [
+     {
+      "title": "Teaching Yourself to Code: A Student Led Conversation on Tools!",
+      "subtitle": "Study Hall by the Example School of Design",
+      "value": "24 min",
+      "image": "https://images.example.com/art/0123456789abcdef0123456789abcdef.jpg",
+      "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "Listening queue",
+    "inline": "Listening queue: 24 min",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "envHealth",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "dev environment",
+    "status": "problem",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "headline": {
+     "value": "4",
+     "label": "problems, 22 to watch"
+    },
+    "rows": [
+     {
+      "title": "agent:Reporter",
+      "subtitle": "15 of 15 runs failed in 24 h",
+      "status": "problem"
+     },
+     {
+      "title": "builder:alpha",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+     },
+     {
+      "title": "builder:beta",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+     },
+     {
+      "title": "server:timetable",
+      "subtitle": "Proxy probably timing out",
+      "status": "problem",
+      "value": "19 err"
+     },
+     {
+      "title": "server:ledger",
+      "subtitle": "32 errors in 408 requests",
+      "status": "watch"
+     },
+     {
+      "title": "server:notes",
+      "subtitle": "35 errors in 2618 requests",
+      "status": "watch"
+     }
+    ],
+    "footnote": "2 blind spots: agent runs, aliases"
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption",
+     "asOf"
+    ],
+    "title": "dev environment",
+    "asOf": "2026-12-29T16:20:00Z",
+    "headlineValue": "4",
+    "headlineLabel": "problems, 22 to watch",
+    "caption": "agent:Reporter",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "envHealth",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "dev environment",
+    "status": "problem",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "headline": {
+     "value": "4",
+     "label": "problems, 22 to watch"
+    },
+    "rows": [
+     {
+      "title": "agent:Reporter",
+      "subtitle": "15 of 15 runs failed in 24 h",
+      "status": "problem"
+     },
+     {
+      "title": "builder:alpha",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+     },
+     {
+      "title": "builder:beta",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+     },
+     {
+      "title": "server:timetable",
+      "subtitle": "Proxy probably timing out",
+      "status": "problem",
+      "value": "19 err"
+     },
+     {
+      "title": "server:ledger",
+      "subtitle": "32 errors in 408 requests",
+      "status": "watch"
+     },
+     {
+      "title": "server:notes",
+      "subtitle": "35 errors in 2618 requests",
+      "status": "watch"
+     }
+    ],
+    "footnote": "2 blind spots: agent runs, aliases"
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "rows",
+     "asOf"
+    ],
+    "title": "dev environment",
+    "asOf": "2026-12-29T16:20:00Z",
+    "headlineValue": "4",
+    "headlineLabel": "problems, 22 to watch",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "agent:Reporter",
+     "builder:alpha",
+     "builder:beta"
+    ],
+    "rowSubtitles": [
+     "15 of 15 runs failed in 24 h",
+     "Most recent build failed",
+     "Most recent build failed"
+    ],
+    "rowValues": [
+     null,
+     null,
+     null
+    ]
+   }
+  },
+  {
+   "name": "envHealth",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "dev environment",
+    "status": "problem",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "headline": {
+     "value": "4",
+     "label": "problems, 22 to watch"
+    },
+    "rows": [
+     {
+      "title": "agent:Reporter",
+      "subtitle": "15 of 15 runs failed in 24 h",
+      "status": "problem"
+     },
+     {
+      "title": "builder:alpha",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+     },
+     {
+      "title": "builder:beta",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+     },
+     {
+      "title": "server:timetable",
+      "subtitle": "Proxy probably timing out",
+      "status": "problem",
+      "value": "19 err"
+     },
+     {
+      "title": "server:ledger",
+      "subtitle": "32 errors in 408 requests",
+      "status": "watch"
+     },
+     {
+      "title": "server:notes",
+      "subtitle": "35 errors in 2618 requests",
+      "status": "watch"
+     }
+    ],
+    "footnote": "2 blind spots: agent runs, aliases"
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "rows",
+     "footnote",
+     "asOf"
+    ],
+    "title": "dev environment",
+    "asOf": "2026-12-29T16:20:00Z",
+    "headlineValue": "4",
+    "headlineLabel": "problems, 22 to watch",
+    "footnote": "2 blind spots: agent runs, aliases",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "agent:Reporter",
+     "builder:alpha",
+     "builder:beta",
+     "server:timetable",
+     "server:ledger",
+     "server:notes"
+    ],
+    "rowSubtitles": [
+     "15 of 15 runs failed in 24 h",
+     "Most recent build failed",
+     "Most recent build failed",
+     "Proxy probably timing out",
+     "32 errors in 408 requests",
+     "35 errors in 2618 requests"
+    ],
+    "rowValues": [
+     null,
+     null,
+     null,
+     "19 err",
+     null,
+     null
+    ]
+   }
+  },
+  {
+   "name": "envHealth",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "dev environment",
+    "status": "problem",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "headline": {
+     "value": "4",
+     "label": "problems, 22 to watch"
+    },
+    "rows": [
+     {
+      "title": "agent:Reporter",
+      "subtitle": "15 of 15 runs failed in 24 h",
+      "status": "problem"
+     },
+     {
+      "title": "builder:alpha",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+     },
+     {
+      "title": "builder:beta",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+     },
+     {
+      "title": "server:timetable",
+      "subtitle": "Proxy probably timing out",
+      "status": "problem",
+      "value": "19 err"
+     },
+     {
+      "title": "server:ledger",
+      "subtitle": "32 errors in 408 requests",
+      "status": "watch"
+     },
+     {
+      "title": "server:notes",
+      "subtitle": "35 errors in 2618 requests",
+      "status": "watch"
+     }
+    ],
+    "footnote": "2 blind spots: agent runs, aliases"
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption"
+    ],
+    "title": "dev environment",
+    "headlineValue": "4",
+    "headlineLabel": "problems, 22 to watch",
+    "caption": "problems, 22 to watch",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "envHealth",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "dev environment",
+    "status": "problem",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "headline": {
+     "value": "4",
+     "label": "problems, 22 to watch"
+    },
+    "rows": [
+     {
+      "title": "agent:Reporter",
+      "subtitle": "15 of 15 runs failed in 24 h",
+      "status": "problem"
+     },
+     {
+      "title": "builder:alpha",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+     },
+     {
+      "title": "builder:beta",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+     },
+     {
+      "title": "server:timetable",
+      "subtitle": "Proxy probably timing out",
+      "status": "problem",
+      "value": "19 err"
+     },
+     {
+      "title": "server:ledger",
+      "subtitle": "32 errors in 408 requests",
+      "status": "watch"
+     },
+     {
+      "title": "server:notes",
+      "subtitle": "35 errors in 2618 requests",
+      "status": "watch"
+     }
+    ],
+    "footnote": "2 blind spots: agent runs, aliases"
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "dev environment",
+    "headlineValue": "4",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "envHealth",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "dev environment",
+    "status": "problem",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "headline": {
+     "value": "4",
+     "label": "problems, 22 to watch"
+    },
+    "rows": [
+     {
+      "title": "agent:Reporter",
+      "subtitle": "15 of 15 runs failed in 24 h",
+      "status": "problem"
+     },
+     {
+      "title": "builder:alpha",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+     },
+     {
+      "title": "builder:beta",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+     },
+     {
+      "title": "server:timetable",
+      "subtitle": "Proxy probably timing out",
+      "status": "problem",
+      "value": "19 err"
+     },
+     {
+      "title": "server:ledger",
+      "subtitle": "32 errors in 408 requests",
+      "status": "watch"
+     },
+     {
+      "title": "server:notes",
+      "subtitle": "35 errors in 2618 requests",
+      "status": "watch"
+     }
+    ],
+    "footnote": "2 blind spots: agent runs, aliases"
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "dev environment",
+    "inline": "dev environment: 4",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "weather",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "gauge",
+     "asOf"
+    ],
+    "title": "Seattle",
+    "asOf": "2026-12-29T16:00:00Z",
+    "headlineValue": "7°",
+    "delta": "2° by 3 pm",
+    "gaugeValue": 0.8,
+    "gaugeLabel": "80%",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "weather",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "gauge",
+     "rows",
+     "asOf"
+    ],
+    "title": "Seattle",
+    "asOf": "2026-12-29T16:00:00Z",
+    "headlineValue": "7°",
+    "headlineLabel": "Light rain, feels like 4°",
+    "delta": "2° by 3 pm",
+    "gaugeValue": 0.8,
+    "gaugeLabel": "80%",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "Tue",
+     "Wed",
+     "Thu"
+    ],
+    "rowSubtitles": [
+     "Rain",
+     "Showers",
+     "Cloudy"
+    ],
+    "rowValues": [
+     "9° / 4°",
+     "8° / 3°",
+     "10° / 5°"
+    ]
+   }
+  },
+  {
+   "name": "weather",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "gauge",
+     "series",
+     "rows",
+     "footnote",
+     "asOf"
+    ],
+    "title": "Seattle",
+    "asOf": "2026-12-29T16:00:00Z",
+    "headlineValue": "7°",
+    "headlineLabel": "Light rain, feels like 4°",
+    "delta": "2° by 3 pm",
+    "gaugeValue": 0.8,
+    "gaugeLabel": "80%",
+    "seriesPoints": 16,
+    "footnote": "Chance of rain 80% until noon",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "Tue",
+     "Wed",
+     "Thu",
+     "Fri"
+    ],
+    "rowSubtitles": [
+     "Rain",
+     "Showers",
+     "Cloudy",
+     "Sunny"
+    ],
+    "rowValues": [
+     "9° / 4°",
+     "8° / 3°",
+     "10° / 5°",
+     "11° / 2°"
+    ]
+   }
+  },
+  {
+   "name": "weather",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption"
+    ],
+    "title": "Seattle",
+    "headlineValue": "7°",
+    "headlineLabel": "Light rain, feels like 4°",
+    "delta": "2° by 3 pm",
+    "caption": "Light rain, feels like 4°",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "weather",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "expected": {
+    "shown": [
+     "gauge"
+    ],
+    "title": "Seattle",
+    "gaugeValue": 0.8,
+    "gaugeLabel": "80%",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "weather",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "Seattle",
+    "inline": "Seattle: 7°",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "rowsOnly",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "Rows",
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     },
+     {
+      "title": "Row 6"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "rows"
+    ],
+    "title": "Rows",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "Row 1"
+    ],
+    "rowSubtitles": [
+     null
+    ],
+    "rowValues": [
+     null
+    ]
+   }
+  },
+  {
+   "name": "rowsOnly",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "Rows",
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     },
+     {
+      "title": "Row 6"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "rows"
+    ],
+    "title": "Rows",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "Row 1",
+     "Row 2",
+     "Row 3",
+     "Row 4"
+    ],
+    "rowSubtitles": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "rowValues": [
+     null,
+     null,
+     null,
+     null
+    ]
+   }
+  },
+  {
+   "name": "rowsOnly",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "Rows",
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     },
+     {
+      "title": "Row 6"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "rows"
+    ],
+    "title": "Rows",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "Row 1",
+     "Row 2",
+     "Row 3",
+     "Row 4",
+     "Row 5",
+     "Row 6"
+    ],
+    "rowSubtitles": [
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    "rowValues": [
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ]
+   }
+  },
+  {
+   "name": "rowsOnly",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "Rows",
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     },
+     {
+      "title": "Row 6"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "caption"
+    ],
+    "title": "Rows",
+    "caption": "Row 1",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "rowsOnly",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "Rows",
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     },
+     {
+      "title": "Row 6"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "count"
+    ],
+    "title": "Rows",
+    "count": 6,
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "rowsOnly",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "Rows",
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     },
+     {
+      "title": "Row 6"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "Rows",
+    "inline": "Rows: Row 1",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "gaugeOnly",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "Gauge",
+    "gauge": {
+     "value": 0.5
+    }
+   },
+   "expected": {
+    "shown": [
+     "gauge"
+    ],
+    "title": "Gauge",
+    "gaugeValue": 0.5,
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "gaugeOnly",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "Gauge",
+    "gauge": {
+     "value": 0.5
+    }
+   },
+   "expected": {
+    "shown": [
+     "gauge"
+    ],
+    "title": "Gauge",
+    "gaugeValue": 0.5,
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "gaugeOnly",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "Gauge",
+    "gauge": {
+     "value": 0.5
+    }
+   },
+   "expected": {
+    "shown": [
+     "gauge"
+    ],
+    "title": "Gauge",
+    "gaugeValue": 0.5,
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "gaugeOnly",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "Gauge",
+    "gauge": {
+     "value": 0.5
+    }
+   },
+   "expected": {
+    "shown": [
+     "gauge"
+    ],
+    "title": "Gauge",
+    "gaugeValue": 0.5,
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "gaugeOnly",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "Gauge",
+    "gauge": {
+     "value": 0.5
+    }
+   },
+   "expected": {
+    "shown": [
+     "gauge"
+    ],
+    "title": "Gauge",
+    "gaugeValue": 0.5,
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "gaugeOnly",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "Gauge",
+    "gauge": {
+     "value": 0.5
+    }
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "Gauge",
+    "inline": "Gauge: ",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "headlineOnly",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "Number",
+    "asOf": "2026-12-29T16:20:00+01:00",
+    "headline": {
+     "value": "7",
+     "label": ""
+    }
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "asOf"
+    ],
+    "title": "Number",
+    "asOf": "2026-12-29T16:20:00+01:00",
+    "headlineValue": "7",
+    "headlineLabel": "",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "headlineOnly",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "Number",
+    "asOf": "2026-12-29T16:20:00+01:00",
+    "headline": {
+     "value": "7",
+     "label": ""
+    }
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "asOf"
+    ],
+    "title": "Number",
+    "asOf": "2026-12-29T16:20:00+01:00",
+    "headlineValue": "7",
+    "headlineLabel": "",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "headlineOnly",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "Number",
+    "asOf": "2026-12-29T16:20:00+01:00",
+    "headline": {
+     "value": "7",
+     "label": ""
+    }
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "asOf"
+    ],
+    "title": "Number",
+    "asOf": "2026-12-29T16:20:00+01:00",
+    "headlineValue": "7",
+    "headlineLabel": "",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "headlineOnly",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "Number",
+    "asOf": "2026-12-29T16:20:00+01:00",
+    "headline": {
+     "value": "7",
+     "label": ""
+    }
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "Number",
+    "headlineValue": "7",
+    "headlineLabel": "",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "headlineOnly",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "Number",
+    "asOf": "2026-12-29T16:20:00+01:00",
+    "headline": {
+     "value": "7",
+     "label": ""
+    }
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "Number",
+    "headlineValue": "7",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "headlineOnly",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "Number",
+    "asOf": "2026-12-29T16:20:00+01:00",
+    "headline": {
+     "value": "7",
+     "label": ""
+    }
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "Number",
+    "inline": "Number: 7",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "headlineSeries",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "Line",
+    "headline": {
+     "value": "7",
+     "label": "gone at small"
+    },
+    "series": [
+     1,
+     2,
+     3
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "series"
+    ],
+    "title": "Line",
+    "headlineValue": "7",
+    "seriesPoints": 3,
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "headlineSeries",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "Line",
+    "headline": {
+     "value": "7",
+     "label": "gone at small"
+    },
+    "series": [
+     1,
+     2,
+     3
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "series"
+    ],
+    "title": "Line",
+    "headlineValue": "7",
+    "headlineLabel": "gone at small",
+    "seriesPoints": 3,
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "headlineSeries",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "Line",
+    "headline": {
+     "value": "7",
+     "label": "gone at small"
+    },
+    "series": [
+     1,
+     2,
+     3
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "series"
+    ],
+    "title": "Line",
+    "headlineValue": "7",
+    "headlineLabel": "gone at small",
+    "seriesPoints": 3,
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "headlineSeries",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "Line",
+    "headline": {
+     "value": "7",
+     "label": "gone at small"
+    },
+    "series": [
+     1,
+     2,
+     3
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption"
+    ],
+    "title": "Line",
+    "headlineValue": "7",
+    "headlineLabel": "gone at small",
+    "caption": "gone at small",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "headlineSeries",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "Line",
+    "headline": {
+     "value": "7",
+     "label": "gone at small"
+    },
+    "series": [
+     1,
+     2,
+     3
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "Line",
+    "headlineValue": "7",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "headlineSeries",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "Line",
+    "headline": {
+     "value": "7",
+     "label": "gone at small"
+    },
+    "series": [
+     1,
+     2,
+     3
+    ]
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "Line",
+    "inline": "Line: 7",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "sixRowsAndSeries",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "Both",
+    "headline": {
+     "value": "7"
+    },
+    "series": [
+     1,
+     2
+    ],
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     },
+     {
+      "title": "Row 6"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "series"
+    ],
+    "title": "Both",
+    "headlineValue": "7",
+    "seriesPoints": 2,
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "sixRowsAndSeries",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "Both",
+    "headline": {
+     "value": "7"
+    },
+    "series": [
+     1,
+     2
+    ],
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     },
+     {
+      "title": "Row 6"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "rows"
+    ],
+    "title": "Both",
+    "headlineValue": "7",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "Row 1",
+     "Row 2",
+     "Row 3"
+    ],
+    "rowSubtitles": [
+     null,
+     null,
+     null
+    ],
+    "rowValues": [
+     null,
+     null,
+     null
+    ]
+   }
+  },
+  {
+   "name": "sixRowsAndSeries",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "Both",
+    "headline": {
+     "value": "7"
+    },
+    "series": [
+     1,
+     2
+    ],
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     },
+     {
+      "title": "Row 6"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "series",
+     "rows"
+    ],
+    "title": "Both",
+    "headlineValue": "7",
+    "seriesPoints": 2,
+    "imagesFetched": 0,
+    "rowTitles": [
+     "Row 1",
+     "Row 2",
+     "Row 3",
+     "Row 4",
+     "Row 5"
+    ],
+    "rowSubtitles": [
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    "rowValues": [
+     null,
+     null,
+     null,
+     null,
+     null
+    ]
+   }
+  },
+  {
+   "name": "sixRowsAndSeries",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "Both",
+    "headline": {
+     "value": "7"
+    },
+    "series": [
+     1,
+     2
+    ],
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     },
+     {
+      "title": "Row 6"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption"
+    ],
+    "title": "Both",
+    "headlineValue": "7",
+    "caption": "Row 1",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "sixRowsAndSeries",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "Both",
+    "headline": {
+     "value": "7"
+    },
+    "series": [
+     1,
+     2
+    ],
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     },
+     {
+      "title": "Row 6"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "Both",
+    "headlineValue": "7",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "sixRowsAndSeries",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "Both",
+    "headline": {
+     "value": "7"
+    },
+    "series": [
+     1,
+     2
+    ],
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     },
+     {
+      "title": "Row 6"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "Both",
+    "inline": "Both: 7",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "fourRowsNoHeadline",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "Four",
+    "series": [
+     1,
+     2.5
+    ],
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "series",
+     "rows"
+    ],
+    "title": "Four",
+    "seriesPoints": 2,
+    "imagesFetched": 0,
+    "rowTitles": [
+     "Row 1"
+    ],
+    "rowSubtitles": [
+     null
+    ],
+    "rowValues": [
+     null
+    ]
+   }
+  },
+  {
+   "name": "fourRowsNoHeadline",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "Four",
+    "series": [
+     1,
+     2.5
+    ],
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "rows"
+    ],
+    "title": "Four",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "Row 1",
+     "Row 2",
+     "Row 3",
+     "Row 4"
+    ],
+    "rowSubtitles": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "rowValues": [
+     null,
+     null,
+     null,
+     null
+    ]
+   }
+  },
+  {
+   "name": "fourRowsNoHeadline",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "Four",
+    "series": [
+     1,
+     2.5
+    ],
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "series",
+     "rows"
+    ],
+    "title": "Four",
+    "seriesPoints": 2,
+    "imagesFetched": 0,
+    "rowTitles": [
+     "Row 1",
+     "Row 2",
+     "Row 3",
+     "Row 4",
+     "Row 5"
+    ],
+    "rowSubtitles": [
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    "rowValues": [
+     null,
+     null,
+     null,
+     null,
+     null
+    ]
+   }
+  },
+  {
+   "name": "fourRowsNoHeadline",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "Four",
+    "series": [
+     1,
+     2.5
+    ],
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "caption"
+    ],
+    "title": "Four",
+    "caption": "Row 1",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "fourRowsNoHeadline",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "Four",
+    "series": [
+     1,
+     2.5
+    ],
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "count"
+    ],
+    "title": "Four",
+    "count": 5,
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "fourRowsNoHeadline",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "Four",
+    "series": [
+     1,
+     2.5
+    ],
+    "rows": [
+     {
+      "title": "Row 1"
+     },
+     {
+      "title": "Row 2"
+     },
+     {
+      "title": "Row 3"
+     },
+     {
+      "title": "Row 4"
+     },
+     {
+      "title": "Row 5"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "Four",
+    "inline": "Four: Row 1",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longText",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+    "headline": {
+     "value": "1234567890",
+     "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "rows": [
+     {
+      "title": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "subtitle": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+     }
+    ],
+    "footnote": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption"
+    ],
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTT…",
+    "headlineValue": "12345678…",
+    "headlineLabel": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…",
+    "caption": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr…",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longText",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+    "headline": {
+     "value": "1234567890",
+     "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "rows": [
+     {
+      "title": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "subtitle": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+     }
+    ],
+    "footnote": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "rows"
+    ],
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTT…",
+    "headlineValue": "12345678…",
+    "headlineLabel": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr…"
+    ],
+    "rowSubtitles": [
+     "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+    ],
+    "rowValues": [
+     null
+    ]
+   }
+  },
+  {
+   "name": "longText",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+    "headline": {
+     "value": "1234567890",
+     "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "rows": [
+     {
+      "title": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "subtitle": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+     }
+    ],
+    "footnote": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "rows",
+     "footnote"
+    ],
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTT…",
+    "headlineValue": "12345678…",
+    "headlineLabel": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…",
+    "footnote": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff…",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr…"
+    ],
+    "rowSubtitles": [
+     "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+    ],
+    "rowValues": [
+     null
+    ]
+   }
+  },
+  {
+   "name": "longText",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+    "headline": {
+     "value": "1234567890",
+     "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "rows": [
+     {
+      "title": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "subtitle": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+     }
+    ],
+    "footnote": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption"
+    ],
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTT…",
+    "headlineValue": "12345678…",
+    "headlineLabel": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…",
+    "caption": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longText",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+    "headline": {
+     "value": "1234567890",
+     "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "rows": [
+     {
+      "title": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "subtitle": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+     }
+    ],
+    "footnote": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTT…",
+    "headlineValue": "12345678…",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longText",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+    "headline": {
+     "value": "1234567890",
+     "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "rows": [
+     {
+      "title": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "subtitle": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+     }
+    ],
+    "footnote": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTT…",
+    "inline": "TTTTTTTTTTTTTTTTTTTTTTTTTTT…: 12345678…",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longSmallText",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "Cuts",
+    "headline": {
+     "value": "1",
+     "unit": "episodes",
+     "delta": {
+      "text": "up by twelve"
+     }
+    },
+    "gauge": {
+     "value": 1,
+     "label": "nine chars"
+    },
+    "rows": [
+     {
+      "title": "x",
+      "value": "eleven char"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "gauge"
+    ],
+    "title": "Cuts",
+    "headlineValue": "1",
+    "headlineUnit": "episo…",
+    "delta": "up by twe…",
+    "gaugeValue": 1,
+    "gaugeLabel": "nine ch…",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longSmallText",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "Cuts",
+    "headline": {
+     "value": "1",
+     "unit": "episodes",
+     "delta": {
+      "text": "up by twelve"
+     }
+    },
+    "gauge": {
+     "value": 1,
+     "label": "nine chars"
+    },
+    "rows": [
+     {
+      "title": "x",
+      "value": "eleven char"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "gauge",
+     "rows"
+    ],
+    "title": "Cuts",
+    "headlineValue": "1",
+    "headlineUnit": "episo…",
+    "delta": "up by twe…",
+    "gaugeValue": 1,
+    "gaugeLabel": "nine ch…",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "x"
+    ],
+    "rowSubtitles": [
+     null
+    ],
+    "rowValues": [
+     "eleven ch…"
+    ]
+   }
+  },
+  {
+   "name": "longSmallText",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "Cuts",
+    "headline": {
+     "value": "1",
+     "unit": "episodes",
+     "delta": {
+      "text": "up by twelve"
+     }
+    },
+    "gauge": {
+     "value": 1,
+     "label": "nine chars"
+    },
+    "rows": [
+     {
+      "title": "x",
+      "value": "eleven char"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "gauge",
+     "rows"
+    ],
+    "title": "Cuts",
+    "headlineValue": "1",
+    "headlineUnit": "episo…",
+    "delta": "up by twe…",
+    "gaugeValue": 1,
+    "gaugeLabel": "nine ch…",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "x"
+    ],
+    "rowSubtitles": [
+     null
+    ],
+    "rowValues": [
+     "eleven ch…"
+    ]
+   }
+  },
+  {
+   "name": "longSmallText",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "Cuts",
+    "headline": {
+     "value": "1",
+     "unit": "episodes",
+     "delta": {
+      "text": "up by twelve"
+     }
+    },
+    "gauge": {
+     "value": 1,
+     "label": "nine chars"
+    },
+    "rows": [
+     {
+      "title": "x",
+      "value": "eleven char"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption"
+    ],
+    "title": "Cuts",
+    "headlineValue": "1",
+    "headlineUnit": "episo…",
+    "delta": "up by twe…",
+    "caption": "x",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longSmallText",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "Cuts",
+    "headline": {
+     "value": "1",
+     "unit": "episodes",
+     "delta": {
+      "text": "up by twelve"
+     }
+    },
+    "gauge": {
+     "value": 1,
+     "label": "nine chars"
+    },
+    "rows": [
+     {
+      "title": "x",
+      "value": "eleven char"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "gauge"
+    ],
+    "title": "Cuts",
+    "gaugeValue": 1,
+    "gaugeLabel": "nine ch…",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longSmallText",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "Cuts",
+    "headline": {
+     "value": "1",
+     "unit": "episodes",
+     "delta": {
+      "text": "up by twelve"
+     }
+    },
+    "gauge": {
+     "value": 1,
+     "label": "nine chars"
+    },
+    "rows": [
+     {
+      "title": "x",
+      "value": "eleven char"
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "Cuts",
+    "inline": "Cuts: 1 episo…",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "withPrompt",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "prompt": "Should I take an umbrella today? Write to a@b.example if unsure."
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "gauge",
+     "asOf"
+    ],
+    "title": "Seattle",
+    "asOf": "2026-12-29T16:00:00Z",
+    "headlineValue": "7°",
+    "delta": "2° by 3 pm",
+    "gaugeValue": 0.8,
+    "gaugeLabel": "80%",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "withPrompt",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "prompt": "Should I take an umbrella today? Write to a@b.example if unsure."
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "gauge",
+     "rows",
+     "asOf"
+    ],
+    "title": "Seattle",
+    "asOf": "2026-12-29T16:00:00Z",
+    "headlineValue": "7°",
+    "headlineLabel": "Light rain, feels like 4°",
+    "delta": "2° by 3 pm",
+    "gaugeValue": 0.8,
+    "gaugeLabel": "80%",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "Tue",
+     "Wed",
+     "Thu"
+    ],
+    "rowSubtitles": [
+     "Rain",
+     "Showers",
+     "Cloudy"
+    ],
+    "rowValues": [
+     "9° / 4°",
+     "8° / 3°",
+     "10° / 5°"
+    ]
+   }
+  },
+  {
+   "name": "withPrompt",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "prompt": "Should I take an umbrella today? Write to a@b.example if unsure."
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "gauge",
+     "series",
+     "rows",
+     "footnote",
+     "asOf"
+    ],
+    "title": "Seattle",
+    "asOf": "2026-12-29T16:00:00Z",
+    "headlineValue": "7°",
+    "headlineLabel": "Light rain, feels like 4°",
+    "delta": "2° by 3 pm",
+    "gaugeValue": 0.8,
+    "gaugeLabel": "80%",
+    "seriesPoints": 16,
+    "footnote": "Chance of rain 80% until noon",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "Tue",
+     "Wed",
+     "Thu",
+     "Fri"
+    ],
+    "rowSubtitles": [
+     "Rain",
+     "Showers",
+     "Cloudy",
+     "Sunny"
+    ],
+    "rowValues": [
+     "9° / 4°",
+     "8° / 3°",
+     "10° / 5°",
+     "11° / 2°"
+    ]
+   }
+  },
+  {
+   "name": "withPrompt",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "prompt": "Should I take an umbrella today? Write to a@b.example if unsure."
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption"
+    ],
+    "title": "Seattle",
+    "headlineValue": "7°",
+    "headlineLabel": "Light rain, feels like 4°",
+    "delta": "2° by 3 pm",
+    "caption": "Light rain, feels like 4°",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "withPrompt",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "prompt": "Should I take an umbrella today? Write to a@b.example if unsure."
+   },
+   "expected": {
+    "shown": [
+     "gauge"
+    ],
+    "title": "Seattle",
+    "gaugeValue": 0.8,
+    "gaugeLabel": "80%",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "withPrompt",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "prompt": "Should I take an umbrella today? Write to a@b.example if unsure."
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "Seattle",
+    "inline": "Seattle: 7°",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longestPrompt",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "Prompt",
+    "headline": {
+     "value": "1"
+    },
+    "prompt": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "Prompt",
+    "headlineValue": "1",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longestPrompt",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "Prompt",
+    "headline": {
+     "value": "1"
+    },
+    "prompt": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "Prompt",
+    "headlineValue": "1",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longestPrompt",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "Prompt",
+    "headline": {
+     "value": "1"
+    },
+    "prompt": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "Prompt",
+    "headlineValue": "1",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longestPrompt",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "Prompt",
+    "headline": {
+     "value": "1"
+    },
+    "prompt": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "Prompt",
+    "headlineValue": "1",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longestPrompt",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "Prompt",
+    "headline": {
+     "value": "1"
+    },
+    "prompt": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "Prompt",
+    "headlineValue": "1",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "longestPrompt",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "Prompt",
+    "headline": {
+     "value": "1"
+    },
+    "prompt": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "Prompt",
+    "inline": "Prompt: 1",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "nullsAreAbsent",
+   "size": "small",
+   "glance": {
+    "v": 1,
+    "title": "Nulls",
+    "footnote": null,
+    "headline": {
+     "value": "3",
+     "unit": null,
+     "label": null
+    },
+    "rows": [
+     {
+      "title": "x",
+      "subtitle": null,
+      "value": null
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption"
+    ],
+    "title": "Nulls",
+    "headlineValue": "3",
+    "caption": "x",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "nullsAreAbsent",
+   "size": "medium",
+   "glance": {
+    "v": 1,
+    "title": "Nulls",
+    "footnote": null,
+    "headline": {
+     "value": "3",
+     "unit": null,
+     "label": null
+    },
+    "rows": [
+     {
+      "title": "x",
+      "subtitle": null,
+      "value": null
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "rows"
+    ],
+    "title": "Nulls",
+    "headlineValue": "3",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "x"
+    ],
+    "rowSubtitles": [
+     null
+    ],
+    "rowValues": [
+     null
+    ]
+   }
+  },
+  {
+   "name": "nullsAreAbsent",
+   "size": "large",
+   "glance": {
+    "v": 1,
+    "title": "Nulls",
+    "footnote": null,
+    "headline": {
+     "value": "3",
+     "unit": null,
+     "label": null
+    },
+    "rows": [
+     {
+      "title": "x",
+      "subtitle": null,
+      "value": null
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "rows"
+    ],
+    "title": "Nulls",
+    "headlineValue": "3",
+    "imagesFetched": 0,
+    "rowTitles": [
+     "x"
+    ],
+    "rowSubtitles": [
+     null
+    ],
+    "rowValues": [
+     null
+    ]
+   }
+  },
+  {
+   "name": "nullsAreAbsent",
+   "size": "lockRectangular",
+   "glance": {
+    "v": 1,
+    "title": "Nulls",
+    "footnote": null,
+    "headline": {
+     "value": "3",
+     "unit": null,
+     "label": null
+    },
+    "rows": [
+     {
+      "title": "x",
+      "subtitle": null,
+      "value": null
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline",
+     "caption"
+    ],
+    "title": "Nulls",
+    "headlineValue": "3",
+    "caption": "x",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "nullsAreAbsent",
+   "size": "lockCircular",
+   "glance": {
+    "v": 1,
+    "title": "Nulls",
+    "footnote": null,
+    "headline": {
+     "value": "3",
+     "unit": null,
+     "label": null
+    },
+    "rows": [
+     {
+      "title": "x",
+      "subtitle": null,
+      "value": null
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "headline"
+    ],
+    "title": "Nulls",
+    "headlineValue": "3",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  },
+  {
+   "name": "nullsAreAbsent",
+   "size": "lockInline",
+   "glance": {
+    "v": 1,
+    "title": "Nulls",
+    "footnote": null,
+    "headline": {
+     "value": "3",
+     "unit": null,
+     "label": null
+    },
+    "rows": [
+     {
+      "title": "x",
+      "subtitle": null,
+      "value": null
+     }
+    ]
+   },
+   "expected": {
+    "shown": [
+     "inline"
+    ],
+    "title": "Nulls",
+    "inline": "Nulls: 3",
+    "imagesFetched": 0,
+    "rowTitles": [],
+    "rowSubtitles": [],
+    "rowValues": []
+   }
+  }
+ ],
+ "refusals": [
+  {
+   "name": "wrong version",
+   "glance": {
+    "v": 2,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "v: must be 1"
+   ]
+  },
+  {
+   "name": "version as text",
+   "glance": {
+    "v": "1",
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "v: must be 1"
+   ]
+  },
+  {
+   "name": "version as true",
+   "glance": {
+    "v": true,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "v: must be 1"
+   ]
+  },
+  {
+   "name": "no title",
+   "glance": {
+    "v": 1,
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "title: required"
+   ]
+  },
+  {
+   "name": "blank title",
+   "glance": {
+    "v": 1,
+    "title": " ",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "title: empty"
+   ]
+  },
+  {
+   "name": "title is a number",
+   "glance": {
+    "v": 1,
+    "title": 7,
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "title: must be a string"
+   ]
+  },
+  {
+   "name": "nothing to show",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "nothing to show: give a headline, a gauge or at least one row"
+   ]
+  },
+  {
+   "name": "nothing but empty rows",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "nothing to show: give a headline, a gauge or at least one row"
+   ]
+  },
+  {
+   "name": "unknown status",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "broken",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "status: must be one of ok, watch, problem, unknown"
+   ]
+  },
+  {
+   "name": "null status",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": null,
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "status: must be one of ok, watch, problem, unknown"
+   ]
+  },
+  {
+   "name": "asOf is not a time",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "yesterday",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "asOf: must be an RFC 3339 time with a zone"
+   ]
+  },
+  {
+   "name": "asOf in month 13",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-13-01T00:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "asOf: must be an RFC 3339 time with a zone"
+   ]
+  },
+  {
+   "name": "asOf without a zone",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:20:00",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "asOf: must be an RFC 3339 time with a zone"
+   ]
+  },
+  {
+   "name": "asOf is a date only",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "asOf: must be an RFC 3339 time with a zone"
+   ]
+  },
+  {
+   "name": "asOf on 30 February",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2028-02-30T00:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "asOf: must be an RFC 3339 time with a zone"
+   ]
+  },
+  {
+   "name": "asOf at hour 24",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T24:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "asOf: must be an RFC 3339 time with a zone"
+   ]
+  },
+  {
+   "name": "asOf is a number",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": 1798561200,
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "asOf: must be an RFC 3339 time with a zone"
+   ]
+  },
+  {
+   "name": "ttl too short",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 59,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "ttlSeconds: must be an integer of at least 60"
+   ]
+  },
+  {
+   "name": "ttl not whole",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 90.5,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "ttlSeconds: must be an integer of at least 60"
+   ]
+  },
+  {
+   "name": "ttl as text",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": "900",
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "ttlSeconds: must be an integer of at least 60"
+   ]
+  },
+  {
+   "name": "custom-scheme link",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "open": "myapp://x"
+   },
+   "reasons": [
+    "open: must be an https URL"
+   ]
+  },
+  {
+   "name": "http link",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "open": "http://a.example/"
+   },
+   "reasons": [
+    "open: must be an https URL"
+   ]
+  },
+  {
+   "name": "link with no host",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "open": "https:///x"
+   },
+   "reasons": [
+    "open: must be an https URL"
+   ]
+  },
+  {
+   "name": "footnote is a number",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": 1
+   },
+   "reasons": [
+    "footnote: must be a string"
+   ]
+  },
+  {
+   "name": "prompt is a number",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "prompt": 7
+   },
+   "reasons": [
+    "prompt: must be a string"
+   ]
+  },
+  {
+   "name": "blank prompt",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "prompt": "  "
+   },
+   "reasons": [
+    "prompt: empty"
+   ]
+  },
+  {
+   "name": "prompt one character too long",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "prompt": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+   },
+   "reasons": [
+    "prompt: 241 characters; the limit is 240"
+   ]
+  },
+  {
+   "name": "prompt with an @name",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "prompt": "Ask @weather what to wear"
+   },
+   "reasons": [
+    "prompt: must not contain an @name; the phone adds it"
+   ]
+  },
+  {
+   "name": "prompt that starts with an @name",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "prompt": "@weather what should I wear?"
+   },
+   "reasons": [
+    "prompt: must not contain an @name; the phone adds it"
+   ]
+  },
+  {
+   "name": "null headline",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": null,
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "headline: must be an object"
+   ]
+  },
+  {
+   "name": "headline is a list",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": [],
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "headline: must be an object"
+   ]
+  },
+  {
+   "name": "headline without a value",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "label": "x"
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "headline.value: required"
+   ]
+  },
+  {
+   "name": "delta is text",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "1",
+     "delta": "up"
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "headline.delta: must be an object"
+   ]
+  },
+  {
+   "name": "delta without text",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "1",
+     "delta": {
+      "direction": "up"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "headline.delta.text: required"
+   ]
+  },
+  {
+   "name": "bad direction",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "1",
+     "delta": {
+      "text": "x",
+      "direction": "sideways"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "headline.delta.direction: invalid"
+   ]
+  },
+  {
+   "name": "bad sentiment",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "1",
+     "delta": {
+      "text": "x",
+      "sentiment": "meh"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "headline.delta.sentiment: invalid"
+   ]
+  },
+  {
+   "name": "gauge over 1",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 1.4
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "gauge.value: must be a number from 0 to 1"
+   ]
+  },
+  {
+   "name": "gauge below 0",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": -0.1
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "gauge.value: must be a number from 0 to 1"
+   ]
+  },
+  {
+   "name": "gauge as text",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": "0.5"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "gauge.value: must be a number from 0 to 1"
+   ]
+  },
+  {
+   "name": "gauge without a value",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {},
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "gauge.value: must be a number from 0 to 1"
+   ]
+  },
+  {
+   "name": "gauge is a list",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": [],
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "gauge: must be an object"
+   ]
+  },
+  {
+   "name": "series of text",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     "a",
+     "b"
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "series: must be an array of numbers"
+   ]
+  },
+  {
+   "name": "one point",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     1
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "series: needs at least 2 points"
+   ]
+  },
+  {
+   "name": "49 points",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "series: 49 points; the limit is 48"
+   ]
+  },
+  {
+   "name": "series is a number",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": 3,
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "series: must be an array of numbers"
+   ]
+  },
+  {
+   "name": "rows not a list",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": "x",
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "rows: must be an array"
+   ]
+  },
+  {
+   "name": "seven rows",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "x"
+     },
+     {
+      "title": "x"
+     },
+     {
+      "title": "x"
+     },
+     {
+      "title": "x"
+     },
+     {
+      "title": "x"
+     },
+     {
+      "title": "x"
+     },
+     {
+      "title": "x"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "rows: 7; the limit is 6"
+   ]
+  },
+  {
+   "name": "row is text",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     "x"
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "rows[0]: must be an object"
+   ]
+  },
+  {
+   "name": "row is a list",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     []
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "rows[0]: must be an object"
+   ]
+  },
+  {
+   "name": "row without a title",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "subtitle": "x"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "rows[0].title: required"
+   ]
+  },
+  {
+   "name": "bad row status",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "x",
+      "status": "meh"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "rows[0].status: invalid"
+   ]
+  },
+  {
+   "name": "five images",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "x",
+      "image": "https://a.example/1.png"
+     },
+     {
+      "title": "x",
+      "image": "https://a.example/1.png"
+     },
+     {
+      "title": "x",
+      "image": "https://a.example/1.png"
+     },
+     {
+      "title": "x",
+      "image": "https://a.example/1.png"
+     },
+     {
+      "title": "x",
+      "image": "https://a.example/1.png"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "images: 5; the limit is 4"
+   ]
+  },
+  {
+   "name": "http image",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "x",
+      "image": "http://a.example/1.png"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "rows[0].image: must be an https URL"
+   ]
+  },
+  {
+   "name": "row link with userinfo",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "x",
+      "open": "https://good.example@evil.example/"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "rows[0].open: must be an https URL"
+   ]
+  },
+  {
+   "name": "row link with a space in the host",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "x",
+      "open": "https://a b.example/"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "rows[0].open: must be an https URL"
+   ]
+  },
+  {
+   "name": "unknown key",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon",
+    "html": "<b>x</b>"
+   },
+   "reasons": [
+    "descriptor: unknown key \"html\""
+   ]
+  },
+  {
+   "name": "unknown key in headline",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "1",
+     "size": 2
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "headline: unknown key \"size\""
+   ]
+  },
+  {
+   "name": "unknown key in delta",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "1",
+     "delta": {
+      "text": "x",
+      "color": "red"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "headline.delta: unknown key \"color\""
+   ]
+  },
+  {
+   "name": "unknown key in gauge",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.5,
+     "max": 2
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "gauge: unknown key \"max\""
+   ]
+  },
+  {
+   "name": "unknown key in a row",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "x",
+      "icon": "y"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "rows[0]: unknown key \"icon\""
+   ]
+  },
+  {
+   "name": "too large",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "reasons": [
+    "descriptor is 5547 bytes; the limit is 4096"
+   ]
+  },
+  {
+   "name": "too large with slashes and emoji",
+   "glance": {
+    "v": 1,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 1800,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é/😀é"
+   },
+   "reasons": [
+    "descriptor is 5447 bytes; the limit is 4096"
+   ]
+  },
+  {
+   "name": "two faults at once",
+   "glance": {
+    "v": 2,
+    "title": "Seattle",
+    "status": "ok",
+    "asOf": "2026-12-29T16:00:00Z",
+    "ttlSeconds": 5,
+    "headline": {
+     "value": "7°",
+     "label": "Light rain, feels like 4°",
+     "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+     }
+    },
+    "gauge": {
+     "value": 0.8,
+     "label": "80%"
+    },
+    "series": [
+     5,
+     5,
+     4,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     9,
+     8,
+     7,
+     6,
+     6,
+     5,
+     5
+    ],
+    "rows": [
+     {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+     },
+     {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+     },
+     {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+     },
+     {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+     }
+    ],
+    "footnote": "Chance of rain 80% until noon"
+   },
+   "reasons": [
+    "v: must be 1",
+    "ttlSeconds: must be an integer of at least 60"
+   ]
+  },
+  {
+   "name": "a list",
+   "glance": [],
+   "reasons": [
+    "not an object"
+   ]
+  },
+  {
+   "name": "text",
+   "glance": "glance",
+   "reasons": [
+    "not an object"
+   ]
+  },
+  {
+   "name": "null",
+   "glance": null,
+   "reasons": [
+    "not an object"
+   ]
+  }
+ ],
+ "warnings": [
+  {
+   "name": "podcast",
+   "glance": {
+    "v": 1,
+    "title": "Listening queue",
+    "asOf": "2026-12-29T16:20:00Z",
+    "ttlSeconds": 900,
+    "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002",
+    "headline": {
+     "value": "24",
+     "unit": "min",
+     "label": "1 episode saved"
+    },
+    "rows": [
+     {
+      "title": "Teaching Yourself to Code: A Student Led Conversation on Tools!",
+      "subtitle": "Study Hall by the Example School of Design",
+      "value": "24 min",
+      "image": "https://images.example.com/art/0123456789abcdef0123456789abcdef.jpg",
+      "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002"
+     }
+    ]
+   },
+   "warnings": [
+    "rows[0].title: 63 characters, cut to 60"
+   ]
+  },
+  {
+   "name": "longText",
+   "glance": {
+    "v": 1,
+    "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+    "headline": {
+     "value": "1234567890",
+     "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "rows": [
+     {
+      "title": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+      "subtitle": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+     }
+    ],
+    "footnote": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+   },
+   "warnings": [
+    "title: 40 characters, cut to 28",
+    "footnote: 70 characters, cut to 60",
+    "headline.value: 10 characters, cut to 9",
+    "headline.label: 61 characters, cut to 60",
+    "rows[0].title: 61 characters, cut to 60"
+   ]
+  },
+  {
+   "name": "longSmallText",
+   "glance": {
+    "v": 1,
+    "title": "Cuts",
+    "headline": {
+     "value": "1",
+     "unit": "episodes",
+     "delta": {
+      "text": "up by twelve"
+     }
+    },
+    "gauge": {
+     "value": 1,
+     "label": "nine chars"
+    },
+    "rows": [
+     {
+      "title": "x",
+      "value": "eleven char"
+     }
+    ]
+   },
+   "warnings": [
+    "headline.unit: 8 characters, cut to 6",
+    "headline.delta.text: 12 characters, cut to 10",
+    "gauge.label: 10 characters, cut to 8",
+    "rows[0].value: 11 characters, cut to 10"
+   ]
+  }
+ ]
+}

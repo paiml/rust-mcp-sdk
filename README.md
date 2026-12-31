@@ -22,13 +22,16 @@ This repository is a workspace. Besides the `pmcp` crate it holds `cargo-pmcp`,
 a command-line tool that scaffolds, tests and deploys servers, and ready-made
 servers that are configured instead of programmed.
 
+New in 2.28: [glances](#glances-your-server-on-the-phones-home-screen), which
+put a summary from your server on a phone's home screen.
+
 ## Install
 
-pmcp 2.27 needs Rust 1.91.0 or later. Add it with the features you use:
+pmcp 2.28 needs Rust 1.91.0 or later. Add it with the features you use:
 
 ```toml
 [dependencies]
-pmcp = { version = "2.27", features = ["schema-generation"] }
+pmcp = { version = "2.28", features = ["schema-generation"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -185,6 +188,84 @@ of the book covers the differences, and
 [docs/v1-sunset-policy.md](https://github.com/paiml/rust-mcp-sdk/blob/main/docs/v1-sunset-policy.md)
 says how long v1 stays.
 
+## Glances: your server on the phone's home screen
+
+A person who uses an MCP server through a chat has to open the chat, pick the
+connector and ask, even for a question they ask every morning. A **glance**
+answers that question on the phone itself: a home-screen or lock-screen widget
+that shows the next episodes in a listening queue, the number of problems in an
+environment, or today's forecast. A tap opens the AI chat the person chose,
+with your connector and a first message your server wrote, so they go from
+looking to working.
+
+```text
+phone widget ──(one request, about every 15 min)──▶ your MCP server
+     ▲                                                   │
+     └──── a small JSON descriptor: title, headline, ◀───┘
+           status, rows, prompt
+
+tap ──▶ Claude or ChatGPT, with your connector
+```
+
+Your server decides what the glance says; the PMCP Glance apps for iPhone and
+Android draw it with the phone's own widget toolkit. A glance is data, not
+HTML: nothing from your server runs on the phone. On the wire it is an
+ordinary MCP resource, `glance://<name>`, so no new protocol method is needed.
+
+Adding one takes a function and one builder call (feature `glance`, part of
+`full`):
+
+```rust ignore
+use pmcp::server::glance::{Glance, GlanceDescriptor, GlanceRow, Headline};
+
+let queue = Glance::new("queue", "Listening queue", |extra| async move {
+    // The glance is for whoever is signed in.
+    let episodes = load_queue(extra.auth_context()).await?;
+    let mut glance = GlanceDescriptor::new("Listening queue")
+        .as_of_now()
+        .headline(Headline::new(episodes.len().to_string()).unit("eps"))
+        .prompt("What should I listen to next from my queue?");
+    for episode in episodes.iter().take(6) {
+        glance = glance.row(GlanceRow::new(&episode.title).value(&episode.length));
+    }
+    Ok(glance)
+})
+.description("What is next in your queue");
+
+let server = pmcp::Server::builder()
+    .name("podcasts")
+    .version("1.0.0")
+    .glance(queue)
+    .build()?;
+```
+
+The SDK does the rest:
+
+- lists the glance first in `resources/list`, the same for every user, so a
+  phone can show a catalog before anyone picks one;
+- checks every descriptor against the
+  [glance contract](https://github.com/paiml/rust-mcp-sdk/blob/main/docs/glance/contract-v1.md)
+  before it is sent, so a phone never receives one it cannot draw;
+- on MCP `2026-07-28`, marks the list as shared and each read as private to
+  the signed-in user, so a cache never shows one person's glance to another;
+- tells you what each of the six widget sizes will show
+  (`pmcp::server::glance::plan`).
+
+Check a running server, built with this SDK or not:
+
+```bash
+cargo pmcp test glance https://my-server.example/mcp
+```
+
+Try it: `cargo run --example s64_glance_server --features full`.
+
+**Status.** Glances are a PMCP extension, not part of the MCP specification,
+and the names under `io.pmcp/` may change if the idea is accepted into the
+protocol. The phone apps are in development and work with servers hosted on
+pmcp.run. Read more in the
+[glances chapter](https://paiml.github.io/rust-mcp-sdk/book/ch12-18-glances.html)
+of the book.
+
 ## Workspace crates
 
 | Crate | What it is |
@@ -229,6 +310,7 @@ cargo run --example c01_client_initialize                           # a client
 cargo run --example s16_typed_tools --features schema-generation    # typed tools
 cargo run --example s59_auth_sessions --features full               # authentication
 cargo run --example s47_v2_stateless_mrtr --features full           # a v2 server
+cargo run --example s64_glance_server --features full               # phone widgets
 cargo run -p pmcp-agent --example s50_standalone_vs_sampled         # an agent loop
 cargo run -p pmcp-team-servers --example doc_review_team --features runtime
 ```

@@ -45,6 +45,7 @@
   - [Sampling & Hosting](ch17-04-sampling-hosting.md)
 - [Chapter 12.16: Agent Teams](ch12-16-agent-teams.md)
 - [Chapter 12.17: Migrating to MCP 2026-07-28 (v2)](ch12-17-migrating-to-mcp-2026-07-28.md)
+- [Chapter 12.18: Glances — Phone Widgets from an MCP Server](ch12-18-glances.md)
 
 ## Part IV: Real-World Applications
 

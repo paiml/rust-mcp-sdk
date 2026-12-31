@@ -137,6 +137,26 @@ Output includes a per-domain CI summary line:
 Conformance: Core=PASS Tools=PASS Resources=SKIP Prompts=PASS Tasks=SKIP
 ```
 
+## Glance Validation (library)
+
+`GlanceValidator` checks the glances a server offers: the small summaries a
+phone shows as home-screen widgets (`glance://` resources). It reads results
+you already fetched, so it works on a live server and on a recorded answer:
+
+```rust,ignore
+use mcp_tester::GlanceValidator;
+
+let list = tester.list_resources().await?;
+let mut results = GlanceValidator.validate_list(&list);
+for entry in GlanceValidator::glances(&list.resources) {
+    let read = tester.read_resource(&entry.uri).await?;
+    results.extend(GlanceValidator.validate_read(&entry.uri, &read));
+}
+```
+
+The command-line form is `cargo pmcp test glance <url>` in
+[cargo-pmcp](https://crates.io/crates/cargo-pmcp).
+
 ## App Validation
 
 Validate MCP App metadata on a running server. Cross-references tools that declare `ui.resourceUri` against the resources they reference, validates MIME types, and (in strict modes) statically inspects the widget HTML for required protocol handler wiring.

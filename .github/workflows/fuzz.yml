@@ -39,6 +39,10 @@ jobs:
           # YAML frontmatter encoder has a panic as its only failure mode, and
           # those bytes are published as a sha256 pin (D-14).
           - fuzz_workflow_projection
+          # The glance descriptor checker and per-size plan. `mcp-tester` runs
+          # the checker on whatever a server under test returns, so a panic in
+          # it is a crash a server can cause in the tool that is checking it.
+          - fuzz_glance_descriptor
           # Phase 128-10 (SC-7 / T-128-47): the `tools/call` INPUT-schema
           # enforcement path and its value-free refusal renderer. Same reasoning
           # as the two rows above — a registered-but-unrun target satisfies only

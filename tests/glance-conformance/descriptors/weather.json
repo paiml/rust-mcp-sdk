@@ -1,0 +1,61 @@
+{
+  "v": 1,
+  "title": "Seattle",
+  "status": "ok",
+  "asOf": "2026-12-29T16:00:00Z",
+  "ttlSeconds": 1800,
+  "headline": {
+    "value": "7°",
+    "label": "Light rain, feels like 4°",
+    "delta": {
+      "text": "2° by 3 pm",
+      "direction": "up",
+      "sentiment": "neutral"
+    }
+  },
+  "gauge": {
+    "value": 0.8,
+    "label": "80%"
+  },
+  "series": [
+    5,
+    5,
+    4,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    9,
+    8,
+    7,
+    6,
+    6,
+    5,
+    5
+  ],
+  "rows": [
+    {
+      "title": "Tue",
+      "subtitle": "Rain",
+      "value": "9° / 4°"
+    },
+    {
+      "title": "Wed",
+      "subtitle": "Showers",
+      "value": "8° / 3°"
+    },
+    {
+      "title": "Thu",
+      "subtitle": "Cloudy",
+      "value": "10° / 5°"
+    },
+    {
+      "title": "Fri",
+      "subtitle": "Sunny",
+      "value": "11° / 2°"
+    }
+  ],
+  "footnote": "Chance of rain 80% until noon"
+}

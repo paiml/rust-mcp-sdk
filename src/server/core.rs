@@ -541,6 +541,48 @@ pub(crate) fn set_logging_level_response(
     crate::server::task_dispatch::success_response(id, set_logging_level_v1_result())
 }
 
+/// The answer to a `resources/read` whose handler failed.
+///
+/// A handler that says "there is no such resource" is passed on as that, with
+/// its message and data, so a client can tell it from "the server broke". The
+/// handler says so with an [`Error::Protocol`](crate::Error::Protocol) whose
+/// code is `-32602` (invalid params) or `-32002`, the code older protocol
+/// versions use. Protocol version 2026-07-28 must not send `-32002`, so there
+/// it is sent as `-32602`, the code that version gives the same meaning.
+///
+/// Every other error, with any other code, is an internal error whose message
+/// is the error's text, as before. This is deliberately that narrow: the
+/// shared `respond` / `create_response` tails answer `-32603` for every
+/// handler error, and changing that for all codes or all methods is a wider
+/// change than this one.
+pub(crate) fn read_resource_error_response(
+    id: RequestId,
+    error: crate::Error,
+    era: Option<crate::types::protocol::Era>,
+) -> JSONRPCResponse {
+    use crate::types::jsonrpc::{JSONRPCError, ResponsePayload};
+    use crate::types::protocol::error_codes::{
+        INTERNAL_ERROR, INVALID_PARAMS, V1_RESOURCE_NOT_FOUND,
+    };
+    let not_found = matches!(
+        &error,
+        crate::Error::Protocol { code, .. }
+            if [INVALID_PARAMS, V1_RESOURCE_NOT_FOUND].contains(&code.as_i32())
+    );
+    if !not_found {
+        return crate::server::task_dispatch::error_response(id, INTERNAL_ERROR, error.to_string());
+    }
+    let mut error = JSONRPCError::from(error);
+    if matches!(era, Some(crate::types::protocol::Era::V2)) {
+        error.code = INVALID_PARAMS;
+    }
+    JSONRPCResponse {
+        jsonrpc: "2.0".to_string(),
+        id,
+        payload: ResponsePayload::Error(error),
+    }
+}
+
 /// Core server implementation without transport dependencies.
 ///
 /// This struct contains all the business logic for an MCP server without
@@ -4735,11 +4777,16 @@ impl ServerCore {
                         self.handle_list_resources(req, auth_context.clone(), protocol_context)
                             .await,
                     ),
-                    ClientRequest::ReadResource(req) => Self::respond(
-                        id,
-                        self.handle_read_resource(req, auth_context.clone(), protocol_context)
-                            .await,
-                    ),
+                    ClientRequest::ReadResource(req) => {
+                        let era = protocol_context.as_ref().map(|ctx| ctx.era);
+                        match self
+                            .handle_read_resource(req, auth_context.clone(), protocol_context)
+                            .await
+                        {
+                            Ok(result) => Self::respond(id, Ok(result)),
+                            Err(error) => read_resource_error_response(id, error, era),
+                        }
+                    },
                     ClientRequest::ListResourceTemplates(req) => {
                         Self::respond(id, self.handle_list_resource_templates(req).await)
                     },

@@ -471,6 +471,17 @@ pub trait AuthProvider: Send + Sync {
     fn is_required(&self) -> bool {
         true
     }
+
+    /// The URL of this server's OAuth protected-resource metadata (RFC 9728),
+    /// when it publishes one.
+    ///
+    /// The HTTP transport names it in the `WWW-Authenticate` header of a
+    /// `401`, as `resource_metadata="<url>"`, so a client that has no token
+    /// can find where to sign in. The default is `None`: the `401` then
+    /// carries the scheme alone.
+    fn resource_metadata_url(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Token validator trait for validating access tokens.
