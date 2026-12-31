@@ -9,6 +9,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [2.28.0] - 2026-12-31
+
+Glances: a server can offer small summaries that the PMCP Glance apps show as
+phone widgets. Ships `cargo-pmcp` **0.34.0** with a `cargo pmcp test glance`
+check, and `mcp-tester` **0.9.4**.
+
+### Added
+
+- **Glances** (feature `glance`, part of `full` and `full-v2`).
+  `Server::builder().glance(..)` and `ServerCoreBuilder::glance(..)` offer a
+  glance as a `glance://<name>` resource. The SDK lists glances first and on the
+  first page, checks every descriptor against the glance contract before it is
+  sent, and on MCP 2026-07-28 marks the list `public` and each read `private`.
+  `pmcp::server::glance` also exports the checker (`check_text`, `check_value`)
+  and `plan`, which says what each of the six widget sizes shows. The contract is
+  `docs/glance/contract-v1.md`; shared test cases for the phone apps are in
+  `tests/glance-conformance/`. Glances are a PMCP extension and the `io.pmcp/`
+  names are provisional. Example: `s64_glance_server`.
+- `AuthProvider::resource_metadata_url()`, a default method that returns `None`.
+  A provider that returns the URL of its protected-resource metadata gets it
+  named in the 401 challenge (see below).
+
+### Changed
+
+- **`resources/read` can say "no such resource".** A resource handler that
+  returned `Error::Protocol` with `-32602` used to reach the client as `-32603`
+  with the code only in the message text, so a client could not tell a missing
+  resource from a server fault. A handler's `-32602`, and the `-32002` that
+  older protocol versions use for the same meaning, now reach the client with
+  the handler's message and `data`. On MCP 2026-07-28, which forbids `-32002`,
+  it is sent as `-32602`. Every other error and code is `-32603` as before, and
+  no other method changes. A client that treated every failed read as `-32603`
+  should check for `-32602`.
+- **A 401 from the streamable HTTP server carries `WWW-Authenticate`.** It names
+  the provider's scheme (`Bearer` by default) and, when the provider gives one,
+  `resource_metadata="<url>"`, so a client with no token knows where to start
+  sign-in. It was sent without the header before.
+
+### Added (cargo-pmcp 0.34.0)
+
+- `cargo pmcp test glance <url>` lists a server's glances, reads each one as the
+  signed-in user and checks the list entry, the descriptor, the order of the
+  list and the cache hints. It prints what every widget size would show.
+  `--strict` turns warnings into failures. `cargo pmcp test check` says when a
+  server offers glances.
+
+### Added (mcp-tester 0.9.4)
+
+- `GlanceValidator`, the checks behind `cargo pmcp test glance`, and
+  `ServerTester::list_resources_page(cursor)`.
+
+
 ## [2.27.4] - 2026-12-24
 
 Ships `cargo-pmcp` **0.33.1** and `mcp-tester` **0.9.3**: corrections to the

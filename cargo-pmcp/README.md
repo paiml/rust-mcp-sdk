@@ -17,6 +17,7 @@ Production-grade MCP server development toolkit.
 - **Security Pentesting** - 32 attack checks across 7 categories with SARIF output for GitHub Security tab
 - **Schema Management** - Export, validate, and diff schemas from live MCP servers
 - **Workflow Validation** - Catch structural errors in workflows before runtime
+- **Glances** - Check the phone-widget summaries a server offers (`test glance`): list entries, descriptors, cache hints, and what each widget size shows
 - **MCP Apps** - Scaffold widget projects, generate ChatGPT manifests, and build landing pages
 - **Widget Preview** - Browser-based preview with dual proxy/WASM bridge modes and hot-reload
 - **Multi-Target Deployment** - Deploy to AWS Lambda, Google Cloud Run, Azure Container Apps, Cloudflare Workers, or pmcp.run. The Azure Container Apps target needs no local Docker (ACR cloud-build via `az containerapp up --source`) — see [DEPLOYMENT.md § Azure Container Apps](./DEPLOYMENT.md#azure-container-apps-azure-container-apps-target).
@@ -471,6 +472,45 @@ cargo pmcp deploy test --verbose
 | `agent` | Scaffold (`new`) and run (`dev`) deploy-anywhere agents | [docs/commands/agent.md](docs/commands/agent.md) |
 | `team` | Run an in-process small team + the four reference team servers (`dev`) | [docs/commands/team.md](docs/commands/team.md) |
 | `package` | Inspect (`inspect`) a local AI-Package bundle, fully offline | [docs/commands/package.md](docs/commands/package.md) |
+
+## Glance Validation
+
+A glance is a small summary a server offers for a phone's home screen or lock
+screen: a `glance://` resource whose descriptor the server writes and the PMCP
+Glance apps draw as a widget. `cargo pmcp test glance URL` checks a running
+server's glances against the
+[glance contract](https://github.com/paiml/rust-mcp-sdk/blob/main/docs/glance/contract-v1.md).
+It works on any MCP server, built with pmcp or not.
+
+```bash
+# As the signed-in user (OAuth flags work as for every test command)
+cargo pmcp test glance https://my-server.example/mcp
+
+# In CI: warnings fail the command, and the report is JSON
+cargo pmcp test glance https://my-server.example/mcp --strict --format json
+
+# Pick the protocol version instead of trying 2026-07-28 first
+cargo pmcp test glance http://localhost:3000 --protocol 2025-11-25
+```
+
+What it checks:
+
+| Check | Fails when |
+|-------|-----------|
+| List entry | the name, MIME type, title, description or sizes break the contract |
+| Order | a glance is listed after another resource, or on a later page |
+| Descriptor | `resources/read` returns something the contract refuses; the reasons are printed |
+| Long text | (warning) a text is over its limit and will be cut on the phone |
+| List cache hint | (warning) the list is not marked `public`, so pmcp.run cannot share it between users |
+| Read cache hint | the read is marked `public`, which could show one user's glance to another |
+
+For each glance it also prints what every widget size would show, for example
+`small: headline+gauge+asOf; lockCircular: gauge`.
+
+A phone reads a glance with one MCP 2026-07-28 request, so that version is
+tried first. A server that does not serve it is checked on 2025-11-25 with a
+warning, because the cache hints exist only on 2026-07-28. `cargo pmcp test
+check` says when a server offers glances.
 
 ## App Validation
 

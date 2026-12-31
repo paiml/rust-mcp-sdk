@@ -259,6 +259,10 @@ impl<P: AuthProvider> AuthProvider for OptionalAuthProvider<P> {
         self.inner.auth_scheme()
     }
 
+    fn resource_metadata_url(&self) -> Option<String> {
+        self.inner.resource_metadata_url()
+    }
+
     fn is_required(&self) -> bool {
         false // Make auth optional
     }

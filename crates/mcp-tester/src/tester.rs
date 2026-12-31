@@ -3017,13 +3017,22 @@ impl ServerTester {
     }
 
     pub async fn list_resources(&mut self) -> Result<pmcp::types::ListResourcesResult> {
+        self.list_resources_page(None).await
+    }
+
+    /// One page of `resources/list`: the first when `cursor` is `None`,
+    /// otherwise the page a previous result's `next_cursor` names.
+    pub async fn list_resources_page(
+        &mut self,
+        cursor: Option<String>,
+    ) -> Result<pmcp::types::ListResourcesResult> {
         // Try to use existing client if initialized
         if let Some(client) = &mut self.pmcp_client {
-            return client.list_resources(None).await.map_err(|e| e.into());
+            return client.list_resources(cursor).await.map_err(|e| e.into());
         }
 
         if let Some(client) = &mut self.stdio_client {
-            return client.list_resources(None).await.map_err(|e| e.into());
+            return client.list_resources(cursor).await.map_err(|e| e.into());
         }
 
         // Fallback implementation

@@ -1,0 +1,45 @@
+{
+  "v": 1,
+  "title": "dev environment",
+  "status": "problem",
+  "asOf": "2026-12-29T16:20:00Z",
+  "ttlSeconds": 900,
+  "headline": {
+    "value": "4",
+    "label": "problems, 22 to watch"
+  },
+  "rows": [
+    {
+      "title": "agent:Reporter",
+      "subtitle": "15 of 15 runs failed in 24 h",
+      "status": "problem"
+    },
+    {
+      "title": "builder:alpha",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+    },
+    {
+      "title": "builder:beta",
+      "subtitle": "Most recent build failed",
+      "status": "problem"
+    },
+    {
+      "title": "server:timetable",
+      "subtitle": "Proxy probably timing out",
+      "status": "problem",
+      "value": "19 err"
+    },
+    {
+      "title": "server:ledger",
+      "subtitle": "32 errors in 408 requests",
+      "status": "watch"
+    },
+    {
+      "title": "server:notes",
+      "subtitle": "35 errors in 2618 requests",
+      "status": "watch"
+    }
+  ],
+  "footnote": "2 blind spots: agent runs, aliases"
+}

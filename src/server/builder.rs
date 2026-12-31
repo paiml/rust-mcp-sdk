@@ -143,6 +143,10 @@ pub struct ServerCoreBuilder {
     /// `.skill(...)` / `.skills(...)` calls never produce nested wrappers.
     #[cfg(all(feature = "skills", not(target_arch = "wasm32")))]
     pending_skills: Option<Skills>,
+    /// Glances registered with `.glance(..)` / `.glances(..)`, put in front of
+    /// the other resources once, at `.build()`.
+    #[cfg(all(feature = "glance", not(target_arch = "wasm32")))]
+    pending_glances: crate::server::glance::Glances,
     /// Whether workflows registered from here on get the D-04a projected-skill
     /// prepend as prompt message `[0]`, set via
     /// [`Self::with_workflow_skill_prepend`].
@@ -207,6 +211,8 @@ impl ServerCoreBuilder {
             payload_limits: PayloadLimits::default(),
             #[cfg(all(feature = "skills", not(target_arch = "wasm32")))]
             pending_skills: None,
+            #[cfg(all(feature = "glance", not(target_arch = "wasm32")))]
+            pending_glances: crate::server::glance::Glances::new(),
             prepend_projected_skill: false,
         }
     }
@@ -361,6 +367,26 @@ impl ServerCoreBuilder {
             });
         }
 
+        self
+    }
+
+    /// Offer a glance: a small summary a phone shows as a widget.
+    ///
+    /// The server answers `resources/list` and `resources/read` for it, ahead
+    /// of the resources of a handler set with [`Self::resources`]. A
+    /// registration that breaks the contract is an error from
+    /// [`Self::build`]. See [`glance`](crate::server::glance).
+    #[cfg(all(feature = "glance", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn glance(self, glance: crate::server::glance::Glance) -> Self {
+        self.glances(crate::server::glance::Glances::new().add(glance))
+    }
+
+    /// Offer several glances. See [`Self::glance`].
+    #[cfg(all(feature = "glance", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub fn glances(mut self, glances: crate::server::glance::Glances) -> Self {
+        self.pending_glances = std::mem::take(&mut self.pending_glances).merge(glances);
         self
     }
 
@@ -1576,6 +1602,15 @@ impl ServerCoreBuilder {
             finalize_skills_resources(self.pending_skills.take(), self.resources.take());
         #[cfg(not(all(feature = "skills", not(target_arch = "wasm32"))))]
         let final_resources = self.resources.take();
+        // Glances go in front of every other resource. The capability is set
+        // here, not in `.glance(..)`, because `.capabilities(..)` replaces the
+        // whole value and may run after it.
+        #[cfg(all(feature = "glance", not(target_arch = "wasm32")))]
+        let final_resources = crate::server::glance::finalize_glance_resources(
+            std::mem::take(&mut self.pending_glances),
+            final_resources,
+            &mut self.capabilities,
+        )?;
 
         // Resolve the server-owned `requestState` codec EXACTLY ONCE, here at
         // BUILD time (Phase 113, HTTP-02) — before `supported_protocol_versions`

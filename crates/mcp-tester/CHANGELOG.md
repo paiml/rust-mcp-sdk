@@ -5,6 +5,20 @@ All notable changes to the `mcp-tester` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.4] - 2026-12-31
+
+Needs `pmcp` 2.28.0 or later.
+
+### Added
+
+- **`GlanceValidator`**: checks a server's glances against the glance contract.
+  It reads results the caller already fetched: `validate_list` (each entry, and
+  glances ahead of other resources), `validate_later_page`,
+  `validate_list_hints`, `validate_read` (shape, contract, what each widget size
+  shows) and `validate_read_hints`.
+- `ServerTester::list_resources_page(cursor)` reads one page of
+  `resources/list`. `list_resources()` is unchanged and reads the first page.
+
 ## [0.9.3] - 2026-12-24
 
 Three corrections to the dual-era run, reported by the pmcp.run platform team

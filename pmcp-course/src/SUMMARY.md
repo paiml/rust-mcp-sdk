@@ -182,6 +182,8 @@
 - [Agents & Teams: Deploy-Anywhere Agent Loops](./part8-advanced/ch24-agents-and-teams.md)
   - [Chapter 24 Exercises](./part8-advanced/ch24-exercises.md)
 
+- [Glances: Phone Widgets from Your Server](./part8-advanced/ch25-glances.md)
+
 ---
 
 # Appendices

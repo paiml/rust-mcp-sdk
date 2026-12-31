@@ -53,6 +53,7 @@ pub mod diagnostics;
 pub mod dual_run;
 pub mod era_diff;
 pub mod era_observations;
+pub mod glance_validator;
 pub mod post_deploy_report;
 pub mod report;
 pub mod scenario;
@@ -80,6 +81,7 @@ pub use era_diff::{
 pub use era_observations::{
     observe as observe_era, EraObservations, ObservationId, ObservedValue, PROBE_REGISTRY,
 };
+pub use glance_validator::GlanceValidator;
 pub use pmcp::client::oauth;
 pub use pmcp::client::oauth::{OAuthConfig, OAuthHelper};
 pub use post_deploy_report::{

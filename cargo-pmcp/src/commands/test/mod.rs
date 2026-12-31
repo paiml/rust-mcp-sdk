@@ -14,6 +14,7 @@ mod check;
 mod conformance;
 mod download;
 mod generate;
+mod glance;
 mod list;
 mod run;
 mod upload;
@@ -198,6 +199,41 @@ pub enum TestCommand {
 
         /// Output format: pretty (default, human-readable) or json (machine-readable
         /// for CI / Phase 79 post-deploy verifier consumption).
+        #[arg(long, value_enum, default_value = "pretty")]
+        format: TestFormatValue,
+
+        #[command(flatten)]
+        auth_flags: AuthFlags,
+    },
+
+    /// Check a server's glances (phone widgets) against the glance contract
+    ///
+    /// A glance is a small summary a phone shows as a home-screen widget: a
+    /// `glance://` resource whose descriptor the server writes. This lists the
+    /// server's glances, reads each one as the signed-in user, and checks the
+    /// list entry, the descriptor, the order of the list and the cache hints.
+    /// For each glance it prints what every widget size would show.
+    ///
+    /// A phone reads a glance with one MCP 2026-07-28 request, so that
+    /// protocol is tried first; a server that does not serve it is checked on
+    /// 2025-11-25 with a warning.
+    Glance {
+        /// URL of the MCP server to check
+        url: String,
+
+        /// Protocol version to use: auto (default), 2026-07-28 or 2025-11-25
+        #[arg(long, value_enum, default_value = "auto")]
+        protocol: glance::Protocol,
+
+        /// Strict mode: promote warnings to failures
+        #[arg(long)]
+        strict: bool,
+
+        /// Connection timeout in seconds
+        #[arg(long, default_value = "30")]
+        timeout: u64,
+
+        /// Output format: pretty (default) or json
         #[arg(long, value_enum, default_value = "pretty")]
         format: TestFormatValue,
 
@@ -445,6 +481,26 @@ impl TestCommand {
                         transport,
                         timeout,
                     },
+                    format,
+                    &auth_flags,
+                    global_flags,
+                ))
+            },
+
+            TestCommand::Glance {
+                url,
+                protocol,
+                strict,
+                timeout,
+                format,
+                auth_flags,
+            } => {
+                let runtime = tokio::runtime::Runtime::new()?;
+                runtime.block_on(glance::execute(
+                    url,
+                    protocol,
+                    strict,
+                    timeout,
                     format,
                     &auth_flags,
                     global_flags,

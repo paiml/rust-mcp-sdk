@@ -5,6 +5,23 @@ All notable changes to the `cargo-pmcp` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.0] - 2026-12-31
+
+Check a server's glances: the small summaries the PMCP Glance apps show as
+phone widgets.
+
+### Added
+
+- **`cargo pmcp test glance <url>`.** Lists the server's glances, reads each one
+  as the signed-in user and checks the list entry, the descriptor, the order of
+  the list and the cache hints against the glance contract
+  (`docs/glance/contract-v1.md`). For each glance it prints what every widget
+  size would show. MCP 2026-07-28 is tried first; a server that does not serve
+  it is checked on 2025-11-25 with a warning, because the cache hints exist only
+  on 2026-07-28. `--protocol` picks a version, `--strict` turns warnings into
+  failures, `--format json` prints the report as JSON.
+- `cargo pmcp test check` says when a server offers glances.
+
 ## [0.33.1] - 2026-12-24
 
 Corrections to `cargo pmcp test conformance --dual-run`, reported by the pmcp.run

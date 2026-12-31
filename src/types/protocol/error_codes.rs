@@ -20,8 +20,12 @@
 //! obligation that record imposes, is
 //! `.planning/phases/113-stateless-http-multi-round-trip-elicitation/113-SPEC-RECHECK.md`.
 //!
-//! v2 **semantic** error-code values (e.g. the resource-not-found
-//! `-32002`→`-32602` remap) remain absent: they are finalized only when the
+//! One remap is applied, at one site: a resource handler's own "resource not
+//! found" on `resources/read` ([`V1_RESOURCE_NOT_FOUND`], or `-32602`) is sent
+//! as `-32602` on 2026-07-28 by `server::core::read_resource_error_response`.
+//! The SDK itself never raises [`V1_RESOURCE_NOT_FOUND`].
+//!
+//! Other v2 **semantic** error-code values remain absent: they are finalized only when the
 //! 2026-07-28 `schema.json` publishes; see the Phase 112 VERS-06 final-schema
 //! finalization item tracked in the planning system (`112-VALIDATION.md` marks
 //! VERS-06 partial-until-final-schema). Those values are absent rather than
@@ -98,6 +102,16 @@ pub const REQUEST_TIMEOUT: i32 = -32001;
 /// `tests/v2_prohibited_error_codes.rs` measures it; adding a use of this name
 /// fails that test until the new site carries an era guard.
 pub const UNSUPPORTED_CAPABILITY: i32 = -32002;
+
+/// The code protocol versions before 2026-07-28 use for "resource not found"
+/// (`-32002`).
+///
+/// The SDK does not raise it. It is named so that a resource handler written
+/// for the older protocol is understood: `resources/read` passes it on as-is
+/// before 2026-07-28 and as [`INVALID_PARAMS`] on 2026-07-28, which must not
+/// carry this number. Its one use is
+/// `server::core::read_resource_error_response`.
+pub const V1_RESOURCE_NOT_FOUND: i32 = -32002;
 
 /// Frozen **v1-ONLY** task-pending code (`-32002`).
 ///

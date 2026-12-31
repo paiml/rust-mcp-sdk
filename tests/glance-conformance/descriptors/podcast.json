@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "title": "Listening queue",
+  "asOf": "2026-12-29T16:20:00Z",
+  "ttlSeconds": 900,
+  "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002",
+  "headline": {
+    "value": "24",
+    "unit": "min",
+    "label": "1 episode saved"
+  },
+  "rows": [
+    {
+      "title": "Teaching Yourself to Code: A Student Led Conversation on Tools!",
+      "subtitle": "Study Hall by the Example School of Design",
+      "value": "24 min",
+      "image": "https://images.example.com/art/0123456789abcdef0123456789abcdef.jpg",
+      "open": "https://podcasts.example.com/podcast/id1000000001?i=2000000002"
+    }
+  ]
+}

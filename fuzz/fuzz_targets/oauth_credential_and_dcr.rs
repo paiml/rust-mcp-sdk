@@ -78,7 +78,9 @@ fn check_credential_snapshot(data: &[u8]) {
     let Ok(document) = serde_json::from_slice::<serde_json::Value>(data) else {
         return;
     };
-    let version = document.get("schema_version").and_then(serde_json::Value::as_u64);
+    let version = document
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64);
 
     match version {
         // Schema 1 — the migration path.

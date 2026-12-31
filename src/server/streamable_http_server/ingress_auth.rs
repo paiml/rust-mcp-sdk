@@ -38,6 +38,29 @@ pub(crate) struct AuthPolicy {
     provider: Option<Arc<dyn AuthProvider>>,
     /// Consulted only when there is no provider.
     trust_proxy_identity_headers: bool,
+    /// The `WWW-Authenticate` value of a `401`: the provider's scheme and,
+    /// when it publishes one, where its sign-in metadata is.
+    challenge: Option<header::HeaderValue>,
+}
+
+/// The `WWW-Authenticate` value for `provider`.
+///
+/// A metadata URL that could not sit inside a quoted header parameter is left
+/// out, so a misconfigured provider still gets a well-formed challenge.
+fn challenge_for(provider: &dyn AuthProvider) -> Option<header::HeaderValue> {
+    let scheme = provider.auth_scheme();
+    let quotable = |url: &String| {
+        (url.starts_with("https://") || url.starts_with("http://"))
+            && !url
+                .chars()
+                .any(|c| c == '"' || c == '\\' || c.is_whitespace() || c.is_control())
+    };
+    let with_metadata = provider
+        .resource_metadata_url()
+        .filter(quotable)
+        .map(|url| format!("{scheme} resource_metadata=\"{url}\""))
+        .and_then(|value| header::HeaderValue::from_str(&value).ok());
+    with_metadata.or_else(|| header::HeaderValue::from_str(scheme).ok())
 }
 
 impl AuthPolicy {
@@ -58,6 +81,21 @@ impl AuthPolicy {
         let authorization = ingress::only_value(values.map(|value| value.to_str()))?;
         ingress::identify(provider.as_ref(), authorization).await
     }
+
+    /// The `401` for a refused request, with this server's challenge.
+    fn unauthorized(&self, message: &str) -> Response {
+        let mut response = create_error_response(
+            StatusCode::UNAUTHORIZED,
+            error_codes::AUTHENTICATION_REQUIRED,
+            message,
+        );
+        if let Some(challenge) = &self.challenge {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, challenge.clone());
+        }
+        response
+    }
 }
 
 /// The server's auth policy, read through the server handle on first use.
@@ -66,20 +104,14 @@ async fn policy(state: &ServerState) -> &AuthPolicy {
         .auth_policy
         .get_or_init(|| async {
             let server = state.server.get().await;
+            let provider = server.get_auth_provider();
             AuthPolicy {
-                provider: server.get_auth_provider(),
+                challenge: provider.as_deref().and_then(challenge_for),
+                provider,
                 trust_proxy_identity_headers: server.trusts_proxy_identity_headers(),
             }
         })
         .await
-}
-
-fn unauthorized(message: &str) -> Response {
-    create_error_response(
-        StatusCode::UNAUTHORIZED,
-        error_codes::AUTHENTICATION_REQUIRED,
-        message,
-    )
 }
 
 /// Authenticate a request: the caller's identity, or a `401`.
@@ -87,11 +119,11 @@ pub(crate) async fn authenticate(
     state: &ServerState,
     headers: &HeaderMap,
 ) -> std::result::Result<Option<AuthContext>, Response> {
-    policy(state)
-        .await
+    let policy = policy(state).await;
+    policy
         .authenticate(headers)
         .await
-        .map_err(|message| unauthorized(&message))
+        .map_err(|message| policy.unauthorized(&message))
 }
 
 /// [`authenticate`], reporting a refusal to the middleware error hook.
@@ -101,12 +133,13 @@ pub(crate) async fn authenticate_with_error_hook(
     http_middleware: &ServerHttpMiddlewareChain,
     context: &ServerHttpContext,
 ) -> std::result::Result<Option<AuthContext>, Response> {
-    match policy(state).await.authenticate(headers).await {
+    let policy = policy(state).await;
+    match policy.authenticate(headers).await {
         Ok(caller) => Ok(caller),
         Err(message) => {
             let error = crate::Error::authentication(message.clone());
             let _ = http_middleware.handle_error(&error, context).await;
-            Err(unauthorized(&message))
+            Err(policy.unauthorized(&message))
         },
     }
 }
@@ -126,7 +159,7 @@ pub(crate) async fn authenticate_response(
         .authenticate(headers)
         .await
         .map(Some)
-        .map_err(|message| unauthorized(&message))
+        .map_err(|message| policy.unauthorized(&message))
 }
 
 /// Authenticate a GET or DELETE, running the HTTP request middleware first.
@@ -179,7 +212,9 @@ mod tests {
         let policy = AuthPolicy {
             provider: Some(Arc::new(Open)),
             trust_proxy_identity_headers: false,
+            challenge: challenge_for(&Open),
         };
+        assert_eq!(policy.challenge.as_ref().unwrap(), "Bearer");
         let one = HeaderValue::from_static("Bearer a");
         let unreadable = HeaderValue::from_bytes(b"Bearer \xff").unwrap();
         for (values, let_in) in [
