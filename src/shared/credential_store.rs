@@ -16,7 +16,7 @@
 //! The practical consequence: a platform that keeps the same JSON document in
 //! `DynamoDB` or a KV store gets byte-identical parsing, migration and
 //! reporting behaviour to the CLI, because
-//! [`parse_credential_snapshot`](crate::shared::credential_store::parse_credential_snapshot)
+//! [`parse_credential_snapshot`]
 //! and
 //! [`CredentialSnapshot::to_bytes`](crate::shared::credential_store::CredentialSnapshot::to_bytes)
 //! are the ONLY places the on-disk shape is known. A gated file implementation
@@ -24,7 +24,7 @@
 //!
 //! # The key is three-part
 //!
-//! [`CredentialKey`](crate::shared::credential_store::CredentialKey) is
+//! [`CredentialKey`] is
 //! `(issuer, account, server)`. The issuer component is SEP-2352's requirement
 //! — "clients MUST NOT reuse client credentials from a different authorization
 //! server" holds by construction, with no enforcement branch, because a

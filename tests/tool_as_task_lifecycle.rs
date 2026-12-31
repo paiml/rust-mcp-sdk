@@ -440,7 +440,7 @@ mod property {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(48))]
 
-        /// CallToolResult survives serde_json::to_value -> from_value unchanged
+        /// `CallToolResult` survives `serde_json::to_value` -> `from_value` unchanged
         /// in content arity (the exact transform the wire path performs).
         #[test]
         fn call_tool_result_serde_round_trip(result in call_tool_result_strategy()) {
@@ -449,7 +449,7 @@ mod property {
             prop_assert_eq!(back.content.len(), result.content.len());
         }
 
-        /// TaskStatus survives serde round-trip and terminal classification is stable.
+        /// `TaskStatus` survives serde round-trip and terminal classification is stable.
         #[test]
         fn task_status_serde_round_trip(status in task_status_strategy()) {
             let value = serde_json::to_value(status).expect("serialize");
@@ -457,8 +457,8 @@ mod property {
             prop_assert_eq!(back.is_terminal(), status.is_terminal());
         }
 
-        /// A persisted CallToolResult round-trips through store set_result ->
-        /// get_result (owner-scoped) for a bounded set of generated values.
+        /// A persisted `CallToolResult` round-trips through store `set_result` ->
+        /// `get_result` (owner-scoped) for a bounded set of generated values.
         #[test]
         fn store_set_get_result_round_trip(result in call_tool_result_strategy()) {
             let rt = tokio::runtime::Builder::new_current_thread()

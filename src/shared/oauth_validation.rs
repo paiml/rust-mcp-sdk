@@ -9,18 +9,18 @@
 //!
 //! It also holds the pure half of authorization server metadata discovery: the
 //! hardened issuer parse
-//! ([`validate_issuer_url`](crate::shared::oauth_validation::validate_issuer_url)),
+//! ([`validate_issuer_url`]),
 //! SEP-2351's ORDERED candidate list
-//! ([`discovery_url_candidates`](crate::shared::oauth_validation::discovery_url_candidates)),
+//! ([`discovery_url_candidates`]),
 //! RFC 8414 §3.3's anchor comparison
-//! ([`issuer_matches_metadata`](crate::shared::oauth_validation::issuer_matches_metadata))
+//! ([`issuer_matches_metadata`])
 //! and the failure matrix every probe loop shares
-//! ([`classify_discovery_failure`](crate::shared::oauth_validation::classify_discovery_failure)).
+//! ([`classify_discovery_failure`]).
 //! The PROBING — and therefore the network — belongs to the callers; that split
 //! is what makes a MUST-ordered probe sequence testable offline. The same
 //! module derives OpenID Connect's `application_type` from a client's
 //! `redirect_uris`
-//! ([`derive_application_type`](crate::shared::oauth_validation::derive_application_type)),
+//! ([`derive_application_type`]),
 //! which is the value SEP-837 makes an MCP client MUST send at Dynamic Client
 //! Registration.
 //!
@@ -61,7 +61,7 @@
 //! Note rows 1 and 3 are the SAME action. An `iss` that is present is *always*
 //! compared; the only thing the advertised flag changes is whether ABSENCE is
 //! fatal. That is why
-//! [`IssPresence`](crate::shared::oauth_validation::IssPresence) has no
+//! [`IssPresence`] has no
 //! "disabled" variant.
 //!
 //! The specification also forbids normalizing before comparison: "clients MUST

@@ -321,8 +321,10 @@ server prints the builder call from [For servers](#for-servers).
 `test conformance --dual-run` runs the same suite once per version and compares
 what it observed against a baseline of the differences the two versions are
 supposed to have. On its own `--dual-run` only reports; with
-`--fail-on-era-findings` a failed v2 test or an unexpected difference fails the
-command, which is the form to use in CI.
+`--fail-on-era-findings` a failed v2 test, an unexpected difference, or an
+answer in the shape of the other version (a v2 `tools/list` result without
+`resultType`, or a v1 one with it) fails the command, which is the form to use
+in CI. With `--format json` the comparison is in the `era_comparison` object.
 
 Run it against the **public** host name, not the process behind it. Everything
 between a client and your server has to carry v2 too: the `Mcp-Method` and

@@ -3565,28 +3565,54 @@ impl RawProbeOutcome {
     }
 }
 
-/// Maximum response bytes a raw probe reads. Bounds a streaming SSE server.
-const MAX_PROBE_BODY_BYTES: usize = 64 * 1024;
-
-/// Truncate a probe response body to [`MAX_PROBE_BODY_BYTES`] on a CHARACTER
-/// boundary.
+/// Maximum response bytes a raw probe reads.
 ///
-/// Slicing a `str` at a raw byte index PANICS when that index lands inside a
-/// multi-byte UTF-8 sequence, and a 64 KiB cut through a body containing any
-/// non-ASCII text (a server name, an error message, a tool description) lands
-/// there roughly three times in four. A testing tool must not panic on what a
-/// server sent it, so the cut is walked back to the nearest boundary.
+/// Large enough for a long `tools/list` (lists of 90 KB are seen in practice),
+/// small enough to bound a server that never stops sending.
+const MAX_PROBE_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Add one received chunk to a probe body, unless the body would then exceed
+/// `limit` bytes. Returns `false`, leaving `body` unchanged, when it would.
+///
+/// A body is never cut: a cut JSON document no longer parses as the answer it
+/// was, and reading it anyway reports every field in it as absent. An answer
+/// that is too large is refused whole and reported as such.
 ///
 /// PURE and unit-tested below.
-fn truncate_probe_body(text: &str) -> &str {
-    if text.len() <= MAX_PROBE_BODY_BYTES {
-        return text;
+fn push_probe_chunk(body: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bool {
+    if chunk.len() > limit.saturating_sub(body.len()) {
+        return false;
     }
-    let mut end = MAX_PROBE_BODY_BYTES;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
+    body.extend_from_slice(chunk);
+    true
+}
+
+/// Read a probe's response body, at most [`MAX_PROBE_BODY_BYTES`] of it.
+///
+/// A transport error while reading yields an empty body, as an unreadable body
+/// always has here. A body above the limit is an `Err`: the caller could not
+/// establish its fact, which is not the same as observing that a field is
+/// absent.
+async fn read_probe_body(
+    mut response: reqwest::Response,
+    method: &str,
+) -> std::result::Result<String, String> {
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if !push_probe_chunk(&mut body, &chunk, MAX_PROBE_BODY_BYTES) {
+                    return Err(format!(
+                        "the {method} answer is larger than {MAX_PROBE_BODY_BYTES} bytes and was \
+                         not read"
+                    ));
+                }
+            },
+            Ok(None) => break,
+            Err(_) => return Ok(String::new()),
+        }
     }
-    &text[..end]
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 /// Extract the JSON-RPC envelope from a response body that may be SSE-framed.
@@ -3714,8 +3740,8 @@ impl ServerTester {
             .get(MCP_SESSION_ID)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
-        let text = response.text().await.unwrap_or_default();
-        let envelope = extract_jsonrpc_envelope(&content_type, truncate_probe_body(&text));
+        let text = read_probe_body(response, method).await?;
+        let envelope = extract_jsonrpc_envelope(&content_type, &text);
 
         let result = envelope
             .as_ref()
@@ -4225,29 +4251,25 @@ mod raw_probe_seam {
         assert!(extract_jsonrpc_envelope("application/json", "not json").is_none());
     }
 
-    /// An oversized body whose 64 KiB mark falls INSIDE a multi-byte character
-    /// must be cut back to a boundary, not sliced through — a raw byte slice
-    /// there panics, and a testing tool must not panic on what a server sent.
+    /// A body is taken whole or refused whole. A cut body would be read as an
+    /// answer whose fields are absent.
     #[test]
-    fn probe_body_truncation_never_splits_a_character() {
-        // Pad to one byte short of the cap, then push multi-byte characters so
-        // the cap lands mid-sequence.
-        let mut body = "a".repeat(MAX_PROBE_BODY_BYTES - 1);
-        body.push_str(&"é".repeat(64));
-        let cut = truncate_probe_body(&body);
-        assert!(cut.len() <= MAX_PROBE_BODY_BYTES);
-        assert_eq!(
-            cut.len(),
-            MAX_PROBE_BODY_BYTES - 1,
-            "the cut must walk back off the multi-byte sequence"
+    fn a_probe_body_above_the_limit_is_refused_not_cut() {
+        let mut body = Vec::new();
+        assert!(push_probe_chunk(&mut body, b"abcd", 6));
+        assert!(
+            push_probe_chunk(&mut body, b"ef", 6),
+            "exactly the limit fits"
         );
+        assert!(!push_probe_chunk(&mut body, b"g", 6));
+        assert_eq!(body, b"abcdef", "a refused chunk leaves the body unchanged");
+    }
 
-        let short = "under the cap";
-        assert_eq!(
-            truncate_probe_body(short),
-            short,
-            "a short body is untouched"
-        );
+    /// The limit must clear the list sizes seen on deployed servers (86 KB and
+    /// 93 KB), with room to spare.
+    #[test]
+    fn the_probe_limit_clears_a_long_tool_list() {
+        assert!(MAX_PROBE_BODY_BYTES >= 1024 * 1024);
     }
 
     // CLAUDE.md ALWAYS / PROPERTY testing: both pure seams are TOTAL.
@@ -4259,13 +4281,26 @@ mod raw_probe_seam {
             let _ = extract_jsonrpc_envelope(&ct, &body);
         }
 
-        /// `truncate_probe_body` is TOTAL: it returns a valid prefix for any
-        /// text, at any length, without unwinding.
+        /// FALSIFY-MTDE-009: chunks are accepted exactly while the total fits,
+        /// and the body is always a whole prefix of what was sent.
         #[test]
-        fn probe_body_truncation_never_panics(body in ".*") {
-            let cut = truncate_probe_body(&body);
-            proptest::prop_assert!(cut.len() <= body.len());
-            proptest::prop_assert!(body.starts_with(cut));
+        fn probe_chunks_are_taken_whole_or_refused(
+            chunks in proptest::collection::vec(proptest::collection::vec(proptest::prelude::any::<u8>(), 0..40), 0..12),
+            limit in 0usize..200,
+        ) {
+            let mut body = Vec::new();
+            let mut sent = Vec::new();
+            for chunk in &chunks {
+                let fits = sent.len() + chunk.len() <= limit;
+                let taken = push_probe_chunk(&mut body, chunk, limit);
+                proptest::prop_assert_eq!(taken, fits);
+                if !taken {
+                    break;
+                }
+                sent.extend_from_slice(chunk);
+            }
+            proptest::prop_assert!(body.len() <= limit);
+            proptest::prop_assert_eq!(body, sent);
         }
 
         /// Whatever the method name, a v2 body is valid JSON carrying the era

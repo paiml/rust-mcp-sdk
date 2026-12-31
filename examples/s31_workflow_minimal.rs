@@ -73,7 +73,10 @@ fn main() {
             .arg("discriminant_result", from_step("discriminant")) // ← Reference entire output
             .arg("root1_result", from_step("root1")) // ← Reference entire output
             .arg("root2_result", from_step("root2")) // ← Reference entire output
-            .arg("format_template", constant(json!("Solution: x = {root1} or x = {root2}")))
+            .arg(
+                "format_template",
+                constant(json!("Solution: x = {root1} or x = {root2}")),
+            )
             .bind("formatted_solution"),
     );
 

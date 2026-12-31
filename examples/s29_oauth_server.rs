@@ -170,11 +170,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Add public tool - no auth required
         .tool("get_time", GetTimeTool)
         // Add read-only tool - requires 'read' scope
-        .tool("read_data", ReadDataTool { auth_middleware: read_middleware })
+        .tool(
+            "read_data",
+            ReadDataTool {
+                auth_middleware: read_middleware,
+            },
+        )
         // Add write tool - requires 'write' scope
-        .tool("write_data", WriteDataTool { auth_middleware: write_middleware })
+        .tool(
+            "write_data",
+            WriteDataTool {
+                auth_middleware: write_middleware,
+            },
+        )
         // Add admin tool - requires 'admin' scope
-        .tool("admin_operation", AdminOperationTool { auth_middleware: admin_middleware })
+        .tool(
+            "admin_operation",
+            AdminOperationTool {
+                auth_middleware: admin_middleware,
+            },
+        )
         .build()?;
 
     // Print OAuth endpoints

@@ -28,7 +28,7 @@
 //! writes its version, B writes its version — and A's credential is gone with no
 //! error anywhere. So the unit of work here is a SERIALIZED read-modify-write,
 //! not merely an atomic write. See
-//! [`FileCredentialStore`](crate::shared::credential_file::FileCredentialStore)
+//! [`FileCredentialStore`]
 //! for what that buys and, just as importantly, what it does not.
 //!
 //! # Examples

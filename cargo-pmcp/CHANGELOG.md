@@ -5,6 +5,32 @@ All notable changes to the `cargo-pmcp` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.1] - 2026-12-24
+
+Corrections to `cargo pmcp test conformance --dual-run`, reported by the pmcp.run
+platform team. Requires `mcp-tester` 0.9.3.
+
+### Fixed
+
+- **Long answers were misread.** A `tools/list` above 64 KiB was cut before it
+  was parsed, so its fields were reported as absent and the comparison listed
+  rows as MISSING that were fine. Answers up to 4 MiB are now read whole. A
+  larger one is reported as not read.
+- **`--fail-on-era-findings` did not catch a cache that mixes up the protocol
+  versions.** It now fails when a 2026-07-28 `tools/list` answer has no
+  `resultType`, or a 2025-11-25 one has it. Expect a new failure if something in
+  front of your server answers both versions from one cache entry.
+- A comparison row that could not be made, for example because the request was
+  refused, now says so and gives the reason.
+
+### Added
+
+- **`--format json` carries the comparison.** Under `--dual-run`, when the server
+  serves both versions, the JSON document has an `era_comparison` object: both
+  suite summaries, the failed 2026-07-28 tests, the counts and every classified
+  row. A single run's JSON is unchanged. The text comparison still goes to
+  stderr.
+
 ## [0.33.0] - 2026-12-23
 
 Check a server under both MCP protocol versions, 2025-11-25 and 2026-07-28.

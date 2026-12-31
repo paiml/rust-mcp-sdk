@@ -285,7 +285,11 @@ fn create_logseq_task_workflow() -> SequentialWorkflow {
         "add_project_task",
         "add a task to a Logseq project with intelligent project name matching",
     )
-    .argument("project", "The project name (can be fuzzy, e.g., 'MCP Tester')", true)
+    .argument(
+        "project",
+        "The project name (can be fuzzy, e.g., 'MCP Tester')",
+        true,
+    )
     .argument("task", "The task description", true)
     // Step 1: Server executes this (deterministic)
     .step(

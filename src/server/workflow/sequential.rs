@@ -404,7 +404,7 @@ mod tests {
             )
             .step(
                 WorkflowStep::new("step2", ToolHandle::new("review"))
-                    .arg("content", from_step("content"))  // Reference binding, not step name
+                    .arg("content", from_step("content")) // Reference binding, not step name
                     .bind("review"),
             );
 
@@ -473,13 +473,13 @@ mod tests {
                 )
                 .step(
                     WorkflowStep::new("review", ToolHandle::new("review_content"))
-                        .arg("content", from_step("draft"))  // Reference binding name
+                        .arg("content", from_step("draft")) // Reference binding name
                         .arg("criteria", constant(json!(["grammar", "clarity", "tone"])))
                         .bind("review_result"),
                 )
                 .step(
                     WorkflowStep::new("publish", ToolHandle::new("publish_content"))
-                        .arg("content", field("draft", "text"))  // Reference binding name
+                        .arg("content", field("draft", "text")) // Reference binding name
                         .arg("metadata", field("review_result", "metadata")), // Reference binding name
                 );
 

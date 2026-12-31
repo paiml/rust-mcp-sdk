@@ -1479,7 +1479,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// For every TaskStatus and any poll_interval, poll_decision() returns
+        /// For every `TaskStatus` and any `poll_interval`, `poll_decision()` returns
         /// exactly the mapped variant — the classifier never drifts.
         #[test]
         fn poll_decision_matches_expected_map(

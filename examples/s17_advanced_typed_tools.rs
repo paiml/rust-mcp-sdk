@@ -373,7 +373,7 @@ async fn main() -> Result<()> {
                                 "content": "File contents here...",
                                 "encoding": args.options.encoding
                             })
-                        }
+                        },
                         FileOpType::Write { content } => {
                             // Validate content size (max 10MB)
                             if content.len() > 10_485_760 {
@@ -389,7 +389,7 @@ async fn main() -> Result<()> {
                                 "overwrite": args.options.overwrite,
                                 "backup_created": args.options.backup
                             })
-                        }
+                        },
                         FileOpType::Copy { destination } => {
                             // Validate destination is also in /tmp
                             if !destination.starts_with("/tmp/") {
@@ -409,7 +409,7 @@ async fn main() -> Result<()> {
                                 "destination": destination,
                                 "success": true
                             })
-                        }
+                        },
                         FileOpType::Delete => {
                             json!({
                                 "operation": "delete",
@@ -417,7 +417,7 @@ async fn main() -> Result<()> {
                                 "backup_created": args.options.backup,
                                 "success": true
                             })
-                        }
+                        },
                     };
 
                     Ok(result)
@@ -438,7 +438,8 @@ async fn main() -> Result<()> {
                     }
 
                     // Validate currency format (3 uppercase letters)
-                    if args.currency.len() != 3 || !args.currency.chars().all(|c| c.is_uppercase()) {
+                    if args.currency.len() != 3 || !args.currency.chars().all(|c| c.is_uppercase())
+                    {
                         return Err(pmcp::Error::Validation(
                             "Currency must be a 3-letter ISO code (e.g., USD)".to_string(),
                         ));
@@ -484,7 +485,8 @@ async fn main() -> Result<()> {
                         }
                         if !entry.key.chars().all(|c| c.is_alphanumeric() || c == '_') {
                             return Err(pmcp::Error::Validation(
-                                "Metadata key must be alphanumeric with underscores only".to_string(),
+                                "Metadata key must be alphanumeric with underscores only"
+                                    .to_string(),
                             ));
                         }
                         if entry.value.len() > 200 {
@@ -496,9 +498,14 @@ async fn main() -> Result<()> {
 
                     // Validate and process based on payment method
                     let method_details = match &args.payment_method {
-                        PaymentMethod::CreditCard { last_four, holder_name } => {
+                        PaymentMethod::CreditCard {
+                            last_four,
+                            holder_name,
+                        } => {
                             // Validate last_four is exactly 4 digits
-                            if last_four.len() != 4 || !last_four.chars().all(|c| c.is_ascii_digit()) {
+                            if last_four.len() != 4
+                                || !last_four.chars().all(|c| c.is_ascii_digit())
+                            {
                                 return Err(pmcp::Error::Validation(
                                     "Card last four must be exactly 4 digits".to_string(),
                                 ));
@@ -515,12 +522,13 @@ async fn main() -> Result<()> {
                                 "last_four": last_four,
                                 "holder": holder_name
                             })
-                        }
+                        },
                         PaymentMethod::BankTransfer { account } => {
                             // Validate account length (IBAN or account number)
                             if account.len() < 15 || account.len() > 34 {
                                 return Err(pmcp::Error::Validation(
-                                    "Account must be 15-34 characters (IBAN or account number)".to_string(),
+                                    "Account must be 15-34 characters (IBAN or account number)"
+                                        .to_string(),
                                 ));
                             }
 
@@ -528,7 +536,7 @@ async fn main() -> Result<()> {
                                 "type": "bank_transfer",
                                 "account": format!("{}****", &account[..4.min(account.len())])
                             })
-                        }
+                        },
                         PaymentMethod::Wallet { provider } => {
                             // Validate wallet provider
                             let valid_providers = ["paypal", "apple_pay", "google_pay"];
@@ -543,7 +551,7 @@ async fn main() -> Result<()> {
                                 "type": "wallet",
                                 "provider": provider
                             })
-                        }
+                        },
                     };
 
                     Ok(json!({

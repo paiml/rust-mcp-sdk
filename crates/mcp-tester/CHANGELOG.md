@@ -5,6 +5,35 @@ All notable changes to the `mcp-tester` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.3] - 2026-12-24
+
+Three corrections to the dual-era run, reported by the pmcp.run platform team
+after running it through their proxy.
+
+### Fixed
+
+- **An answer above 64 KiB was cut and then read as if its fields were absent.**
+  A raw probe cut the response body at 64 KiB before parsing it. A cut JSON
+  document does not parse, so a long `tools/list` had `resultType`, `serverInfo`
+  and the cache hints reported as absent, and the comparison listed rows as
+  MISSING that were fine. A probe now reads up to 4 MiB and never cuts: a larger
+  answer is refused whole and its observations are `unavailable`.
+- **A request answered without a result was read as "field absent".** The
+  `resultType`, `serverInfo` and cache-hint observations are now `unavailable`
+  when `tools/list` is refused, for example for a missing login.
+- **A row that could not be compared said the difference "no longer
+  reproduces".** It now says the comparison could not be made, and why. The row
+  is still counted as MISSING.
+
+### Changed
+
+- **`fold_era_findings` with the gate fails an answer in the shape of the other
+  protocol version**: a 2026-07-28 `tools/list` result without `resultType`, or
+  a 2025-11-25 one with it. This is what a cache in front of the server produces
+  when it keeps one answer for both versions. The comparison cannot catch it,
+  because both runs then observe the same value, which is MISSING, and MISSING
+  does not fail a run. An answer that could not be read is not judged.
+
 ## [0.9.2] - 2026-12-23
 
 ### Added
