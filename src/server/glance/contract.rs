@@ -427,40 +427,42 @@ fn byte_is(bytes: &[u8], at: usize, expected: u8) -> Option<()> {
     (bytes.get(at) == Some(&expected)).then_some(())
 }
 
-fn parse_time(b: &[u8]) -> Option<()> {
-    let year = digits(b, 0, 4)?;
-    byte_is(b, 4, b'-')?;
-    let month = digits(b, 5, 2)?;
-    byte_is(b, 7, b'-')?;
-    let day = digits(b, 8, 2)?;
-    byte_is(b, 10, b'T')?;
-    let hour = digits(b, 11, 2)?;
-    byte_is(b, 13, b':')?;
-    let minute = digits(b, 14, 2)?;
-    byte_is(b, 16, b':')?;
-    let second = digits(b, 17, 2)?;
+/// Three two-digit numbers (four digits for the first when `wide`) with a
+/// separator between them, starting at `at`: a date or a clock time.
+fn triple(b: &[u8], at: usize, wide: bool, separator: u8) -> Option<[u32; 3]> {
+    let first_len = if wide { 4 } else { 2 };
+    let first = digits(b, at, first_len)?;
+    byte_is(b, at + first_len, separator)?;
+    let second = digits(b, at + first_len + 1, 2)?;
+    byte_is(b, at + first_len + 3, separator)?;
+    let third = digits(b, at + first_len + 4, 2)?;
+    Some([first, second, third])
+}
+
+fn days_in_month(year: u32, month: u32) -> Option<u32> {
     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return None,
-    };
-    if day < 1 || day > days || hour > 23 || minute > 59 || second > 59 {
-        return None;
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => Some(31),
+        4 | 6 | 9 | 11 => Some(30),
+        2 => Some(if leap { 29 } else { 28 }),
+        _ => None,
     }
-    let mut at = 19;
-    if b.get(at) == Some(&b'.') {
-        let fraction = b[at + 1..]
-            .iter()
-            .take_while(|c| c.is_ascii_digit())
-            .count();
-        if !(1..=9).contains(&fraction) {
-            return None;
-        }
-        at += 1 + fraction;
+}
+
+/// Where the text continues after an optional `.` and one to nine digits.
+fn after_fraction(b: &[u8], at: usize) -> Option<usize> {
+    if b.get(at) != Some(&b'.') {
+        return Some(at);
     }
+    let fraction = b[at + 1..]
+        .iter()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    (1..=9).contains(&fraction).then_some(at + 1 + fraction)
+}
+
+/// The zone, `Z` or `+hh:mm` / `-hh:mm`, which must end the text.
+fn zone(b: &[u8], at: usize) -> Option<()> {
     match b.get(at)? {
         b'Z' => (b.len() == at + 1).then_some(()),
         b'+' | b'-' => {
@@ -471,6 +473,18 @@ fn parse_time(b: &[u8]) -> Option<()> {
         },
         _ => None,
     }
+}
+
+fn parse_time(b: &[u8]) -> Option<()> {
+    let [year, month, day] = triple(b, 0, true, b'-')?;
+    byte_is(b, 10, b'T')?;
+    let [hour, minute, second] = triple(b, 11, false, b':')?;
+    let real_date = (1..=days_in_month(year, month)?).contains(&day);
+    let real_clock = hour <= 23 && minute <= 59 && second <= 59;
+    if !(real_date && real_clock) {
+        return None;
+    }
+    zone(b, after_fraction(b, 19)?)
 }
 
 /// Cut a text to `max` characters, ending it with `…` when anything was removed.
