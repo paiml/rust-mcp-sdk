@@ -5,6 +5,16 @@ All notable changes to the `mcp-tester` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.5] - 2026-12-31
+
+Needs `pmcp` 2.29.0 or later.
+
+### Added
+
+- `GlanceValidator::sizes` reads the sizes a glance's list entry offers, and
+  `GlanceValidator::validate_read_for_sizes` reports what is shown at those
+  sizes only. `validate_read` still reports all six.
+
 ## [0.9.4] - 2026-12-31
 
 Needs `pmcp` 2.28.0 or later.

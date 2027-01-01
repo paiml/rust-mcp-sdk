@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value};
 
-/// The limits of contract v1, revision 2.
+/// The limits of contract v1, revision 3.
 pub mod limits {
     /// Largest descriptor, in bytes of UTF-8 JSON text.
     pub const BYTES: usize = 4096;
@@ -389,6 +389,24 @@ fn has_length(value: Option<&Value>) -> bool {
     }
 }
 
+/// Whether a glance may carry `url` as a link or an image: `https://`, then a
+/// host with no `@` and no white space.
+///
+/// An address with credentials (`https://user:pw@host/..`) is refused, and a
+/// descriptor with one such link is refused whole, so test a link that comes
+/// from a feed or a user before adding it.
+///
+/// ```
+/// use pmcp::server::glance::is_https_link;
+///
+/// assert!(is_https_link("https://example.com/episode/41"));
+/// assert!(!is_https_link("http://example.com/"));
+/// assert!(!is_https_link("https://user:pw@example.com/feed"));
+/// ```
+pub fn is_https_link(url: &str) -> bool {
+    is_https(url)
+}
+
 /// `https://`, then a host with no `@` and no white space.
 pub(super) fn is_https(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
@@ -487,8 +505,20 @@ fn parse_time(b: &[u8]) -> Option<()> {
     zone(b, after_fraction(b, 19)?)
 }
 
-/// Cut a text to `max` characters, ending it with `…` when anything was removed.
-pub(super) fn cut(text: &str, max: usize) -> String {
+/// Cut a text to `max` characters the way a phone does: a text over the limit
+/// keeps `max - 1` characters and ends with `…`.
+///
+/// A server whose text comes from a feed or a user can cut it with this, with
+/// a limit from [`limits`], so that nothing is cut later and the check has no
+/// warning.
+///
+/// ```
+/// use pmcp::server::glance::{cut, limits};
+///
+/// assert_eq!(cut("Short", limits::TEXT), "Short");
+/// assert_eq!(cut("A long title", 6), "A lon…");
+/// ```
+pub fn cut(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }

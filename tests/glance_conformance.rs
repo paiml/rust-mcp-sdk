@@ -34,7 +34,7 @@ fn the_cases_are_for_this_contract_revision() {
     let cases = cases();
     assert_eq!(
         (&cases["contract"], &cases["revision"]),
-        (&json!(1), &json!(2))
+        (&json!(1), &json!(3))
     );
     let size_names: Vec<&str> = GlanceSize::ALL.iter().map(|size| size.as_str()).collect();
     assert_eq!(cases["sizes"], json!(size_names));

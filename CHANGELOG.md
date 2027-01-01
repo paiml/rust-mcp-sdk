@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [2.29.0] - 2026-12-31
+
+Glances, after the first two servers and both phone apps used them. Ships
+`cargo-pmcp` **0.34.1** and `mcp-tester` **0.9.5**. Nothing on the wire
+changes, and no server has to change.
+
+### Added
+
+- **`GlanceDescriptor::try_row`** adds a row only when the descriptor still
+  passes the contract with it, and returns the reasons when it does not. One
+  refused link or an over-long address no longer has to empty the widget: try
+  the row again without its image or its link.
+- **`glance::cut`** cuts a text the way a phone does, and
+  **`glance::is_https_link`** says whether a link or image address is allowed.
+- **`Glances::shared_list`** declares that the server's whole resource list is
+  the same for every caller. A server with its own resource handler beside its
+  glances can then have the list marked `public` on MCP 2026-07-28; a page that
+  handler marked itself is not changed.
+
+### Changed
+
+- **Text over its limit is logged at `debug`, not `warn`.** A phone reads a
+  glance about every fifteen minutes, so a long title from a feed gave about
+  96 warning lines a day for each user. `GlanceDescriptor::check` still
+  returns the warnings, so a test can hold that nothing is cut.
+- **Glance contract v1, revision 3**: text only. It says what a row's link
+  does, that a home-screen widget can have several tap targets, that `asOf`
+  may be shown as a time, that a phone may show fewer rows than the most a
+  size allows, and that the phone names the connector in the way the chosen
+  chat understands. The shared cases change in their revision number only.
+
 ## [2.28.0] - 2026-12-31
 
 Glances: a server can offer small summaries that the PMCP Glance apps show as

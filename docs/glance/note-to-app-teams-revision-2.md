@@ -32,7 +32,7 @@ revision 2" lists the same points.
 ## Rule changes in revision 2
 
 1. **`prompt` is at most 240 characters** (it was 280), and a longer one is
-   refused, not cut. The phone adds a space and `@name`; keep the name at 40
+   refused, not cut. The phone adds a space and `@name`; keep the name at 38
    characters or fewer so the total stays within the 280 that Android spike 028
    tested.
 2. **`prompt` may not contain a word that starts with `@`.** The phone adds the

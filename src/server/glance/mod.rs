@@ -54,6 +54,14 @@
 //! cache hints protocol 2026-07-28 carries, and keeps the glance entries ahead
 //! of the server's other resources.
 //!
+//! # Text and links that come from somewhere else
+//!
+//! A descriptor that breaks one rule is not sent at all. When titles, links or
+//! images come from a feed or a user, keep one bad value from emptying the
+//! widget: cut text with [`cut`], test a link with [`is_https_link`], and add
+//! rows with [`GlanceDescriptor::try_row`], which leaves out a row that does
+//! not fit and says why.
+//!
 //! # What the SDK guarantees, and what it cannot
 //!
 //! - A descriptor that breaks the contract is never sent: the caller gets an
@@ -69,7 +77,7 @@ mod descriptor;
 mod plan;
 mod registry;
 
-pub use contract::{check_text, check_value, limits, GlanceReport};
+pub use contract::{check_text, check_value, cut, is_https_link, limits, GlanceReport};
 pub use descriptor::{
     Delta, Direction, Gauge, GlanceDescriptor, GlanceRow, GlanceSize, GlanceStatus, Headline,
     Sentiment,

@@ -1,4 +1,4 @@
-// Glance contract v1, revision 2: the reference checker. The contract is docs/glance/contract-v1.md.
+// Glance contract v1, revision 3: the reference checker. The contract is docs/glance/contract-v1.md.
 // validate() says whether a descriptor is acceptable, plan() says which parts a widget of a given
 // size shows, render() draws that plan as HTML (a stand-in for the SwiftUI / Jetpack Glance renderers).
 // The Rust implementation in src/server/glance/ and both phone apps must give the same answers; the
@@ -28,14 +28,14 @@
     prompt: 240,
     mention: 40,
   };
-  const REVISION = 2;
+  const REVISION = 3;
   const STATUS = ['ok', 'watch', 'problem', 'unknown'];
   const SENTIMENT = ['good', 'bad', 'neutral'];
   const DIRECTION = ['up', 'down', 'flat'];
 
   // Widget sizes. Points are an iPhone's; Android cells are close enough for a contract check.
   const FAMILIES = {
-    small: { w: 170, h: 170, rows: 0, taps: 'one' },
+    small: { w: 170, h: 170, rows: 0, taps: 'each' },
     medium: { w: 364, h: 170, rows: 3, taps: 'each' },
     large: { w: 364, h: 382, rows: 6, taps: 'each' },
     lockRectangular: { w: 172, h: 76, rows: 0, taps: 'one', mono: true },

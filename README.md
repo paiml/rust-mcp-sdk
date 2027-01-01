@@ -27,11 +27,11 @@ put a summary from your server on a phone's home screen.
 
 ## Install
 
-pmcp 2.28 needs Rust 1.91.0 or later. Add it with the features you use:
+pmcp 2.29 needs Rust 1.91.0 or later. Add it with the features you use:
 
 ```toml
 [dependencies]
-pmcp = { version = "2.28", features = ["schema-generation"] }
+pmcp = { version = "2.29", features = ["schema-generation"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

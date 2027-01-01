@@ -1,6 +1,6 @@
 {
  "contract": 1,
- "revision": 2,
+ "revision": 3,
  "limits": {
   "bytes": 4096,
   "title": 28,

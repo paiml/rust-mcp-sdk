@@ -185,9 +185,45 @@ impl GlanceValidator {
         )
     }
 
+    /// The widget sizes a list entry offers, in the contract's order. All six
+    /// when the entry does not say, so nothing is hidden from the report.
+    pub fn sizes(entry: &ResourceInfo) -> Vec<GlanceSize> {
+        let listed: Vec<GlanceSize> = entry
+            .meta
+            .as_ref()
+            .and_then(|m| m.get(GLANCE_META_KEY))
+            .and_then(|g| g.get("sizes"))
+            .and_then(Value::as_array)
+            .map(|sizes| {
+                sizes
+                    .iter()
+                    .filter_map(|size| serde_json::from_value(size.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if listed.is_empty() {
+            return GlanceSize::ALL.to_vec();
+        }
+        GlanceSize::ALL
+            .into_iter()
+            .filter(|size| listed.contains(size))
+            .collect()
+    }
+
     /// Check one glance's `resources/read` answer: shape, contract, and what
-    /// each widget size would show.
+    /// each of the six widget sizes would show.
     pub fn validate_read(&self, uri: &str, result: &ReadResourceResult) -> Vec<TestResult> {
+        self.validate_read_for_sizes(uri, result, &GlanceSize::ALL)
+    }
+
+    /// As [`Self::validate_read`], reporting only the sizes the glance
+    /// offers: pass [`Self::sizes`] of its list entry.
+    pub fn validate_read_for_sizes(
+        &self,
+        uri: &str,
+        result: &ReadResourceResult,
+        offered: &[GlanceSize],
+    ) -> Vec<TestResult> {
         let name = format!("Glance {uri}");
         let text = match Self::descriptor_text(uri, result) {
             Ok(text) => text,
@@ -205,9 +241,9 @@ impl GlanceValidator {
             Ok(descriptor) => descriptor,
             Err(error) => return vec![fail(name, error.to_string())],
         };
-        let sizes: Vec<String> = GlanceSize::ALL
-            .into_iter()
-            .map(|size| format!("{size}: {}", plan(&descriptor, size).shown().join("+")))
+        let sizes: Vec<String> = offered
+            .iter()
+            .map(|&size| format!("{size}: {}", plan(&descriptor, size).shown().join("+")))
             .collect();
         let mut results = vec![pass(
             name.clone(),
@@ -309,6 +345,27 @@ mod tests {
             text,
             GLANCE_MIME_TYPE,
         )])
+    }
+
+    #[test]
+    fn sizes_are_the_offered_ones_or_all_six() {
+        let entry = |sizes: Value| {
+            let mut meta = serde_json::Map::new();
+            meta.insert(
+                GLANCE_META_KEY.to_string(),
+                json!({ "v": 1, "sizes": sizes }),
+            );
+            ResourceInfo::new("glance://a", "a").with_meta(meta)
+        };
+        assert_eq!(
+            GlanceValidator::sizes(&entry(json!(["medium", "small", "huge"]))),
+            vec![GlanceSize::Small, GlanceSize::Medium]
+        );
+        assert_eq!(GlanceValidator::sizes(&entry(json!([]))).len(), 6);
+        assert_eq!(
+            GlanceValidator::sizes(&ResourceInfo::new("glance://a", "a")).len(),
+            6
+        );
     }
 
     #[test]
