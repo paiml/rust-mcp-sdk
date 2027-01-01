@@ -5,6 +5,19 @@ All notable changes to the `cargo-pmcp` crate will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.1] - 2026-12-31
+
+### Changed
+
+- `cargo pmcp test glance` reports what is shown only at the sizes a glance
+  offers, not at all six.
+- A refused token says so: "The server refused the token: it is missing or has
+  expired", in place of a bare `401 Unauthorized`.
+- The warning for a server checked on 2025-11-25 no longer says a phone needs
+  2026-07-28. A phone can read a glance on either version; only the cache
+  hints need 2026-07-28.
+- Scaffolds ask for `pmcp` 2.29.
+
 ## [0.34.0] - 2026-12-31
 
 Check a server's glances: the small summaries the PMCP Glance apps show as

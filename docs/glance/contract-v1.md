@@ -1,4 +1,4 @@
-# Glance contract v1 (revision 2)
+# Glance contract v1 (revision 3)
 
 A glance is a small, server-written summary that a phone shows as a home-screen or lock-screen
 widget. This document is the contract between a server, the phone apps and the tools. The owner
@@ -10,7 +10,7 @@ specification.
   (`pmcp::server::glance`) and both phone apps test against it.
 
 Revision 2 (2026-12-31) changes what revision 1 left open or got wrong. The descriptor's `v`
-stays `1`. See "Changes in revision 2" at the end.
+stays `1`. See "Changes in revision 3" and "Changes in revision 2" at the end.
 
 ## Where a glance lives
 
@@ -91,10 +91,12 @@ every other field `null` is refused.
 
 `prompt` is the server's suggested opening message for the chat a tap opens. The user can
 replace it per widget. A server cannot know the name the user gave it in a chat app, so it must
-not write an `@name`. The phone adds one, after the prompt, when the chosen chat app uses it:
-a space, `@` and a name of at most 38 characters. With a 240-character prompt the whole message
-stays within 280 characters, the longest that was tested in a chat link (Android spike 028).
-An over-long prompt is refused, not cut, because a cut question is worse than none.
+not write an `@name`. The phone adds the connector's name after the prompt, in the way the
+chosen chat understands. Where the chat reads an `@name` (ChatGPT), that is a space, `@` and a
+name of at most 38 characters: with a 240-character prompt the whole message stays within 280
+characters, the longest that was tested in a chat link (Android spike 028). Where an `@name`
+from a link stays plain text (Claude), the phone adds a sentence that names the connector. An
+over-long prompt is refused, not cut, because a cut question is worse than none.
 
 ## What each size shows
 
@@ -111,15 +113,35 @@ Six sizes: `small`, `medium`, `large` (home screen), and `lockRectangular`, `loc
 | `lockCircular` | The gauge; or else the headline's value and unit; or else the number of rows. |
 | `lockInline` | `title: value unit`, or `title: first row's title` without a headline; cut to 40 characters. |
 
-`asOf` is shown as an age ("4 min ago") beside the title at the home-screen sizes and not at the
-lock-screen sizes. A small widget has one tap target; medium and large can link each row.
+`asOf` is shown beside the title at the home-screen sizes, as a time or as an age ("4 min ago"),
+and not at the lock-screen sizes. An app that shows an age keeps it correct between refreshes.
+
+The number of rows in the table is the most a size shows. An app may leave out rows from the
+end when they would be cut off or too small to tap.
+
+### Taps
+
+At the home-screen sizes a widget can have several tap targets: a row with `open`, the chosen
+chat's icon, and the rest of the widget, which opens the chat or the glance's own `open`. A tap
+on a row with `open` opens that link, whatever chat the user chose. A lock-screen widget has
+one tap target.
 
 ## Known gaps
 
 - A gauge does not say what it measures at small size ("80%" of what?).
 - At `small`, the first row's title under a headline can read as if it explained the number.
-- What a row's `open` link does on a phone is not decided.
 - Right-to-left text and very large accessibility text sizes are untested.
+
+## Changes in revision 3
+
+Text only, after both phone apps and two servers used glances. The descriptor, its limits and
+the checker's answers are the same; the shared cases change in their revision number only.
+
+1. A tap on a row with `open` opens that link (it was a known gap).
+2. A home-screen widget can have several tap targets, at `small` too.
+3. `asOf` may be shown as a time of day or as an age.
+4. The row counts are the most a size shows; an app may show fewer.
+5. The phone names the connector in the way the chosen chat understands, not only as `@name`.
 
 ## Changes in revision 2
 

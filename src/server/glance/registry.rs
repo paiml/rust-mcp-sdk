@@ -195,7 +195,10 @@ impl Glance {
             )));
         }
         if !report.warnings.is_empty() {
-            tracing::warn!(
+            // A phone reads a glance about every fifteen minutes, and text
+            // from a feed or a user is often long: at `warn` this would be a
+            // line per read about something the author may not control.
+            tracing::debug!(
                 target: "pmcp.glance",
                 glance = %self.name,
                 warnings = %report.warnings.join("; "),
@@ -243,6 +246,7 @@ pub fn is_glance_name(name: &str) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct Glances {
     glances: Vec<Glance>,
+    shared_list: bool,
 }
 
 impl Glances {
@@ -263,6 +267,33 @@ impl Glances {
     #[must_use]
     pub fn merge(mut self, other: Self) -> Self {
         self.glances.extend(other.glances);
+        self.shared_list |= other.shared_list;
+        self
+    }
+
+    /// Say that the server's **whole** resource list is the same for every
+    /// caller, so a shared cache such as pmcp.run's may keep it.
+    ///
+    /// A server with only glances needs no call: that list is always marked
+    /// shared. A server that also has its own resource handler is left
+    /// unmarked, because only its author knows whether that handler lists the
+    /// same resources for everyone. When it does, call this; each page the
+    /// handler leaves unmarked is then sent as `public` with the glance
+    /// list's lifetime. A page the handler marked itself is not changed.
+    ///
+    /// ```
+    /// use pmcp::server::glance::{Glance, GlanceDescriptor, Glances, Headline};
+    ///
+    /// let glances = Glances::new()
+    ///     .add(Glance::new("health", "Environment health", |_extra| async {
+    ///         Ok(GlanceDescriptor::new("Environment health").headline(Headline::new("2")))
+    ///     }))
+    ///     .shared_list();
+    /// # let _ = glances;
+    /// ```
+    #[must_use]
+    pub fn shared_list(mut self) -> Self {
+        self.shared_list = true;
         self
     }
 
@@ -289,6 +320,7 @@ impl Glances {
         Ok(GlanceResources {
             glances: self.glances,
             other: None,
+            shared_list: self.shared_list,
         })
     }
 }
@@ -304,6 +336,8 @@ impl Glances {
 pub struct GlanceResources {
     glances: Vec<Glance>,
     other: Option<Arc<dyn ResourceHandler>>,
+    /// The author said the other handler's list is the same for every caller.
+    shared_list: bool,
 }
 
 impl fmt::Debug for GlanceResources {
@@ -349,9 +383,14 @@ impl ResourceHandler for GlanceResources {
         };
         // The other handler's result is the base: only it can carry a cursor,
         // and only its author knows whether its list is the same for everyone,
-        // so its cache hints are kept as they are.
+        // so its cache hints are kept unless the author said so with
+        // `Glances::shared_list` and the handler set none.
         let first_page = cursor.is_none();
         let mut combined = other.list(cursor, extra).await?;
+        if self.shared_list && combined.cache_scope.is_none() && combined.ttl_ms.is_none() {
+            combined.cache_scope = Some(CacheScope::Public);
+            combined.ttl_ms = Some(GLANCE_LIST_TTL_MS);
+        }
         if first_page {
             let mut resources = self.entries();
             resources.append(&mut combined.resources);
@@ -488,6 +527,62 @@ mod tests {
             },
             other => panic!("{other}"),
         }
+    }
+
+    /// A server's own handler: one resource, with the cache hints it is given.
+    struct Own(Option<CacheScope>);
+
+    #[async_trait]
+    impl ResourceHandler for Own {
+        async fn list(
+            &self,
+            _cursor: Option<String>,
+            _extra: RequestHandlerExtra,
+        ) -> Result<ListResourcesResult> {
+            let mut list = ListResourcesResult::new(vec![ResourceInfo::new("ui://w", "w")]);
+            list.cache_scope = self.0;
+            Ok(list)
+        }
+
+        async fn read(&self, uri: &str, _extra: RequestHandlerExtra) -> Result<ReadResourceResult> {
+            Err(unknown_glance(uri))
+        }
+    }
+
+    async fn combined_scope(glances: Glances, own: Own) -> Option<CacheScope> {
+        let mut capabilities = ServerCapabilities::default();
+        let handler = finalize_glance_resources(glances, Some(Arc::new(own)), &mut capabilities)
+            .unwrap()
+            .unwrap();
+        let list = handler
+            .list(None, RequestHandlerExtra::default())
+            .await
+            .unwrap();
+        assert_eq!(list.resources[0].uri, "glance://a");
+        assert_eq!(list.resources.len(), 2);
+        list.cache_scope
+    }
+
+    #[tokio::test]
+    async fn a_combined_list_is_shared_only_when_the_author_says_so() {
+        let plain = Glances::new().add(glance("a"));
+        assert_eq!(combined_scope(plain.clone(), Own(None)).await, None);
+        let shared = plain.shared_list();
+        assert_eq!(
+            combined_scope(shared.clone(), Own(None)).await,
+            Some(CacheScope::Public)
+        );
+        // What the server's own handler said is kept.
+        assert_eq!(
+            combined_scope(shared.clone(), Own(Some(CacheScope::Private))).await,
+            Some(CacheScope::Private)
+        );
+        // The declaration survives a merge, as the builders merge.
+        let merged = Glances::new().merge(shared);
+        assert_eq!(
+            combined_scope(merged, Own(None)).await,
+            Some(CacheScope::Public)
+        );
     }
 
     #[tokio::test]

@@ -108,6 +108,47 @@ typing mistake is an error and not a silently missing part.
 twenty-six findings mean "2 problems". Put the conclusion in the headline and
 the status, and the detail in the rows.
 
+## Text and links from a feed or a user
+
+A descriptor that breaks one rule is not sent at all, so the widget stays
+empty. That is the right answer to a programming fault, and the wrong one when
+a single podcast feed has a link with credentials in it, or six long links
+take the descriptor over its 4096 bytes. Three helpers keep one bad value from
+emptying the widget:
+
+```rust,ignore
+use pmcp::server::glance::{cut, is_https_link, limits, GlanceDescriptor, GlanceRow};
+
+let mut glance = GlanceDescriptor::new("Listening queue").as_of_now();
+for episode in episodes.iter().take(6) {
+    // Cut the way the phone does, so nothing is cut later.
+    let row = GlanceRow::new(cut(&episode.title, limits::TEXT));
+    let linked = match &episode.link {
+        Some(link) if is_https_link(link) => row.clone().open(link),
+        _ => row.clone(),
+    };
+    // Left out, with the reasons, when the descriptor would no longer pass.
+    if glance.try_row(linked).is_err() {
+        let _ = glance.try_row(row);
+    }
+}
+```
+
+Text over its limit is cut on the phone and is not a fault. The SDK logs it at
+`debug` (target `pmcp.glance`); `GlanceDescriptor::check()` returns it as a
+warning, so a test can hold that nothing is cut.
+
+## A server with other resources
+
+A server with only glances has its list marked as shared on MCP 2026-07-28. A
+server that also has its own resource handler is left unmarked, because only
+you know whether that handler lists the same resources for every caller. When
+it does, say so:
+
+```rust,ignore
+.glances(Glances::new().add(queue).shared_list())
+```
+
 ## What each size shows
 
 Six sizes exist: `small`, `medium` and `large` on the home screen, and

@@ -476,6 +476,36 @@ impl GlanceDescriptor {
         self
     }
 
+    /// Add a row only when the descriptor still passes the contract with it.
+    ///
+    /// A descriptor that breaks one rule is not sent at all, so a row whose
+    /// link is refused, or that takes the descriptor over its 4096 bytes,
+    /// would leave the widget empty. With this the row is left out and the
+    /// reasons are returned, and the caller can try a smaller row: without
+    /// its image, or without its link.
+    ///
+    /// The whole descriptor is checked, so set the other fields first: a
+    /// fault elsewhere refuses every row.
+    ///
+    /// ```
+    /// use pmcp::server::glance::{GlanceDescriptor, GlanceRow};
+    ///
+    /// let mut glance = GlanceDescriptor::new("Listening queue");
+    /// let with_feed_link = GlanceRow::new("Episode 41").open("https://user:pw@example.com/feed");
+    /// assert!(glance.try_row(with_feed_link).is_err());
+    /// assert!(glance.try_row(GlanceRow::new("Episode 41")).is_ok());
+    /// assert_eq!(glance.rows.len(), 1);
+    /// ```
+    pub fn try_row(&mut self, row: GlanceRow) -> std::result::Result<(), GlanceReport> {
+        self.rows.push(row);
+        let report = self.check();
+        if report.is_ok() {
+            return Ok(());
+        }
+        self.rows.pop();
+        Err(report)
+    }
+
     /// Set the last line, shown only at the large size.
     #[must_use]
     pub fn footnote(mut self, footnote: impl Into<String>) -> Self {
@@ -533,6 +563,31 @@ impl GlanceDescriptor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn try_row_keeps_a_descriptor_sendable() {
+        let mut glance = GlanceDescriptor::new("Queue");
+        // A feed address with credentials, and one far over the byte limit.
+        let with_credentials = GlanceRow::new("One").open("https://user:pw@example.com/feed");
+        let report = glance.try_row(with_credentials).unwrap_err();
+        assert!(
+            report.errors[0].contains("must be an https URL"),
+            "{report:?}"
+        );
+        let long = format!("https://example.com/{}", "a".repeat(5000));
+        let report = glance
+            .try_row(GlanceRow::new("Two").open(long))
+            .unwrap_err();
+        assert!(report.errors[0].contains("bytes"), "{report:?}");
+        assert_eq!(glance.rows.len(), 0);
+        for n in 0..6 {
+            glance.try_row(GlanceRow::new(format!("Row {n}"))).unwrap();
+        }
+        // A seventh row is over the limit of six.
+        assert!(glance.try_row(GlanceRow::new("Row 7")).is_err());
+        assert_eq!(glance.rows.len(), 6);
+        assert!(glance.check().is_ok());
+    }
 
     #[test]
     fn size_names_round_trip() {

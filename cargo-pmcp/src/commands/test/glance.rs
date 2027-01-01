@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use clap::ValueEnum;
 use colored::Colorize;
 use mcp_tester::{GlanceValidator, ServerTester, TestCategory, TestReport, TestResult};
+use pmcp::server::glance::GlanceSize;
 use pmcp::types::protocol::{Era, ProtocolVersion, PROTOCOL_VERSION_2026_07_28};
 use pmcp::types::ListResourcesResult;
 use std::time::Duration;
@@ -76,7 +77,10 @@ async fn connect(
         let error = error.unwrap_or_else(|| "the connection check failed".to_string());
         errors.push(format!("on {version}: {error}"));
     }
-    anyhow::bail!("Could not connect to {url}: {}", errors.join("; "))
+    anyhow::bail!(
+        "Could not connect to {url}: {}",
+        with_sign_in_hint(&errors.join("; "))
+    )
 }
 
 /// Walk the pages after the first and report a glance found on any of them.
@@ -105,13 +109,16 @@ async fn later_pages(tester: &mut ServerTester, first: &ListResourcesResult) -> 
 }
 
 /// Read every glance and check it.
-async fn read_glances(tester: &mut ServerTester, uris: &[String]) -> Vec<TestResult> {
+async fn read_glances(
+    tester: &mut ServerTester,
+    glances: &[(String, Vec<GlanceSize>)],
+) -> Vec<TestResult> {
     let v2 = tester.era() == Era::V2;
     let mut results = Vec::new();
-    for uri in uris {
+    for (uri, sizes) in glances {
         match tester.read_resource(uri).await {
             Ok(read) => {
-                results.extend(GlanceValidator.validate_read(uri, &read));
+                results.extend(GlanceValidator.validate_read_for_sizes(uri, &read, sizes));
                 if v2 {
                     results.push(GlanceValidator.validate_read_hints(uri, &read));
                 }
@@ -120,11 +127,27 @@ async fn read_glances(tester: &mut ServerTester, uris: &[String]) -> Vec<TestRes
                 format!("Glance {uri}"),
                 TestCategory::Resources,
                 Duration::ZERO,
-                format!("resources/read failed: {error}"),
+                format!(
+                    "resources/read failed: {}",
+                    with_sign_in_hint(&error.to_string())
+                ),
             )),
         }
     }
     results
+}
+
+/// Say what to do when the server refused the token: a bare "401" reads as a
+/// fault of the server.
+fn with_sign_in_hint(error: &str) -> String {
+    if error.contains("401") {
+        format!(
+            "{error}. The server refused the token: it is missing or has expired. Sign in \
+             again, or pass a fresh one with --api-key"
+        )
+    } else {
+        error.to_string()
+    }
 }
 
 fn older_protocol_warning() -> TestResult {
@@ -132,8 +155,9 @@ fn older_protocol_warning() -> TestResult {
         "Protocol 2026-07-28",
         TestCategory::Resources,
         Duration::ZERO,
-        "this check ran on 2025-11-25. A phone reads a glance with one 2026-07-28 request, and \
-         the cache hints exist only there, so they were not checked. Add 2026-07-28 with \
+        "this check ran on 2025-11-25. A phone can read the glance there, after `initialize`. \
+         The cache hints exist only on 2026-07-28, so they were not checked and pmcp.run cannot \
+         share the list between users. To serve 2026-07-28 too, add it with \
          `.with_supported_protocol_versions(..)`",
     )
 }
@@ -160,10 +184,11 @@ pub async fn execute(
     let first = tester
         .list_resources()
         .await
+        .map_err(|error| anyhow::anyhow!(with_sign_in_hint(&error.to_string())))
         .context("resources/list failed")?;
-    let uris: Vec<String> = GlanceValidator::glances(&first.resources)
+    let uris: Vec<(String, Vec<GlanceSize>)> = GlanceValidator::glances(&first.resources)
         .into_iter()
-        .map(|entry| entry.uri.clone())
+        .map(|entry| (entry.uri.clone(), GlanceValidator::sizes(entry)))
         .collect();
     if pretty {
         let version = if v2 {
